@@ -1,0 +1,6 @@
+<div class="card"><h3>Resume feedback</h3><p>{{ fb.summary }}</p>
+{% if fb.cut %}<h4>Cut</h4><ul>{% for c in fb.cut %}<li><s>{{ c.bullet }}</s><br><small>{{ c.reason }}</small></li>{% endfor %}</ul>{% endif %}
+{% if fb.replace %}<h4>Replace</h4><ul>{% for r in fb.replace %}<li><s>{{ r.old }}</s><br>→ <b>{{ r.new }}</b><br><small>{{ r.reason }}</small></li>{% endfor %}</ul>{% endif %}
+{% if fb.add %}<h4>Add (from your library)</h4><ul>{% for a in fb.add %}<li><b>{{ a.text }}</b> <small>({{ a.where }}{% if a.experience_id and library.get(a.experience_id) %} · from “{{ library[a.experience_id].title }}”{% endif %})</small><br><small>{{ a.reason }}</small></li>{% endfor %}</ul>{% endif %}
+{% if fb.grow %}<h4>Things you could do to get stronger for this</h4><ul>{% for g in fb.grow %}<li><b>{{ g.action }}</b> <small>· {{ g.effort }}</small><br><small>{{ g.why }}</small></li>{% endfor %}</ul>{% endif %}
+</div>

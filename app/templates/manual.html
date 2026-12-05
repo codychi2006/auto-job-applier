@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% block body %}
+<h2>{{ job.title }} · {{ job.company }}</h2>
+<p class="card">This application is on a site that doesn't allow automated tools, so it's open in the browser for you to fill by hand. Your saved answers are below to copy.</p>
+<form method="post" action="/jobs/{{job.id}}/status"><input type="hidden" name="status" value="applied"><button class="primary">I submitted it</button></form>
+<h3>Short answers</h3><table>{% for q in short %}<tr><td>{{ q.text }}</td><td><code>{{ q.answer }}</code></td></tr>{% endfor %}</table>
+<h3>Writing answers</h3>{% for w in writing %}<div class="card"><b>{{ w.question }}</b><pre>{{ w.current }}</pre></div>{% endfor %}
+{% if cover %}<h3>Cover letter</h3><pre>{{ cover.text }}</pre>{% endif %}
+{% endblock %}

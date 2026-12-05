@@ -1,0 +1,14 @@
+<!doctype html><html><head><meta charset="utf-8"><title>{% block title %}Job Applier{% endblock %}</title>
+<link rel="stylesheet" href="/static/style.css"></head><body>
+<nav><b>Job Applier</b>
+<a href="/">Jobs</a><a href="/quick">Quick lane</a><a href="/resumes">Resumes</a><a href="/library">Experience library</a>
+<a href="/questions">Saved answers</a><a href="/companies">Companies</a><a href="/profile">Profile</a></nav>
+<div id="tasks">{% for name, t in tasks.items() %}<div class="task {{ 'run' if t.running else ('ok' if t.ok else 'bad') }}">{{ name }}: {{ t.message }}</div>{% endfor %}</div>
+<main>{% block body %}{% endblock %}</main>
+<script>
+async function poll(){ try{ const r=await fetch('/status'); const t=await r.json();
+  const running=Object.values(t).some(x=>x.running); const el=document.getElementById('tasks');
+  el.innerHTML=Object.entries(t).map(([k,v])=>`<div class="task ${v.running?'run':(v.ok?'ok':'bad')}">${k}: ${v.message}</div>`).join('');
+  if(window._wasRunning && !running) location.reload(); window._wasRunning=running; }catch(e){} }
+setInterval(poll, 2000); poll();
+</script></body></html>
