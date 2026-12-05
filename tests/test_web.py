@@ -235,3 +235,16 @@ def test_profile_saves_parallel_lookups(client, tmp_db):
     for bad in ("x", "0", "6"):
         r = client.post("/profile", data={"parallel_lookups": bad})
         assert r.status_code == 400 and tmp_db.get_setting("parallel_lookups", "3") == "4"
+
+
+def test_drop_form_from_review(client, tmp_db, monkeypatch):
+    from app import filler, runner
+    _no_ai(monkeypatch)
+    tmp_db.upsert_job(make_job())
+    jid = tmp_db.list_jobs()[0]["id"]
+    monkeypatch.setattr(filler, "session", lambda: FakeSession(_plan()))
+    client.post(f"/jobs/{jid}/prepare")
+    assert "Drop this form" in wait_review(client, jid).text
+    r = client.post(f"/review/{jid}/drop", follow_redirects=False)
+    assert r.headers["location"] == "/review" and runner.current().slot(jid).state == "dropped"
+    assert client.post(f"/review/{jid}", data={}).status_code == 409

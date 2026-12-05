@@ -24,7 +24,10 @@ def test_draft_button_attribute_is_well_formed(tmp_db, monkeypatch):
     tmp_db.upsert_job(make_job())
     jid = tmp_db.list_jobs()[0]["id"]
     monkeypatch.setattr(filler, "session", lambda: FakeSession(_plan()))
-    html = TestClient(app).post(f"/jobs/{jid}/prepare").text
+    from tests.test_web import wait_review
+    c = TestClient(app)
+    c.post(f"/jobs/{jid}/prepare")
+    html = wait_review(c, jid).text
     assert "onclick='draftIt(" in html
     assert 'onclick="draftIt(' not in html
 

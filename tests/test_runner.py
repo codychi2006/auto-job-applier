@@ -244,3 +244,116 @@ def test_quick_queue_excludes_run_and_prep_error(tmp_db):
     run = make_run(tmp_db, ids[:1], 1, FakeSession())
     wait_for(lambda: states(run).get(ids[0]) == "ready")
     assert [j["id"] for j in quick_queue(0)] == [ids[2]]
+
+
+# ---- final review fixes ----
+def test_errored_job_can_be_prepared_again_during_run(tmp_db):
+    ids = seed(tmp_db, 2)
+    fake = FakeSession()
+    fake.prefill_fail = {ids[0]}
+    run = make_run(tmp_db, ids, 2, fake)
+    wait_for(lambda: states(run).get(ids[0]) == "error" and states(run).get(ids[1]) == "ready")
+    fake.prefill_fail = set()
+    tmp_db.update_job(ids[0], prep_error=None)
+    run.add_job(tmp_db.get_job(ids[0]))
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    assert [s["job_id"] for s in run.snapshot()["slots"]].count(ids[0]) == 1
+
+
+def test_form_still_looking_up_gets_answer_saved_meanwhile(tmp_db):
+    gate, seen, lock = threading.Event(), [], threading.Lock()
+
+    def lookup(label, ftype):
+        r = no_ai(label, ftype)  # computed before form 1 is saved...
+        with lock:
+            seen.append(label)
+            second = label == "Favorite color" and seen.count(label) == 2
+        if second:
+            gate.wait(3)  # ...but returned after
+        return r
+    ids = seed(tmp_db, 2)
+    a, b = ids
+    run = make_run(tmp_db, ids, 2, FakeSession(), lookup=lookup)
+    wait_for(lambda: states(run).get(a) == "ready" and seen.count("Favorite color") == 2)
+    run.save_review(a, {f"a_{a}_0": "green"})
+    gate.set()
+    wait_for(lambda: states(run).get(b) == "ready")
+    assert run.slot(b).plan.questions[0].lookup.answer == "green"
+    run.save_review(b, {f"a_{b}_0": "green"})
+    assert len(answers.list_short()) == 1
+
+
+def test_carry_forward_respects_typing_in_other_tab(tmp_db):
+    ids = seed(tmp_db, 2)
+    fake = FakeSession()
+    run = make_run(tmp_db, ids, 2, fake)
+    wait_for(lambda: list(states(run).values()) == ["ready", "ready"])
+    a, b = ids
+    fake.tab.setdefault(b, {})["#c"] = "red"
+    run.save_review(a, {f"a_{a}_0": "blue"})
+    assert (b, {"#c": "blue"}) not in fake.prefilled and "#c" not in run.slot(b).prefilled
+
+
+def test_skipped_multiline_writing_prefill_is_cleared(tmp_db):
+    answers.record("Why do you want to work here?", "textarea", "Line one\r\nLine two", "new", None)
+    ids = seed(tmp_db, 1)
+    fake = FakeSession()
+    run = make_run(tmp_db, ids, 1, fake)
+    j = ids[0]
+    wait_for(lambda: states(run).get(j) == "ready")
+    fake.tab[j]["#w"] = "Line one\nLine two"  # the DOM normalizes line breaks
+    run.save_review(j, {f"skip_{j}_1": "on"})
+    assert fake.cleared == [(j, ["#w"])]
+
+
+def test_closed_tab_on_save_records_nothing(tmp_db):
+    answers.record("Favorite color", "text", "blue", "new", None)
+    ids = seed(tmp_db, 1)
+    fake = FakeSession()
+    run = make_run(tmp_db, ids, 1, fake)
+    j = ids[0]
+    wait_for(lambda: states(run).get(j) == "ready")
+
+    def closed(*a, **k):
+        raise RuntimeError(TAB_CLOSED)
+    fake.fill_job = closed
+    with pytest.raises(RuntimeError):
+        run.save_review(j, {f"a_{j}_0": "blue", f"a_{j}_1": "Essay"})
+    assert answers.list_short()[0]["confirm_streak"] == 0 and answers.writing_history() == []
+    assert states(run)[j] == "error"
+
+
+def test_second_save_is_refused(tmp_db):
+    ids = seed(tmp_db, 1)
+    run = make_run(tmp_db, ids, 1, FakeSession())
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    run.save_review(ids[0], {f"a_{ids[0]}_0": "blue"})
+    with pytest.raises(runner.NotReady):
+        run.save_review(ids[0], {f"a_{ids[0]}_0": "blue"})
+    assert len(answers.list_short()) == 1
+
+
+def test_job_waiting_for_a_slot_shows_queued(tmp_db):
+    ids = seed(tmp_db, 2)
+    run = make_run(tmp_db, ids[:1], 1, FakeSession())
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    run.add_job(tmp_db.get_job(ids[1]))
+    assert run.slot(ids[1]).state == "queued" and states(run)[ids[1]] == "queued"
+
+
+def test_drop_frees_slot_without_recording(tmp_db):
+    answers.record("Favorite color", "text", "blue", "new", None)
+    ids = seed(tmp_db, 2)
+    run = make_run(tmp_db, ids, 1, FakeSession())
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    run.drop(ids[0])
+    wait_for(lambda: states(run).get(ids[1]) == "ready")
+    assert states(run)[ids[0]] == "dropped" and answers.list_short()[0]["confirm_streak"] == 0
+
+
+def test_worker_survives_queue_error(tmp_db):
+    def boom(exclude):
+        raise RuntimeError("database is locked")
+    runner.close()
+    run = runner.start_run(1, boom, no_ai, profile=lambda: {}, resume_path=lambda: None, session=lambda: FakeSession())
+    wait_for(lambda: run.snapshot()["notice"] and run.snapshot()["active"] is False)

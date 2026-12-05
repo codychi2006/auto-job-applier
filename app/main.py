@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 import docx
+from starlette.concurrency import run_in_threadpool
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -214,8 +215,7 @@ def _start_or_join(job) -> str | None:
     """Add the job to the active run, or start a run of one for it. Returns an error message or None."""
     run = runner.current()
     if run is not None and run.active:
-        if job["id"] not in run.job_ids():
-            run.add_job(job)
+        run.add_job(job)  # no-op if already in the run; re-queues a failed one
         return None
     try:
         runner.start_run(1, lambda exclude, j=job: None if j["id"] in exclude else j, answers.lookup,
@@ -276,6 +276,18 @@ def review_page(request: Request):
     return page(request, "review.html", run=run.snapshot() if run else None, later=_later_jobs())
 
 
+@app.post("/review/{job_id}/drop")
+def review_drop(request: Request, job_id: int):
+    run = runner.current()
+    try:
+        if run is None:
+            raise runner.NotReady("This form isn't waiting for review.")
+        run.drop(job_id)
+    except runner.NotReady as e:
+        return _error(request, str(e), 409)
+    return back("/review")
+
+
 @app.post("/run/stop")
 def run_stop():
     run = runner.current()
@@ -309,8 +321,10 @@ async def review_save(request: Request, job_id: int):
     if slot is None or slot.state != "ready":
         return _error(request, "This form isn't waiting for review.", 409)
     cover = _cover_file(job_id) if form.get(f"cover_{job_id}") else None
-    try:
-        run.save_review(job_id, form, cover)
+    try:  # off the event loop: the browser may be busy opening another job
+        await run_in_threadpool(run.save_review, job_id, form, cover)
+    except runner.NotReady as e:
+        return _error(request, str(e), 409)
     except Exception as e:
         return _error(request, f"Couldn't fill the form: {e}", 502)
     nxt = run.next_ready(after=job_id)

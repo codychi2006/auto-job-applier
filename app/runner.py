@@ -12,11 +12,20 @@ from . import ai, answers, db, filler
 
 IN_PROGRESS = ("opening", "looking up", "prefilling", "ready", "filling")
 PREPARING = ("opening", "looking up", "prefilling")
-FINISHED = ("done", "manual", "error")
+FINISHED = ("done", "manual", "error", "dropped")
+FAILED = ("manual", "error")
 
 
 class RunBusy(Exception):
     pass
+
+
+class NotReady(Exception):
+    pass
+
+
+def _norm(v) -> str:
+    return (v or "").replace("\r\n", "\n").strip()
 
 
 @dataclass
@@ -74,15 +83,32 @@ class Run:
         with self._cond:
             if job["id"] in self.job_ids():
                 return
+            self._slots = [s for s in self._slots if not (s.job_id == job["id"] and s.state in FAILED)]
             self._extra.append(job)
             self.exhausted = False
             self._cond.notify_all()
 
     def job_ids(self) -> set[int]:
-        return {s.job_id for s in self._slots} | {j["id"] for j in self._extra}
+        """Jobs the run owns. Manual and failed jobs are released: they live in For later."""
+        return {s.job_id for s in self._slots if s.state not in FAILED} | {j["id"] for j in self._extra}
 
     def slot(self, job_id) -> Slot | None:
-        return next((s for s in self._slots if s.job_id == job_id), None)
+        with self._cond:
+            found = next((s for s in self._slots if s.job_id == job_id), None)
+            if found is None:
+                job = next((j for j in self._extra if j["id"] == job_id), None)
+                if job is not None:
+                    found = Slot(job["id"], job["title"], job["company"], state="queued")
+            return found
+
+    def drop(self, job_id) -> None:
+        """Let go of a ready form without recording anything; its tab stays open."""
+        with self._cond:
+            s = next((s for s in self._slots if s.job_id == job_id), None)
+            if s is None or s.state != "ready":
+                raise NotReady("This form isn't waiting for review.")
+            s.state = "dropped"
+            self._cond.notify_all()
 
     @property
     def active(self) -> bool:
@@ -95,6 +121,8 @@ class Run:
         with self._cond:
             slots = [{"job_id": s.job_id, "title": s.title, "company": s.company, "state": s.state,
                       "error": s.error} for s in self._slots]
+            slots += [{"job_id": j["id"], "title": j["title"], "company": j["company"], "state": "queued",
+                       "error": None} for j in self._extra]
         return {"slots": slots, "active": self.active, "notice": self.notice, "stopped": self.stopped,
                 "size": self.size}
 
@@ -110,7 +138,7 @@ class Run:
     def _take_next(self):
         if self._extra:
             return self._extra.pop(0)
-        return self._next_job(self.job_ids())
+        return self._next_job(self.job_ids() | {s.job_id for s in self._slots if s.state in FAILED})
 
     def _work(self):
         while True:
@@ -122,10 +150,15 @@ class Run:
                         action, arg = "prefill", self._to_prefill.pop(0)
                         break
                     if not self.stopped and not self.exhausted and self._in_progress() < self.size:
-                        job = self._take_next()
+                        try:
+                            job = self._take_next()
+                        except Exception as e:  # e.g. database busy: end the queue, keep ready forms
+                            self.notice = self.notice or f"Couldn't pick the next job ({e}). Start the run again."
+                            self.exhausted = True
+                            continue
                         if job is not None:
                             slot = Slot(job["id"], job["title"], job["company"])
-                            self._slots.append(slot)
+                            self._slots = [s for s in self._slots if s.job_id != job["id"]] + [slot]
                             action, arg = "open", (slot, job)
                             break
                         self.exhausted = True
@@ -202,8 +235,21 @@ class Run:
             self._to_prefill.append(slot.job_id)
             self._cond.notify_all()
 
+    def _refresh(self, plan) -> bool:
+        """Adopt saved answers that appeared since a question was looked up (no Claude)."""
+        changed = False
+        for q in plan.questions:
+            if q.no_memory:
+                continue
+            if q.lookup is None or q.lookup.question_id is None:
+                fresh = no_ai_lookup(q.field.label, q.field.field_type)
+                if fresh.question_id:
+                    q.lookup, changed = fresh, True
+        return changed
+
     def _prefill(self, job_id):
         slot = self.slot(job_id)
+        self._refresh(slot.plan)
         values = filler.prefill_values(slot.plan)
         try:
             self._session().prefill_job(job_id, slot.plan, values, self._resume_path())
@@ -216,62 +262,68 @@ class Run:
 
     # ---- review ----
     def save_review(self, job_id: int, form: dict, cover_path=None) -> None:
-        """Record answers under C's rules, type in what changed, clear skipped prefills C didn't touch."""
-        slot = self.slot(job_id)
-        if slot is None or slot.plan is None:
-            raise KeyError(job_id)
+        """Type in what changed, clear skipped prefills C didn't touch, then record answers under C's rules."""
         with self._cond:
+            slot = next((s for s in self._slots if s.job_id == job_id), None)
+            if slot is None or slot.state != "ready" or slot.plan is None:
+                raise NotReady("This form isn't waiting for review.")
             slot.state = "filling"
-        plan = slot.plan
-        filled, drafted, maybe_clear = {}, set(), []
+        try:
+            self._save(slot, form, cover_path)
+        except Exception as e:
+            self._fail(slot, str(e))
+            raise
+        with self._cond:
+            slot.state = "done"
+            self._cond.notify_all()
+        self._carry_forward(exclude=job_id)
+
+    def _save(self, slot, form, cover_path):
+        job_id, plan = slot.job_id, slot.plan
+        self._refresh(plan)
+        filled, drafted, maybe_clear, records = {}, set(), [], []
         for i, q in enumerate(plan.questions):
             key = f"{job_id}_{i}"
             lk = q.lookup
             sel = q.field.selector
             if q.no_memory:
-                value = (form.get(f"a_{key}") or "").strip()
+                value = _norm(form.get(f"a_{key}"))
                 if value and not form.get(f"skip_{key}"):
                     filled[sel] = value
                 continue
             if lk.auto:
                 filled[sel] = lk.answer
-                answers.record(q.field.label, q.field.field_type, lk.answer, "auto", job_id, lk.question_id)
+                records.append((q.field.label, q.field.field_type, lk.answer, "auto", job_id, lk.question_id, None))
                 continue
             if form.get(f"skip_{key}"):
                 if lk.question_id:
-                    answers.record(q.field.label, q.field.field_type, lk.answer or "", "cancelled", job_id,
-                                   lk.question_id)
+                    records.append((q.field.label, q.field.field_type, lk.answer or "", "cancelled", job_id,
+                                    lk.question_id, None))
                 if sel in slot.prefilled:
                     maybe_clear.append(q.field)
                 continue
-            value = (form.get(f"a_{key}") or "").strip()
+            value = _norm(form.get(f"a_{key}"))
             if not value:
                 if sel in slot.prefilled:
                     maybe_clear.append(q.field)
                 continue
-            action = "new" if lk.question_id is None else ("confirmed" if value == (lk.answer or "") else "changed")
-            answers.record(q.field.label, q.field.field_type, value, action, job_id, lk.question_id, kind=lk.kind)
+            action = "new" if lk.question_id is None else ("confirmed" if value == _norm(lk.answer) else "changed")
+            records.append((q.field.label, q.field.field_type, value, action, job_id, lk.question_id, lk.kind))
             filled[sel] = value
             if form.get(f"drafted_{key}"):
                 drafted.add(sel)
         session = self._session()
-        try:
-            if maybe_clear:
-                now = session.read_job(job_id, maybe_clear)
-                untouched = [f for f in maybe_clear if now.get(f.selector) == slot.prefilled.get(f.selector)]
-                if untouched:
-                    session.clear_job(job_id, untouched)
-            to_fill = {s: v for s, v in filled.items() if slot.prefilled.get(s) != v}
-            session.fill_job(job_id, dataclasses.replace(plan, known={}, known_fields=list(plan.known_fields)),
-                             to_fill, None, cover_path, drafted)
-        except Exception as e:
-            self._fail(slot, str(e))
-            raise
+        if maybe_clear:
+            now = session.read_job(job_id, maybe_clear)
+            untouched = [f for f in maybe_clear if _norm(now.get(f.selector)) == _norm(slot.prefilled.get(f.selector))]
+            if untouched:
+                session.clear_job(job_id, untouched)
+        to_fill = {s: v for s, v in filled.items() if _norm(slot.prefilled.get(s)) != _norm(v)}
+        session.fill_job(job_id, dataclasses.replace(plan, known={}, known_fields=list(plan.known_fields)),
+                         to_fill, None, cover_path, drafted)
+        for label, ftype, value, action, jid, qid, kind in records:  # only once the form really got filled
+            answers.record(label, ftype, value, action, jid, qid, kind=kind)
         db.update_job(job_id, status="ready", prep_error=None)
-        with self._cond:
-            slot.state = "done"
-            self._cond.notify_all()
-        self._carry_forward(exclude=job_id)
 
     def _carry_forward(self, exclude: int) -> None:
         """Re-check other ready forms against answer memory (no Claude) and type in what is now known."""
@@ -291,12 +343,18 @@ class Run:
                 continue
             values = filler.prefill_values(s.plan)
             diff = {k: v for k, v in values.items() if s.prefilled.get(k) != v and k not in s.plan.known}
-            if diff:
-                try:
+            if not diff:
+                continue
+            try:
+                fields = [q.field for q in s.plan.questions if q.field.selector in diff]
+                now = self._session().read_job(s.job_id, fields)
+                diff = {k: v for k, v in diff.items()  # never type over what C typed in that tab
+                        if _norm(now.get(k)) in ("", _norm(s.prefilled.get(k)))}
+                if diff:
                     self._session().prefill_job(s.job_id, dataclasses.replace(s.plan, known={}), diff, None)
                     s.prefilled.update(diff)
-                except Exception as e:
-                    self._fail(s, str(e))
+            except Exception as e:
+                self._fail(s, str(e))
 
 
 _lock = threading.Lock()
