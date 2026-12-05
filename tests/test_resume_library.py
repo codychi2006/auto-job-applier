@@ -85,3 +85,86 @@ def test_prescore_ignores_non_default_resume_entries(tmp_db):
     tmp_db.set_default_resume(b)
     prescore.rescore_all()
     assert tmp_db.get_job(jid)["pre_score"] > low
+
+
+# ---- routes ----
+@pytest.fixture
+def web(tmp_db, monkeypatch):
+    from app import ai, main
+    from app.ai_models import ExperienceDraft, ExtractedLibrary
+    calls = []
+
+    def fake_extract(text, client=None):
+        calls.append(text)
+        return ExtractedLibrary(items=[ExperienceDraft(kind="work", title=f"Role from {text}", org="Acme",
+                                                       start="2024", end="2025", bullets=["Did x"], skills=["Go"])])
+    monkeypatch.setattr(ai, "extract_library", fake_extract)
+    monkeypatch.setattr("app.resume.MIN_CHARS", 5)
+    monkeypatch.setattr(main, "run_bg", lambda name, fn, *a: fn(*a))
+    main.LIBRARY_DRAFTS.clear()
+    return TestClient(main.app), main, calls
+
+
+def _upload(client, url, name, body):
+    return client.post(url, files={"file": (name, body, "text/plain")}, follow_redirects=False)
+
+
+def test_extract_route_queues_drafts(web, tmp_db):
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    main.LIBRARY_DRAFTS.clear()
+    r = client.post(f"/resumes/{rid}/extract", follow_redirects=False)
+    assert r.status_code == 303 and main.LIBRARY_DRAFTS[rid][0]["title"] == "Role from first resume"
+    assert "a.txt" in client.get("/library").text
+    assert client.post("/resumes/999/extract").status_code == 404
+
+
+def test_replace_route_swaps_file_and_text(web, tmp_db):
+    from pathlib import Path
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    old = tmp_db.list_resumes()[0]
+    r = _upload(client, f"/resumes/{old['id']}/replace", "a_fixed.txt", b"fixed resume")
+    assert r.status_code == 303
+    new = tmp_db.get_resume(old["id"])
+    assert (new["filename"], new["text"]) == ("a_fixed.txt", "fixed resume")
+    assert Path(new["path"]).exists() and not Path(old["path"]).exists()
+    assert len(tmp_db.list_resumes()) == 1
+    assert main.LIBRARY_DRAFTS[old["id"]][0]["title"] == "Role from fixed resume"
+
+
+def test_replace_bad_file_leaves_resume(web, tmp_db):
+    from pathlib import Path
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    old = tmp_db.list_resumes()[0]
+    before = set(Path(old["path"]).parent.iterdir())
+    r = _upload(client, f"/resumes/{old['id']}/replace", "bad.xyz", b"???")
+    assert r.status_code == 400
+    assert dict(tmp_db.get_resume(old["id"])) == dict(old)
+    assert set(Path(old["path"]).parent.iterdir()) == before
+    assert _upload(client, "/resumes/999/replace", "a.txt", b"x").status_code == 404
+
+
+def test_import_rewrites_linked_entries(web, tmp_db):
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    tmp_db.save_experience(_exp("Manual"))
+    tmp_db.save_experience(_exp("Stale", resume_id=rid))
+    client.post("/library/import", data={"resume_id": rid, "keep_0": "on", "title_0": "Edited title",
+                                         "bullets_0": "Did x", "skills_0": "Go"})
+    rows = {e["title"]: e for e in tmp_db.list_experiences()}
+    assert set(rows) == {"Manual", "Edited title"}
+    assert rows["Edited title"]["resume_id"] == rid and rows["Manual"]["resume_id"] is None
+    assert rid not in main.LIBRARY_DRAFTS
+
+
+def test_import_none_kept_clears_linked(web, tmp_db):
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    tmp_db.save_experience(_exp("Stale", resume_id=rid))
+    client.post("/library/import", data={"resume_id": rid})
+    assert tmp_db.list_experiences() == []
