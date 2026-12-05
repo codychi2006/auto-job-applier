@@ -505,7 +505,13 @@ async def library_import(request: Request):
 def resumes_page(request: Request, replaced: int = 0):
     return page(request, "resumes.html", resumes=db.list_resumes(), drafts=LIBRARY_DRAFTS,
                 just_replaced=db.get_resume(replaced) if replaced else None,
-                general=db.latest_feedback("resume_feedback"), library={e["id"]: e for e in db.list_experiences()})
+                general=db.latest_feedback("resume_feedback"), library={e["id"]: e for e in db.list_experiences()},
+                tone=_default_tone())
+
+
+def _default_tone():
+    r = db.get_resume()
+    return db.latest_feedback_for_resume("ai_tone", r["id"]) if r else None
 
 
 async def _store_upload(file: UploadFile) -> tuple[str, Path, str]:
@@ -598,6 +604,18 @@ def resume_general_feedback():
         db.save_feedback("resume_feedback", fb.model_dump(), resume_id=r["id"])
         return "General resume feedback ready."
     run_bg("feedback", go)
+    return back("/resumes")
+
+
+@app.post("/resumes/ai-tone")
+def resume_ai_tone():
+    r = _require_resume()
+
+    def go():
+        tone = ai.ai_tone(r["text"])
+        db.save_feedback("ai_tone", tone.model_dump(), resume_id=r["id"])
+        return f"AI tone check ready: {tone.level}."
+    run_bg("ai_tone", go)
     return back("/resumes")
 
 

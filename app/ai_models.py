@@ -92,3 +92,15 @@ class QuestionKind(BaseModel):
 class DraftAnswer(BaseModel):
     text: str
     used_experience_ids: list[int]
+
+
+class ToneFlag(BaseModel):
+    line: str
+    tell: str
+    rewrite: str
+
+
+class AiTone(BaseModel):
+    level: Literal["low", "medium", "high"]
+    why: str
+    flags: list[ToneFlag]

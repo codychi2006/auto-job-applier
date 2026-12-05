@@ -9,6 +9,8 @@
 <form method="post" action="/resumes/{{r.id}}/extract"><button class="link">Extract experiences</button></form>
 <form method="post" action="/resumes/{{r.id}}/replace" enctype="multipart/form-data" class="row"><input type="file" name="file" accept=".pdf,.docx,.txt" required><button class="link">Replace file</button></form></div></td></tr>{% endfor %}</table>
 {% if drafts %}<p><a href="/library">Review library drafts →</a></p>{% endif %}
-{% if resumes %}<form method="post" action="/resumes/feedback"><button>General resume feedback</button></form>{% endif %}
+{% if resumes %}<div class="row"><form method="post" action="/resumes/feedback"><button>General resume feedback</button></form>
+<form method="post" action="/resumes/ai-tone"><button>Check AI tone</button></form></div>{% endif %}
+{% if tone %}{% include "_ai_tone.html" %}{% endif %}
 {% if general %}{% set fb = general %}{% include "_feedback.html" %}{% endif %}
 {% endblock %}
