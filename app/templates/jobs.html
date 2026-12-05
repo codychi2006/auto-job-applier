@@ -1,6 +1,7 @@
 {% extends "base.html" %}{% block body %}
 <div class="row">
  <form method="post" action="/find"><button class="primary">Find jobs</button></form>
+ <form method="post" action="/update"><button title="Re-reads every source: updates changed postings, marks removed ones Closed, adds new ones">Update postings</button></form>
  <form method="post" action="/score-all">{% for t in flt.terms %}<input type="hidden" name="term" value="{{t}}">{% endfor %}{% for c in flt.categories %}<input type="hidden" name="role" value="{{c}}">{% endfor %}
   <button title="Only jobs matching the filter below. Already-scored jobs (with your current resume) aren't scored again." {{ 'disabled' if remaining == 0 }}>Score jobs in this filter (up to {{ remaining }} more)</button></form>
  <form method="post" action="/score-more">{% for t in flt.terms %}<input type="hidden" name="term" value="{{t}}">{% endfor %}{% for c in flt.categories %}<input type="hidden" name="role" value="{{c}}">{% endfor %}
@@ -17,6 +18,7 @@
   <small>Internships and co-ops that don't name a season are included.</small></details>
  <details class="pick"><summary>Role{% if flt.categories %} ({{ flt.categories|join(', ') }}){% endif %}</summary>
   {% for c in categories %}<label><input type="checkbox" name="role" value="{{c}}" {{'checked' if c in flt.categories}}> {{c}}</label>{% endfor %}</details>
+ <label><input type="checkbox" name="show_closed" value="1" {{'checked' if show_closed}}> Show closed</label>
  <select name="sort"><option value="fit" {{'selected' if sort=='fit'}}>Sort by fit</option><option value="interest" {{'selected' if sort=='interest'}}>Sort by interest</option></select>
  <button>Filter</button>
 </form>
@@ -31,7 +33,7 @@
 <table><tr><th>Fit</th><th>Interest</th><th>Title</th><th>Company</th><th>Location</th><th>Source</th><th>Status</th></tr>
 {% for j in jobs %}<tr><td class="score">{% if j.fit_score is not none %}{{ j.fit_score }}{% elif j.pre_score is not none %}<span class="pre" title="Free estimate from skill overlap; not scored by Claude yet">~{{ j.pre_score }}</span>{% else %}–{% endif %}</td>
 <td class="score">{{ j.interest_score if j.interest_score is not none else '–' }}</td>
-<td><a href="/jobs/{{j.id}}">{{ j.title }}</a><br><small class="meta">{{ j.term or 'No season' }} · {{ j.category or 'Other' }} · {{ j.job_type or '' }}</small></td><td>{{ j.company }}</td><td>{{ j.location }}{% if j.remote %} · remote{% endif %}</td>
+<td><a href="/jobs/{{j.id}}">{{ j.title }}</a>{% if j.closed_at %} <span class="badge">Closed</span>{% endif %}<br><small class="meta">{{ j.term or 'No season' }} · {{ j.category or 'Other' }} · {{ j.job_type or '' }}</small></td><td>{{ j.company }}</td><td>{{ j.location }}{% if j.remote %} · remote{% endif %}</td>
 <td><small>{{ j.source }}</small></td><td>{{ j.status }}</td></tr>
 {% else %}<tr><td colspan="7">No jobs yet. Set your filters on the Profile page, then click Find jobs.</td></tr>{% endfor %}
 </table>

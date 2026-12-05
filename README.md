@@ -29,6 +29,11 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
 - **Answer memory:**
   - short answers fill themselves after you confirm them 3 times in a row; changing or skipping one resets the count
   - writing answers always show your previous answer and ask before reusing it, and every version is kept
+- **Update postings** re-reads every source.
+  - Changed postings are refreshed, and their score is cleared if the requirements changed.
+  - Postings a source no longer lists are marked **Closed** and hidden. Tick "Show closed" to see them. Jobs you applied to always stay visible.
+  - New postings are added.
+  - A source that fails to load never closes anything.
 - **Quick lane** keeps N applications in progress at once, starting with your best-scoring jobs.
   - Each form gets filled as far as the app can take it: your profile, answers it already knows, the previous version of each writing answer, and your resume.
   - On the **Review** page you go through one form at a time and answer only what's left. A new application starts each time you finish a review.
