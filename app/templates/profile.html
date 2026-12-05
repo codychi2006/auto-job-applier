@@ -3,6 +3,13 @@
 {% for k, label in fields %}<label>{{ label }}<input name="{{k}}" value="{{ profile.get(k,'') }}"></label>{% endfor %}
 <h3>Job search filters</h3><span></span>
 {% for k, label in filters %}<label>{{ label }}<input name="{{k}}" value="{{ profile.get(k,'') }}"></label>{% endfor %}
-<label>Jobs Claude scores per “Find jobs” click (about 2–3¢ each)<input name="score_cap" value="{{ score_cap }}"></label>
+<h3>Claude connection</h3><span></span>
+<label>Claude connection (now using: {{ backend }})
+<select name="claude_connection">{% for c in connections %}<option value="{{c}}" {{'selected' if c==connection}}>{{ {'auto':'Auto (Claude Code if installed, else API key)','claude_code':'Claude Code (your Claude plan)','api':'API key'}[c] }}</option>{% endfor %}</select></label>
+<span></span>
+<label>Model for scoring<select name="score_model">{% for m in models %}<option {{'selected' if m==score_model}}>{{m}}</option>{% endfor %}</select></label>
+<label>Model for feedback, cover letters and answers<select name="writing_model">{% for m in models %}<option {{'selected' if m==writing_model}}>{{m}}</option>{% endfor %}</select></label>
+<label>Jobs Claude scores per “Find jobs” click<input name="score_cap" value="{{ score_cap }}"></label>
 <div><button class="primary">Save</button></div></form>
+<form method="post" action="/test-connection" class="row"><button>Test connection</button><small>Sends one tiny request through the connection above.</small></form>
 {% endblock %}

@@ -306,12 +306,28 @@ def draft(job_id: int, question: str = Form(...)):
 @app.get("/profile", response_class=HTMLResponse)
 def profile_page(request: Request):
     return page(request, "profile.html", profile=db.get_profile(), fields=db.PROFILE_FIELDS,
-                filters=db.FILTER_FIELDS, score_cap=db.get_setting("score_cap", "50"))
+                filters=db.FILTER_FIELDS, score_cap=db.get_setting("score_cap", "50"),
+                connection=db.get_setting("claude_connection", "auto"), connections=ai.CONNECTIONS,
+                models=ai.ALLOWED_MODELS, score_model=ai.score_model(), writing_model=ai.writing_model(),
+                backend=ai.backend_name())
+
+
+@app.post("/test-connection")
+def test_connection():
+    run_bg("connection", ai.test_connection)
+    return back("/profile")
 
 
 @app.post("/profile")
 async def profile_save(request: Request):
     form = dict(await request.form())
+    for key, allowed in (("claude_connection", ai.CONNECTIONS), ("score_model", ai.ALLOWED_MODELS),
+                         ("writing_model", ai.ALLOWED_MODELS)):
+        val = str(form.pop(key, "")).strip()
+        if val:
+            if val not in allowed:
+                return _error(request, f"Unknown choice for {key.replace('_', ' ')}: {val}")
+            db.set_setting(key, val)
     cap = str(form.pop("score_cap", "")).strip()
     if cap:
         if not cap.isdigit() or not (0 <= int(cap) <= 1000):

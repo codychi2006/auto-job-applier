@@ -42,6 +42,10 @@ class ResumeFeedback(BaseModel):
     grow: list[Grow]
 
 
+class ConnectionCheck(BaseModel):
+    ok: bool
+
+
 class CoverLetter(BaseModel):
     text: str
 

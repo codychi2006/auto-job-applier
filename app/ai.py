@@ -2,9 +2,13 @@
 import re
 
 from . import db
-from .ai_models import (CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
+from .ai_models import (ConnectionCheck, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
                         QuestionMatch, ResumeFeedback)
 from .config import MODEL
+
+ALLOWED_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+CONNECTIONS = ["auto", "claude_code", "api"]
+_FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"}  # server-side fallback support
 
 
 class AIError(Exception):
@@ -19,28 +23,52 @@ HONESTY = ("Only state facts that appear in the candidate's resume or experience
            "Never invent employers, titles, dates, numbers, skills or achievements. "
            "If something would help but the candidate hasn't done it, it is not a fact about them.")
 
-_client = None
+_api_client = None
+
+
+def _use_claude_code() -> bool:
+    from . import claude_code
+    conn = db.get_setting("claude_connection", "auto")
+    return conn == "claude_code" or (conn == "auto" and claude_code.find_claude() is not None)
+
+
+def backend_name() -> str:
+    return "Claude Code" if _use_claude_code() else "API key"
 
 
 def get_client():
-    global _client
-    if _client is None:
+    """Claude Code (your Claude plan) when chosen or found; otherwise the Anthropic API with a key."""
+    global _api_client
+    if _use_claude_code():
+        from .claude_code import ClaudeCodeClient
+        return ClaudeCodeClient()
+    if _api_client is None:
         import anthropic
-        _client = anthropic.Anthropic()
-    return _client
+        _api_client = anthropic.Anthropic()
+    return _api_client
 
 
-def _call(output_format, instructions: str, user: str, context: str = "", client=None, max_tokens=16000):
+def score_model() -> str:
+    return db.get_setting("score_model", "claude-sonnet-5-5")
+
+
+def writing_model() -> str:
+    return db.get_setting("writing_model", MODEL)
+
+
+def _call(output_format, instructions: str, user: str, context: str = "", client=None, max_tokens=16000,
+          model: str | None = None):
     client = client or get_client()
+    model = model or writing_model()
     system = [{"type": "text", "text": instructions}]
     if context:
         system.append({"type": "text", "text": context, "cache_control": {"type": "ephemeral"}})
+    extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if model in _FALLBACK_MODELS else {}
     resp = client.beta.messages.parse(
-        model=MODEL, max_tokens=max_tokens,
+        model=model, max_tokens=max_tokens,
         thinking={"type": "adaptive"},
-        betas=["server-side-fallback-2026-07-01"], fallbacks="default",
         system=system, messages=[{"role": "user", "content": user}],
-        output_format=output_format,
+        output_format=output_format, **extra,
     )
     if resp.stop_reason == "refusal":
         d = getattr(resp, "stop_details", None)
@@ -74,7 +102,7 @@ SCORE_INSTRUCTIONS = ("You score how well a candidate fits a job, 0-100. 80+ = s
 
 def score_fit(job, resume_text: str, client=None) -> FitScore:
     return _call(FitScore, SCORE_INSTRUCTIONS, _job_text(job), f"Candidate resume:\n{resume_text}",
-                 client=client, max_tokens=4000)
+                 client=client, max_tokens=4000, model=score_model())
 
 
 def score_new_jobs(job_ids: list[int], client=None) -> int:
@@ -157,7 +185,7 @@ def classify_question(text: str, field_type: str, client=None) -> str:
         return "short"
     out = _call(QuestionKind, "Classify a job-application question: 'short' if it has a factual one-line answer "
                 "(a name, number, yes/no, link, list), 'writing' if it needs a written paragraph.",
-                text, client=client, max_tokens=2000)
+                text, client=client, max_tokens=2000, model=score_model())
     return out.kind
 
 
@@ -167,7 +195,8 @@ def match_question(text: str, candidates, client=None) -> int | None:
     listing = "\n".join(f"[{c['id']}] {c['text']}" for c in candidates)
     out = _call(QuestionMatch, "Decide whether a new job-application question asks the same thing as one of the saved "
                 "questions, so the same answer would be correct. Return its id, or null if none is the same.",
-                f"New question: {text}\n\nSaved questions:\n{listing}", client=client, max_tokens=2000)
+                f"New question: {text}\n\nSaved questions:\n{listing}", client=client, max_tokens=2000,
+                model=score_model())
     ids = {c["id"] for c in candidates}
     return out.match_id if out.match_id in ids else None
 
@@ -177,3 +206,11 @@ def draft_answer(question: str, job, resume_text: str, library, client=None) -> 
              "question implies otherwise. List the library ids you drew on. " + HONESTY)
     user = f"Question: {question}\n\nJob:\n{_job_text(job)}\n\nExperience library:\n{_library_text(library)}"
     return _call(DraftAnswer, instr, user, f"Resume:\n{resume_text}", client=client)
+
+
+def test_connection(client=None) -> str:
+    out = _call(ConnectionCheck, "Reply with ok=true.", "Connection check.", client=client or get_client(),
+                max_tokens=1000, model=score_model())
+    if not out.ok:
+        raise AIError("Claude answered, but not as expected.")
+    return f"Working: {backend_name()}, scoring with {score_model()}, writing with {writing_model()}."

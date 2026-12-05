@@ -49,17 +49,17 @@ def test_refusal_raises(tmp_db):
         ai.score_fit({"title": "x", "company": "y", "location": "", "description": ""}, "resume", client=fake)
 
 
-def test_request_uses_model_thinking_and_fallbacks():
+def test_request_uses_model_thinking_and_fallbacks(tmp_db):
     fake = FakeClient(default=FitScore(score=1, reason="", missing=[]))
     ai.score_fit({"title": "x", "company": "y", "location": "", "description": ""}, "resume", client=fake)
     kw = fake.calls[0]
-    assert kw["model"] == "claude-opus-5-5"
+    assert kw["model"] == "claude-sonnet-5-5"  # scoring uses the score_model setting
     assert kw["thinking"] == {"type": "adaptive"}
     assert kw["fallbacks"] == "default" and "server-side-fallback-2026-07-01" in kw["betas"]
     assert kw["output_format"] is FitScore
 
 
-def test_feedback_prompt_includes_library_ids():
+def test_feedback_prompt_includes_library_ids(tmp_db):
     lib = [{"id": 7, "kind": "project", "title": "Campus Rideshare App", "org": "Hackathon", "start": "2025",
             "end": "2025", "bullets": "Built with Flutter", "skills": "Flutter", "on_resume": 0}]
     fake = FakeClient(default=ResumeFeedback(summary="", cut=[], replace=[], add=[], grow=[]))
@@ -82,21 +82,21 @@ def test_classify_rules(label, ftype, expected):
     assert fake.calls == []
 
 
-def test_classify_ambiguous_textarea_asks_claude():
+def test_classify_ambiguous_textarea_asks_claude(tmp_db):
     from app.ai_models import QuestionKind
     fake = FakeClient(default=QuestionKind(kind="short"))
     assert ai.classify_question("Current employer", "textarea", client=fake) == "short"
     assert len(fake.calls) == 1
 
 
-def test_match_question_returns_id():
+def test_match_question_returns_id(tmp_db):
     from app.ai_models import QuestionMatch
     fake = FakeClient(default=QuestionMatch(match_id=3))
     cands = [{"id": 3, "text": "Are you legally authorized to work in the US?"}]
     assert ai.match_question("Authorized to work in United States?", cands, client=fake) == 3
 
 
-def test_match_question_rejects_unknown_id():
+def test_match_question_rejects_unknown_id(tmp_db):
     from app.ai_models import QuestionMatch
     fake = FakeClient(default=QuestionMatch(match_id=99))
     assert ai.match_question("x", [{"id": 3, "text": "y"}], client=fake) is None
