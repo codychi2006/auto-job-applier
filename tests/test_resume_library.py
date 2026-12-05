@@ -168,3 +168,67 @@ def test_import_none_kept_clears_linked(web, tmp_db):
     tmp_db.save_experience(_exp("Stale", resume_id=rid))
     client.post("/library/import", data={"resume_id": rid})
     assert tmp_db.list_experiences() == []
+
+
+def test_import_without_pending_drafts_keeps_entries(web, tmp_db):
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    form = {"resume_id": rid, "keep_0": "on", "title_0": "Saved"}
+    client.post("/library/import", data=form)
+    client.post("/library/import", data=form)  # double-click / re-POST / server restarted
+    assert [e["title"] for e in tmp_db.list_experiences()] == ["Saved"]
+
+
+def test_replace_drops_stale_drafts_when_extraction_fails(web, tmp_db, monkeypatch):
+    from app import ai
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    assert rid in main.LIBRARY_DRAFTS
+
+    def boom(text, client=None):
+        raise ai.AIError("no key")
+    monkeypatch.setattr(ai, "extract_library", boom)
+    monkeypatch.setattr(main, "run_bg", lambda name, fn, *a: None)  # extraction never finishes
+    _upload(client, f"/resumes/{rid}/replace", "a2.txt", b"fixed resume")
+    assert rid not in main.LIBRARY_DRAFTS
+
+
+def test_extraction_redoes_if_file_replaced_mid_run(web, tmp_db, monkeypatch):
+    from app import ai
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    real = ai.extract_library
+    swapped = []
+
+    def slow(text, client=None):
+        if not swapped:  # the person replaces the file while Claude is still reading the old one
+            swapped.append(1)
+            tmp_db.replace_resume_file(rid, "a2.txt", "/x/a2", "fixed resume")
+        return real(text)
+    monkeypatch.setattr(ai, "extract_library", slow)
+    client.post(f"/resumes/{rid}/extract")
+    assert main.LIBRARY_DRAFTS[rid][0]["title"] == "Role from fixed resume"
+
+
+def test_replace_survives_locked_old_file(web, tmp_db, monkeypatch):
+    from pathlib import Path
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    real_unlink = Path.unlink
+
+    def locked(self, missing_ok=False):
+        if self.name.endswith("_a.txt"):
+            raise PermissionError("open in Word")
+        return real_unlink(self, missing_ok=missing_ok)
+    monkeypatch.setattr(Path, "unlink", locked)
+    r = _upload(client, f"/resumes/{rid}/replace", "a2.txt", b"fixed resume")
+    assert r.status_code == 303 and main.LIBRARY_DRAFTS[rid][0]["title"] == "Role from fixed resume"
+
+
+def test_active_experiences_with_no_resume(tmp_db):
+    tmp_db.save_experience(_exp("Manual"))
+    assert [e["title"] for e in tmp_db.active_experiences()] == ["Manual"]

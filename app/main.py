@@ -367,7 +367,9 @@ async def library_import(request: Request):
     """Save reviewed drafts as this resume's entries, replacing whatever was linked to it before."""
     form = await request.form()
     rid = int(form.get("resume_id", 0))
-    drafts = LIBRARY_DRAFTS.pop(rid, [])
+    if rid not in LIBRARY_DRAFTS:  # already saved (double-click, re-POST) or lost on restart: never wipe entries
+        return back("/library")
+    drafts = LIBRARY_DRAFTS.pop(rid)
     kept = [{"kind": form.get(f"kind_{i}", d["kind"]), "title": form.get(f"title_{i}", d["title"]),
              "org": form.get(f"org_{i}", d["org"]), "start": form.get(f"start_{i}", d["start"]),
              "end": form.get(f"end_{i}", d["end"]), "bullets": form.get(f"bullets_{i}", ""),
@@ -401,8 +403,17 @@ async def _store_upload(file: UploadFile) -> tuple[str, Path, str]:
 
 def _start_extract(rid: int, text: str, filename: str):
     def drafts():
-        LIBRARY_DRAFTS[rid] = [d.model_dump() for d in ai.extract_library(text).items]
-        return f"{len(LIBRARY_DRAFTS[rid])} experience drafts from {filename} ready to review on the Library page."
+        nonlocal text, filename
+        while True:
+            items = [d.model_dump() for d in ai.extract_library(text).items]
+            current = db.get_resume(rid)
+            if not current:
+                return "Resume was removed; drafts discarded."
+            if current["text"] == text:
+                break
+            text, filename = current["text"], current["filename"]  # file replaced mid-run: read the new one
+        LIBRARY_DRAFTS[rid] = items
+        return f"{len(items)} experience drafts from {filename} ready to review on the Library page."
     run_bg(f"library #{rid}", drafts)  # per resume, so a second resume isn't silently skipped
 
 
@@ -440,10 +451,14 @@ async def resume_replace(request: Request, rid: int, file: UploadFile = File(...
     except ResumeError as e:
         return _error(request, str(e))
     old = db.replace_resume_file(rid, name, str(dest), text)
-    if old and Path(old) != dest:
-        Path(old).unlink(missing_ok=True)
+    LIBRARY_DRAFTS.pop(rid, None)  # drafts from the old file must not be saved over the new one
     prescore.rescore_all()
     _start_extract(rid, text, name)
+    if old and Path(old) != dest:
+        try:
+            Path(old).unlink(missing_ok=True)
+        except OSError:  # e.g. still open in Word on Windows; the old copy is just left behind
+            pass
     return back("/resumes")
 
 
