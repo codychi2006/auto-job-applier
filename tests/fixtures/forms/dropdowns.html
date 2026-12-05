@@ -1,0 +1,37 @@
+<html><head><style>.pop{border:1px solid #ccc;position:absolute;background:#fff}.opt{padding:2px}</style></head><body>
+<!-- Workday-like custom dropdowns: a "Select One" button with a listbox, and a nested "How did you hear" prompt. -->
+<div data-automation-id="formField-degree"><label>Degree *</label>
+  <button id="deg" aria-haspopup="listbox" aria-label="Degree Select One Required" onclick="openList('deg', ['Bachelor\'s Degree', 'Master\'s Degree', 'PhD'])">Select One</button></div>
+<div data-automation-id="formField-source"><label>How Did You Hear About Us? *</label>
+  <button id="src" aria-haspopup="listbox" onclick="openNested()">Select One</button></div>
+<div data-automation-id="formField-pronoun"><label>Pronouns</label>
+  <button id="pro" aria-haspopup="listbox" onclick="openList('pro', ['He/Him', 'She/Her', 'They/Them'])">Select One</button></div>
+<div class="field"><label for="school">School *</label>
+  <input id="school" role="combobox" aria-autocomplete="list" oninput="search()" onclick="search()"></div>
+<div id="pop"></div>
+<script>
+const pop = document.getElementById('pop');
+function close() { pop.innerHTML = ''; }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+function render(items, onpick) {
+  pop.innerHTML = '<div class="pop" role="listbox">' + items.map((it, i) =>
+    `<div class="opt" role="option" data-i="${i}" ${it.kids ? 'aria-haspopup="true"' : ''}>${it.t}</div>`).join('') + '</div>';
+  pop.querySelectorAll('[role=option]').forEach(el => el.onclick = () => onpick(items[+el.dataset.i]));
+}
+function openList(id, opts) {
+  render(opts.map(t => ({t})), it => { document.getElementById(id).innerText = it.t; close(); });
+}
+const TREE = [{t: 'Job Board', kids: ['LinkedIn', 'Indeed', 'Handshake']}, {t: 'Referral', kids: ['Employee', 'Professor']}, {t: 'Company Website'}];
+function openNested() {
+  render(TREE, it => {
+    if (!it.kids) { document.getElementById('src').innerText = it.t; return close(); }
+    render(it.kids.map(t => ({t})), k => { document.getElementById('src').innerText = it.t + ' / ' + k.t; close(); });
+  });
+}
+const SCHOOLS = ['Stony Brook University', 'Stanford University', 'SUNY Binghamton'];
+function search() {
+  const q = document.getElementById('school').value.toLowerCase();
+  if (!q) return close();  // like many school pickers: type to see choices
+  render(SCHOOLS.filter(s => s.toLowerCase().includes(q)).map(t => ({t})), it => { document.getElementById('school').value = it.t; window.SCHOOL = it.t; close(); });
+}
+</script></body></html>

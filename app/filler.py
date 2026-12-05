@@ -16,6 +16,9 @@ from .sources.base import is_blocked
 
 
 PROFILE_MAP: dict[str, list[str]] = {
+    "_country": [r"^country", r"country of residence"],
+    "_state": [r"^state\b", r"^province", r"state/province", r"^region$"],
+    "_city": [r"^city"],
     "first_name": [r"^first\s*name", r"^given name", r"^preferred first name"],
     "last_name": [r"^last\s*name", r"^family name", r"^surname"],
     "_full_name": [r"^full\s*name", r"^(your )?name$", r"^legal name"],
@@ -24,7 +27,7 @@ PROFILE_MAP: dict[str, list[str]] = {
     "linkedin": [r"linkedin"],
     "github": [r"github"],
     "website": [r"website", r"portfolio", r"personal (site|url)"],
-    "location": [r"^(current )?location", r"^city", r"where are you (based|located)"],
+    "location": [r"^(current )?location", r"where are you (based|located)"],
     "school": [r"^school", r"university", r"college", r"institution"],
     "degree": [r"^degree"],
     "major": [r"major", r"discipline", r"field of study"],
@@ -50,10 +53,30 @@ SCAN_JS = r"""
   };
   const sel = el => {
     if (el.id) return '#' + CSS.escape(el.id);
+    const aid = el.getAttribute('data-automation-id');
+    if (aid && document.querySelectorAll(`[data-automation-id="${CSS.escape(aid)}"]`).length === 1) return `[data-automation-id="${aid}"]`;
     if (el.name) return `${el.tagName.toLowerCase()}[name="${el.name.replace(/"/g, '\\"')}"]`;
     const all = Array.from(document.querySelectorAll(el.tagName));
     return `${el.tagName.toLowerCase()} >> nth=${all.indexOf(el)}`;
   };
+  // Label for custom widgets: label[for], the surrounding form field's label (Workday), aria-labelledby, aria-label.
+  const strip = t => clean((t || '').replace(/select one|required|please select/ig, ''));
+  const fieldLabel = el => {
+    const box = el.closest('[data-automation-id^="formField"], .field, .form-group, .application-question');
+    const l = box && box.querySelector('label, legend');
+    return l ? strip(l.innerText) : '';
+  };
+  const dropLabel = el => {
+    if (el.id) { const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (l) return strip(l.innerText); }
+    const f = fieldLabel(el); if (f) return f;
+    const lb = el.getAttribute('aria-labelledby');
+    if (lb) { const t = lb.split(' ').map(id => document.getElementById(id)).filter(x => x && x !== el).map(x => x.innerText).join(' '); if (strip(t)) return strip(t); }
+    return strip(el.getAttribute('aria-label'));
+  };
+  const dropReq = el => /required/i.test(el.getAttribute('aria-label') || '') || (() => {
+    const box = el.closest('[data-automation-id^="formField"], .field, .form-group, .application-question');
+    const l = box && box.querySelector('label, legend'); return !!(l && /\*/.test(l.innerText));
+  })();
   // Required: the HTML attribute, aria-required (Workday), or an asterisk in the label text.
   const star = t => /\*/.test(t || '');
   const marked = el => {
@@ -79,10 +102,22 @@ SCAN_JS = r"""
                 options: group.map(r => clean((r.closest('label') || {}).innerText || r.value))});
       continue;
     }
-    const human = own(el) || clean(el.placeholder);
+    const human = own(el) || fieldLabel(el) || clean(el.placeholder);
     const label = human || clean(el.name);
+    if (type !== 'select' && (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete') === 'list')) {
+      out.push({selector: sel(el), label, field_type: 'combobox', required: marked(el) || dropReq(el), options: [], labelled: !!human});
+      continue;  // type-to-search box (react-select, Workday prompts): options show up once it's opened
+    }
     const options = type === 'select' ? Array.from(el.options).filter(o => o.value !== '' && !/^(--|select)/i.test(o.text.trim())).map(o => clean(o.text)) : [];
     out.push({selector: sel(el), label, field_type: type, required: marked(el), options, labelled: !!human});
+  }
+  // Custom dropdowns: a button that opens a listbox (Workday's "Select One"), or a non-input combobox.
+  for (const el of base.querySelectorAll('button[aria-haspopup=listbox], [role=combobox]:not(input)')) {
+    if (!visible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+    if (el.querySelector('input')) continue;  // the input inside was scanned above
+    const human = dropLabel(el);
+    out.push({selector: sel(el), label: human || 'Choose one', field_type: 'listbox', required: marked(el) || dropReq(el),
+              options: [], labelled: !!human});
   }
   return out;
 }
@@ -130,6 +165,126 @@ ROOT_JS = r"""
   return null;
 }
 """
+
+
+CHOICE_TYPES = ("select", "radio", "checkbox", "listbox", "combobox")
+DROPDOWNS = ("listbox", "combobox")
+
+OPTIONS_JS = r"""
+() => {
+  // The open dropdown's choices. "parent" marks a choice that opens more choices (Workday's "How did you hear
+  // about us?": Job Board > LinkedIn), going by the usual hints for a sub-menu.
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const parentHint = el => {
+    if (['true', 'listbox', 'menu'].includes(el.getAttribute('aria-haspopup')) || el.hasAttribute('aria-expanded')) return true;
+    for (const a of el.getAttributeNames()) if (/children|haschild|submenu/i.test(a) && el.getAttribute(a) !== 'false') return true;
+    return !!el.querySelector('[aria-haspopup="true"], [data-automation-id*="chevron" i], [data-automation-id*="arrow" i], [class*="chevron" i], [class*="submenu" i]');
+  };
+  document.querySelectorAll('[data-aja-opt]').forEach(e => e.removeAttribute('data-aja-opt'));
+  const out = [];
+  for (const el of document.querySelectorAll('[role=option], [role=menuitem], [data-automation-id=promptOption]')) {
+    if (!visible(el) || el.getAttribute('aria-disabled') === 'true') continue;
+    if (el.parentElement && el.parentElement.closest('[data-aja-opt]')) continue;  // nested inside one already listed
+    const t = clean(el.getAttribute('data-automation-label') || el.innerText || el.getAttribute('aria-label'));
+    if (!t || /^(select one|no items|no options|loading|back)\b/i.test(t) || out.length >= 200) continue;
+    el.setAttribute('data-aja-opt', String(out.length));
+    out.push({text: t, parent: parentHint(el)});
+  }
+  return out;
+}
+"""
+SEP = " > "
+
+
+def _open_dropdown(page, f: Field) -> list[dict]:
+    page.click(f.selector, timeout=3000)
+    page.wait_for_timeout(500)
+    return page.evaluate(OPTIONS_JS)
+
+
+def _close_dropdown(page) -> None:
+    try:
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(200)
+    except Exception:
+        pass
+
+
+def _read_choices(page, f: Field, max_groups: int = 20) -> list[str]:
+    """All choices of a dropdown; a choice that opens a sub-menu becomes "Group > Choice" for each of its choices."""
+    top = _open_dropdown(page, f)
+    out, groups = [], []
+    for o in top:
+        (groups if o["parent"] else out).append(o["text"])
+    _close_dropdown(page)
+    for g in groups[:max_groups]:
+        try:
+            opts = _open_dropdown(page, f)
+            i = next((k for k, o in enumerate(opts) if o["text"] == g), None)
+            if i is None:
+                continue
+            page.click(f'[data-aja-opt="{i}"]', timeout=3000)
+            page.wait_for_timeout(600)
+            kids = [o["text"] for o in page.evaluate(OPTIONS_JS)]
+            if kids and kids != [o["text"] for o in opts]:
+                out += [g + SEP + k for k in kids]
+            else:
+                out.append(g)
+        except Exception:
+            out.append(g)
+        finally:
+            _close_dropdown(page)
+    return out
+
+
+def enrich_options(page, fields: list) -> list:
+    """Open each custom dropdown to read its choices (they only exist while it's open), then close it."""
+    for f in fields:
+        if f.field_type in DROPDOWNS and not f.options:
+            try:
+                f.options = _read_choices(page, f)
+            except Exception:
+                _close_dropdown(page)
+    return fields
+
+
+def _best_option(options: list[str], value: str) -> int | None:
+    v = value.strip().lower()
+    low = [o.strip().lower() for o in options]
+    tests = [lambda o: o == v, lambda o: o.startswith(v) or v.startswith(o)]
+    if len(v) >= 4:  # "US" must not match "Australia"
+        tests.append(lambda o: v in o)
+    for test in tests:
+        for i, o in enumerate(low):
+            if o and test(o):
+                return i
+    return None
+
+
+def _choose(page, f: Field, value: str) -> None:
+    """Pick value in a custom dropdown: open it, click through "Group > Choice" levels, then the matching choice.
+    A search box with a plain value is typed into first so the site narrows the list."""
+    steps = [x for x in value.split(SEP) if x.strip()] or [value]
+    opts = _open_dropdown(page, f)
+    if f.field_type == "combobox" and len(steps) == 1:
+        page.fill(f.selector, value, timeout=3000)
+        page.wait_for_timeout(800)
+        opts = page.evaluate(OPTIONS_JS)
+        if not opts:
+            page.keyboard.press("Enter")  # free-text search box with no list
+            return
+    for n, step in enumerate(steps):
+        i = _best_option([o["text"] for o in opts], step)
+        if i is None:
+            _close_dropdown(page)
+            raise ValueError(f"No choice matching {step!r}")
+        page.click(f'[data-aja-opt="{i}"]', timeout=3000)
+        page.wait_for_timeout(600 if n < len(steps) - 1 else 300)
+        if n < len(steps) - 1:
+            opts = page.evaluate(OPTIONS_JS)
+    if page.evaluate(OPTIONS_JS):  # multi-select lists stay open after a pick
+        _close_dropdown(page)
 
 
 def scan_form(page, root: str | None = None) -> list[Field]:
@@ -445,15 +600,87 @@ def next_page(page, wait_ms: int = 10000, hops: int = 3):
     return ("final" if info["final"] and not info["next"] else "stuck"), page, []
 
 
-def _profile_value(label: str, profile: dict) -> str | None:
+US_STATES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California", "CO": "Colorado",
+    "CT": "Connecticut", "DE": "Delaware", "DC": "District of Columbia", "FL": "Florida", "GA": "Georgia",
+    "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas",
+    "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland", "MA": "Massachusetts", "MI": "Michigan",
+    "MN": "Minnesota", "MS": "Mississippi", "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada",
+    "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York", "NC": "North Carolina",
+    "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma", "OR": "Oregon", "PA": "Pennsylvania",
+    "RI": "Rhode Island", "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas",
+    "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington", "WV": "West Virginia",
+    "WI": "Wisconsin", "WY": "Wyoming", "PR": "Puerto Rico",
+}
+_STATE_BY_NAME = {v.lower(): k for k, v in US_STATES.items()}
+
+
+def _place(profile: dict) -> tuple[str, str, str]:
+    """(city, state abbreviation, country) from the profile's "City, State" location."""
+    parts = [p.strip() for p in (profile.get("location") or "").split(",") if p.strip()]
+    city = parts[0] if parts else ""
+    state, country = "", ""
+    for p in parts[1:]:
+        up = p.upper().replace(".", "")
+        if up in US_STATES:
+            state = up
+        elif p.lower() in _STATE_BY_NAME:
+            state = _STATE_BY_NAME[p.lower()]
+        elif re.fullmatch(r"(usa?|united states( of america)?)", p, re.I):
+            country = "United States"
+        else:
+            country = country or p
+    if state and not country:
+        country = "United States"
+    return city, state, country
+
+
+def _profile_candidates(label: str, profile: dict) -> list[str]:
+    """What the profile says for this question, most likely wording first (several spellings for dropdowns)."""
     l = label.lower()
     for key, pats in PROFILE_MAP.items():
-        if any(re.search(p, l) for p in pats):
-            if key == "_full_name":
-                v = f"{profile.get('first_name', '')} {profile.get('last_name', '')}".strip()
-            else:
-                v = profile.get(key, "")
-            return v or None
+        if not any(re.search(p, l) for p in pats):
+            continue
+        city, state, country = _place(profile)
+        if key == "_full_name":
+            v = f"{profile.get('first_name', '')} {profile.get('last_name', '')}".strip()
+            return [v] if v else []
+        if key == "_city":
+            return [city] if city else []
+        if key == "_state":
+            return [US_STATES[state], state] if state else []
+        if key == "_country":
+            if country == "United States":
+                return ["United States", "United States of America", "USA", "US"]
+            return [country] if country else []
+        v = (profile.get(key) or "").strip()
+        if not v:
+            return []
+        if key == "degree":
+            for pat, word in ((r"^b\.?\s?[sae]|bachelor", "Bachelor"), (r"^m\.?\s?[sabe]|master", "Master"),
+                              (r"ph\.?\s?d|doctor", "Doctor"), (r"^a\.?\s?[sa]\b|associate", "Associate")):
+                if re.search(pat, v, re.I):
+                    return [v, word]
+        return [v]
+    return []
+
+
+def _profile_value(label: str, profile: dict) -> str | None:
+    c = _profile_candidates(label, profile)
+    return c[0] if c else None
+
+
+def _profile_choice(f, profile: dict) -> str | None:
+    """A dropdown/radio choice the profile answers (State, Country, School, Degree...), or None."""
+    cands = _profile_candidates(f.label, profile)
+    if not cands:
+        return None
+    if not f.options:
+        return cands[0] if f.field_type == "combobox" else None
+    for c in cands:
+        i = _best_option(f.options, c)
+        if i is not None:
+            return f.options[i]
     return None
 
 
@@ -467,8 +694,8 @@ def plan_fill(fields: list[Field], profile: dict, lookup) -> FillPlan:
             elif _RESUME.search(f.label) and not plan.resume_selector:
                 plan.resume_selector = f.selector
             continue
-        if f.field_type not in ("select", "radio", "checkbox"):
-            v = _profile_value(f.label, profile)
+        if f.field_type != "checkbox":
+            v = _profile_choice(f, profile) if f.field_type in CHOICE_TYPES else _profile_value(f.label, profile)
             if v:
                 plan.known[f.selector] = v
                 plan.known_fields.append(f)
@@ -494,6 +721,8 @@ def _set(page, f: Field, value: str) -> None:
             if text.lower() == value.strip().lower() or (r.get_attribute("value") or "").lower() == value.strip().lower():
                 r.check()
                 return
+    elif f.field_type in DROPDOWNS:
+        _choose(page, f, value)
     elif f.field_type == "checkbox":
         if value.strip().lower() in ("yes", "true", "checked", "1", "on"):
             page.check(f.selector)
@@ -524,7 +753,6 @@ def fill(page, plan: FillPlan, answers: dict, resume_path=None, cover_letter_pat
                                    "e.title = 'Drafted by the job applier: check before submitting'; }")
 
 
-CHOICE_TYPES = ("select", "radio", "checkbox")
 
 
 def prefill_values(plan: FillPlan) -> dict:
@@ -543,7 +771,7 @@ def prefill_values(plan: FillPlan) -> dict:
 def read_values(page, fields: list) -> dict:
     out = {}
     for f in fields:
-        if f.field_type in ("radio", "checkbox", "file"):
+        if f.field_type in ("radio", "checkbox", "file", "listbox"):
             continue
         try:
             out[f.selector] = page.input_value(f.selector, timeout=3000)
@@ -803,7 +1031,13 @@ class BrowserSession:
             if is_blocked(page.url):
                 return None
             return fields
-        return self.call(go)
+
+        def go_and_read_choices(ctx):
+            fields = go(ctx)
+            if fields and not needs_sign_in(fields):
+                enrich_options(self._pages[job["id"]], fields)
+            return fields
+        return self.call(go_and_read_choices, timeout=300)
 
     def _advance(self, page, job, wait_ms: int = 10000):
         """From where the tab is: click through to the form and sign in when asked. Keeps self._pages current."""
@@ -851,8 +1085,10 @@ class BrowserSession:
             outcome, page, fields = next_page(page)
             if self._pages.get(job_id) is not page:
                 self._pages[job_id] = page
+            if outcome == "next":
+                enrich_options(page, fields)
             return outcome, fields
-        return self.call(go, timeout=120)
+        return self.call(go, timeout=300)
 
     def read_job(self, job_id: int, fields: list) -> dict:
         return self.call(lambda ctx: read_values(self._page(job_id), fields))
