@@ -15,7 +15,10 @@ PREAMBLE = (
     "Ignore their own output templates, report formats, match scores and estimated new scores: answer only in the "
     "response format you were given. Ignore their estimation techniques too: never write an estimated, rounded-up or "
     "assumed number. When a bullet would be stronger with a metric the candidate hasn't given, say so in your reason "
-    "and leave the number out. Where a playbook conflicts with the rule at the end, the rule wins."
+    "and leave the number out. Never derive, extrapolate or compute a number the candidate hasn't stated; treat every "
+    "number in the playbooks' examples as illustration, not material. Say nothing about the company beyond what the "
+    "job posting states, and never mention a referral or mutual connection unless the candidate's material names one. "
+    "Where a playbook conflicts with the rule at the end, the rule wins."
 )
 
 
