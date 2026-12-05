@@ -8,6 +8,11 @@
   <button id="pro" aria-haspopup="listbox" onclick="openList('pro', ['He/Him', 'She/Her', 'They/Them'])">Select One</button></div>
 <div class="field"><label for="school">School *</label>
   <input id="school" role="combobox" aria-autocomplete="list" oninput="search()" onclick="search()"></div>
+<div data-automation-id="formField-state"><label>State *</label>
+  <button id="st" aria-haspopup="listbox" onclick="openVirtual()">Select One</button></div>
+<div data-automation-id="formField-hear"><label>Referral Source *</label>
+  <div data-automation-id="multiSelectContainer"><input data-automation-id="searchBox" placeholder="Search" onclick="openPrompt()"></div>
+  <div id="picked"></div></div>
 <div id="pop"></div>
 <script>
 const pop = document.getElementById('pop');
@@ -33,5 +38,33 @@ function search() {
   const q = document.getElementById('school').value.toLowerCase();
   if (!q) return close();  // like many school pickers: type to see choices
   render(SCHOOLS.filter(s => s.toLowerCase().includes(q)).map(t => ({t})), it => { document.getElementById('school').value = it.t; window.SCHOOL = it.t; close(); });
+}
+// A long list that only draws the rows in view, like Workday's Country/State lists.
+const STATES = Array.from({length: 60}, (_, i) => 'State ' + String(i).padStart(2, '0')).concat(['New York']);
+function openVirtual() {
+  pop.innerHTML = '<div class="pop" role="listbox" id="vl" style="height:120px;width:200px;overflow-y:auto"><div id="vin" style="position:relative"></div></div>';
+  const vl = document.getElementById('vl'), vin = document.getElementById('vin');
+  vin.style.height = (STATES.length * 20) + 'px';
+  const draw = () => {
+    const first = Math.floor(vl.scrollTop / 20);
+    vin.innerHTML = STATES.slice(first, first + 7).map((t, k) =>
+      `<div role="option" style="position:absolute;top:${(first + k) * 20}px;height:20px">${t}</div>`).join('');
+    vin.querySelectorAll('[role=option]').forEach(el => el.onclick = () => { document.getElementById('st').innerText = el.innerText; close(); });
+  };
+  vl.onscroll = draw; draw();
+}
+// Workday's search-box prompt: categories with a chevron that open their choices.
+function openPrompt() {
+  const cats = [{t: 'Social Media', kids: ['Instagram', 'TikTok']}, {t: 'Career Fair'}];
+  const show = items => {
+    pop.innerHTML = '<div class="pop">' + items.map((it, i) => `<div data-automation-id="promptOption" data-automation-label="${it.t}" data-i="${i}">` +
+      `${it.t}${it.kids ? '<span data-automation-id="promptIconChevron">&gt;</span>' : ''}</div>`).join('') + '</div>';
+    pop.querySelectorAll('[data-automation-id=promptOption]').forEach(el => el.onclick = () => {
+      const it = items[+el.dataset.i];
+      if (it.kids) return show(it.kids.map(t => ({t, parent: it.t})));
+      document.getElementById('picked').innerText = (it.parent ? it.parent + ' / ' : '') + it.t; close();
+    });
+  };
+  show(cats);
 }
 </script></body></html>

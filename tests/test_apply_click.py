@@ -210,3 +210,24 @@ def test_continue_button_requeues_from_tab(tmp_db, monkeypatch):
     c.post(f"/jobs/{jid}/continue")
     wait_for(lambda: seen == [True])
     runner.close()
+
+
+def test_try_again_prepares_the_job_again(tmp_db, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from tests.conftest import make_job
+    seen = []
+
+    class Rec(NoFormSession):
+        def open_job(self, job):
+            seen.append(dict(job).get("_continue"))
+            return []
+    monkeypatch.setattr(filler, "session", lambda: Rec())
+    runner.close()
+    tmp_db.upsert_job(make_job())
+    jid = tmp_db.list_jobs()[0]["id"]
+    tmp_db.update_job(jid, prep_error="stuck")
+    r = TestClient(app).post(f"/later/{jid}/retry", follow_redirects=False)
+    assert r.headers["location"] == f"/review/{jid}"
+    wait_for(lambda: seen == [None])
+    runner.close()
