@@ -1,0 +1,11 @@
+<html><head><style>.hid{position:absolute;opacity:0;width:0;height:0;margin:0}</style></head><body><div id="v"></div>
+<script>
+// Like Workday's My Information page: drawn in pieces, with radios hidden behind styled labels.
+const v = document.getElementById('v');
+setTimeout(() => { v.innerHTML += '<label for="g">Given Name(s) *</label><input id="g">'; }, 300);
+setTimeout(() => { v.innerHTML += '<fieldset><legend>Previously employed here? *</legend>' +
+  '<input class="hid" type="radio" name="prev" id="py" value="true"><label for="py">Yes</label>' +
+  '<input class="hid" type="radio" name="prev" id="pn" value="false"><label for="pn">No</label></fieldset>'; }, 1500);
+setTimeout(() => { v.innerHTML += '<h3>Phone</h3><label for="ph">Phone Number *</label><input id="ph" name="phoneNumber">' +
+  '<label for="ext">Phone Extension</label><input id="ext">'; }, 2600);
+</script></body></html>

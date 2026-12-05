@@ -41,7 +41,10 @@ SCAN_JS = r"""
 (root) => {
   const base = (root && document.querySelector(root)) || document;
   const clean = s => (s || '').replace(/\*/g, '').replace(/\s+/g, ' ').trim();
-  const visible = el => el.type === 'file' || !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const shown = el => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+  // Custom-styled radios/checkboxes are often hidden inputs with a visible label drawn in their place.
+  const visible = el => el.type === 'file' || shown(el) || ((el.type === 'radio' || el.type === 'checkbox') &&
+    (shown(el.closest('label')) || (el.id && shown(document.querySelector(`label[for="${CSS.escape(el.id)}"]`)))));
   const own = el => {
     if (el.id) { const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (l) return clean(l.innerText); }
     const wrap = el.closest('label');
@@ -99,7 +102,7 @@ SCAN_JS = r"""
       const fs = el.closest('fieldset'); const legend = fs && fs.querySelector('legend');
       out.push({selector: `input[type=radio][name="${el.name}"]`, label: clean(legend ? legend.innerText : el.name),
                 field_type: 'radio', required: group.some(marked) || !!(legend && star(legend.innerText)), labelled: !!legend,
-                options: group.map(r => clean((r.closest('label') || {}).innerText || r.value))});
+                options: group.map(r => clean((r.closest('label') || (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)) || {}).innerText || r.value))});
       continue;
     }
     const human = own(el) || fieldLabel(el) || clean(el.placeholder);
@@ -481,6 +484,25 @@ def _click_apply(page, cands: list[dict], tried: set):
     return None
 
 
+def wait_until_stable(page, fields: list, max_ms: int = 6000) -> list:
+    """Workday draws a long page in pieces: rescan until the questions stop changing, so none are missed."""
+    sig = [(f.selector, f.label) for f in fields]
+    waited, same = 0, 0
+    while waited < max_ms and same < 2:
+        page.wait_for_timeout(700)
+        waited += 700
+        try:
+            now = scan_form(page)
+        except Exception:
+            continue
+        nsig = [(f.selector, f.label) for f in now]
+        if nsig == sig:
+            same += 1
+        else:
+            same, sig, fields = 0, nsig, (now if len(now) >= len(fields) else fields)
+    return fields
+
+
 def _settle(page, tried: set, wait_ms: int):
     """Sites like Workday draw their buttons and forms well after the page loads: poll until there is a form,
     a sign-in page, or an Apply button not tried yet. Returns (fields, candidates)."""
@@ -488,7 +510,7 @@ def _settle(page, tried: set, wait_ms: int):
     while True:
         fields = scan_form_anywhere(page)
         if looks_like_application(fields) or needs_sign_in(fields):
-            return fields, []
+            return wait_until_stable(page, fields), []
         cands = _apply_candidates(page, tried)
         if cands or waited >= wait_ms:
             return fields, cands
@@ -692,8 +714,7 @@ def next_page(page, wait_ms: int = 10000, hops: int = 3):
                 continue
             if _page_sig(page, fields) != before:
                 moved = True
-                page.wait_for_timeout(1000)  # let the rest of the page draw
-                fields = scan_form_anywhere(page)
+                fields = wait_until_stable(page, scan_form_anywhere(page))  # let the rest of the page draw
                 break
         if not moved:
             return "stuck", page, []
@@ -839,17 +860,22 @@ def _set(page, f: Field, value: str) -> None:
             page.select_option(f.selector, value=value, timeout=3000)
     elif f.field_type == "radio":
         for r in page.query_selector_all(f.selector):
-            text = r.evaluate("e => ((e.closest('label') || {}).innerText || e.value).trim()")
+            text = r.evaluate("e => ((e.closest('label') || (e.id && document.querySelector(`label[for=\"${CSS.escape(e.id)}\"]`)) || {}).innerText || e.value).trim()")
             if text.lower() == value.strip().lower() or (r.get_attribute("value") or "").lower() == value.strip().lower():
-                r.check()
+                try:
+                    r.check(timeout=2000)
+                except Exception:  # styled radio: the input is hidden behind its label, so click it directly
+                    r.evaluate("e => { const l = e.id && document.querySelector(`label[for=\"${CSS.escape(e.id)}\"]`); "
+                               "(l || e).click(); if (!e.checked) e.click(); }")
                 return
     elif f.field_type in DROPDOWNS:
         _choose(page, f, value)
     elif f.field_type == "checkbox":
-        if value.strip().lower() in ("yes", "true", "checked", "1", "on"):
-            page.check(f.selector)
-        else:
-            page.uncheck(f.selector)
+        want = value.strip().lower() in ("yes", "true", "checked", "1", "on")
+        try:
+            page.set_checked(f.selector, want, timeout=2000)
+        except Exception:  # styled checkbox hidden behind its label
+            page.eval_on_selector(f.selector, "(e, want) => { if (e.checked !== want) e.click(); }", want)
     else:
         page.fill(f.selector, value)
 
@@ -1218,6 +1244,18 @@ class BrowserSession:
                 enrich_options(page, fields)
             return outcome, fields
         return self.call(go, timeout=300)
+
+    def debug_snapshot(self, job_id: int) -> str | None:
+        """Save the job's tab, plus what the app finds on it, for C to send in when questions are missed."""
+        def go(ctx):
+            import json
+            page = self._page(job_id)
+            path = snapshot(page, f"page-{job_id}")
+            if path:
+                found = [dict(f.__dict__) for f in scan_form_anywhere(page)]
+                Path(path).with_suffix(".fields.json").write_text(json.dumps(found, indent=1), encoding="utf-8")
+            return path
+        return self.call(go)
 
     def read_job(self, job_id: int, fields: list) -> dict:
         return self.call(lambda ctx: read_values(self._page(job_id), fields))
