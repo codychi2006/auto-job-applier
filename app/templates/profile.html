@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% block body %}
+<h2>Profile</h2><form method="post" class="grid">
+{% for k, label in fields %}<label>{{ label }}<input name="{{k}}" value="{{ profile.get(k,'') }}"></label>{% endfor %}
+<h3>Job search filters</h3><span></span>
+{% for k, label in filters %}<label>{{ label }}<input name="{{k}}" value="{{ profile.get(k,'') }}"></label>{% endfor %}
+<label>Jobs Claude scores per “Find jobs” click (about 2–3¢ each)<input name="score_cap" value="{{ score_cap }}"></label>
+<div><button class="primary">Save</button></div></form>
+{% endblock %}

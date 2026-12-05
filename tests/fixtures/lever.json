@@ -1,0 +1,28 @@
+[
+ {
+  "id": "a1b2c3",
+  "text": "Backend Engineer",
+  "categories": {
+   "location": "San Francisco, CA",
+   "commitment": "Full-time",
+   "team": "Eng"
+  },
+  "hostedUrl": "https://jobs.lever.co/acme/a1b2c3",
+  "applyUrl": "https://jobs.lever.co/acme/a1b2c3/apply",
+  "descriptionPlain": "Work on Go services.",
+  "createdAt": 1796342400000,
+  "workplaceType": "onsite"
+ },
+ {
+  "id": "d4e5",
+  "text": "Designer",
+  "categories": {
+   "location": "Anywhere"
+  },
+  "hostedUrl": "https://jobs.lever.co/acme/d4e5",
+  "applyUrl": "https://jobs.lever.co/acme/d4e5/apply",
+  "descriptionPlain": "Design.",
+  "createdAt": 1796342400000,
+  "workplaceType": "remote"
+ }
+]

@@ -1,0 +1,484 @@
+"""Local dashboard: http://localhost:8000"""
+import threading
+from contextlib import asynccontextmanager
+import traceback
+from datetime import datetime
+from pathlib import Path
+
+import docx
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from . import ai, answers, db, filler, finder
+from .resume import ResumeError, extract_text
+from .sources import ats, careers_page
+from .sources.base import PoliteClient, is_blocked, make_job
+
+HERE = Path(__file__).parent
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    db.init_db()
+    yield
+
+
+app = FastAPI(title="Auto Job Applier", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+templates = Jinja2Templates(directory=HERE / "templates")
+
+
+# ---- background work ----
+TASKS: dict[str, dict] = {}
+PLANS: dict[int, filler.FillPlan] = {}
+LIBRARY_DRAFTS: dict[int, list] = {}
+
+
+def run_bg(name: str, fn, *args):
+    if TASKS.get(name, {}).get("running"):
+        return
+    TASKS[name] = {"running": True, "message": "Working…", "started": datetime.now().strftime("%H:%M")}
+
+    def wrap():
+        try:
+            TASKS[name] = {"running": False, "message": fn(*args) or "Done", "ok": True}
+        except Exception as e:  # surfaced in the UI
+            traceback.print_exc()
+            TASKS[name] = {"running": False, "message": f"{e.__class__.__name__}: {e}", "ok": False}
+    threading.Thread(target=wrap, daemon=True).start()
+
+
+@app.get("/status")
+def status():
+    return JSONResponse(TASKS)
+
+
+def page(request: Request, name: str, status_code: int = 200, **ctx):
+    ctx.setdefault("tasks", TASKS)
+    return templates.TemplateResponse(request, name, ctx, status_code=status_code)
+
+
+def back(url: str):
+    return RedirectResponse(url, status_code=303)
+
+
+def _error(request, message, code=400):
+    return page(request, "error.html", status_code=code, message=message)
+
+
+# ---- jobs ----
+@app.get("/", response_class=HTMLResponse)
+def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = ""):
+    ms = int(min_score) if min_score.isdigit() else None
+    return page(request, "jobs.html", jobs=db.list_jobs(status or None, q or None, ms), counts=db.status_counts(),
+                statuses=db.STATUSES, status=status, q=q, min_score=min_score, sources=db.list_source_status(),
+                has_resume=db.get_resume() is not None)
+
+
+def _do_find():
+    notes = []
+
+    def scorer(ids):
+        try:
+            notes.append(f"Scored {ai.score_new_jobs(ids)}.")
+        except Exception as e:
+            notes.append(f"Scoring problem: {e}")
+    rep = finder.run_find(scorer=scorer)
+    failed = [k for k, v in rep["per_source"].items() if isinstance(v, str)]
+    msg = f"{rep['new']} new jobs."
+    return " ".join([msg, *notes] + ([f"Failed: {', '.join(failed)}."] if failed else []))
+
+
+@app.post("/find")
+def find():
+    run_bg("find", _do_find)
+    return back("/")
+
+
+@app.post("/score-all")
+def score_all():
+    ids = [j["id"] for j in db.list_jobs(limit=5000) if j["status"] in ("new", "saved")]
+    run_bg("score", lambda: f"Scored {ai.score_new_jobs(ids)} jobs.")
+    return back("/")
+
+
+@app.get("/jobs/{job_id}", response_class=HTMLResponse)
+def job_page(request: Request, job_id: int):
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404)
+    return page(request, "job.html", job=job, statuses=db.STATUSES, manual=filler.is_manual(job),
+                feedback=db.latest_feedback("resume_feedback", job_id),
+                cover=db.latest_feedback("cover_letter", job_id), library={e["id"]: e for e in db.list_experiences()},
+                has_resume=db.get_resume() is not None)
+
+
+@app.post("/jobs/{job_id}/status")
+def job_status(job_id: int, status: str = Form(...)):
+    if status not in db.STATUSES:
+        raise HTTPException(400, "Unknown status")
+    fields = {"status": status}
+    if status == "applied":
+        fields["applied_at"] = db.now()
+    db.update_job(job_id, **fields)
+    return back(f"/jobs/{job_id}")
+
+
+@app.post("/jobs/{job_id}/notes")
+def job_notes(job_id: int, notes: str = Form("")):
+    db.update_job(job_id, notes=notes)
+    return back(f"/jobs/{job_id}")
+
+
+def _require_resume():
+    r = db.get_resume()
+    if not r:
+        raise HTTPException(400, "Upload a resume first (Resumes page).")
+    return r
+
+
+@app.post("/jobs/{job_id}/score")
+def job_score(job_id: int):
+    r = _require_resume()
+    db.update_job(job_id, scored_resume_id=None)
+    run_bg(f"job{job_id}", lambda: f"Scored {ai.score_new_jobs([job_id])} job." if r else "")
+    return back(f"/jobs/{job_id}")
+
+
+@app.post("/jobs/{job_id}/feedback")
+def job_feedback(job_id: int):
+    r = _require_resume()
+
+    def go():
+        fb = ai.resume_feedback(db.get_job(job_id), r["text"], db.list_experiences())
+        db.save_feedback("resume_feedback", fb.model_dump(), job_id=job_id, resume_id=r["id"])
+        return "Resume feedback ready."
+    run_bg(f"job{job_id}", go)
+    return back(f"/jobs/{job_id}")
+
+
+@app.post("/jobs/{job_id}/cover-letter")
+def job_cover(job_id: int):
+    r = _require_resume()
+
+    def go():
+        cl = ai.cover_letter(db.get_job(job_id), r["text"], db.list_experiences(), db.get_profile())
+        db.save_feedback("cover_letter", cl.model_dump(), job_id=job_id, resume_id=r["id"])
+        return "Cover letter ready."
+    run_bg(f"job{job_id}", go)
+    return back(f"/jobs/{job_id}")
+
+
+@app.post("/jobs/{job_id}/cover-letter/edit")
+def job_cover_edit(job_id: int, text: str = Form(...)):
+    db.save_feedback("cover_letter", {"text": text}, job_id=job_id)
+    return back(f"/jobs/{job_id}")
+
+
+# ---- paste-in ----
+@app.post("/paste")
+def paste(request: Request, url: str = Form(""), title: str = Form(""), company: str = Form(""),
+          location: str = Form(""), description: str = Form(""), apply_url: str = Form("")):
+    url, apply_url = url.strip(), apply_url.strip()
+    job = None
+    if url and not is_blocked(url):
+        try:
+            job = careers_page.fetch_one(url, PoliteClient())
+        except Exception:
+            job = None
+    if job is None:
+        if not description.strip() or not title.strip():
+            return _error(request, "For LinkedIn, Indeed, Handshake or Glassdoor links (or pages we can't read), "
+                                   "paste the job title and description too.")
+        job = make_job(source="pasted", external_id=url or f"{company}:{title}:{db.now()}", title=title,
+                       company=company, location=location, url=url, description=description)
+    if apply_url:
+        job["apply_url"] = apply_url
+    target = job.get("apply_url") or job["url"]
+    job["apply_mode"] = "manual" if (not target or is_blocked(target)) else "auto"
+    db.upsert_job(job)
+    jid = db.job_id_for(job["source"], job["external_id"])
+    return back(f"/jobs/{jid}" if jid else "/")
+
+
+# ---- applying ----
+def _lookup(label, ftype):
+    try:
+        return answers.lookup(label, ftype)
+    except Exception:  # no API key, network down, refusal: fall back to exact matching and rules
+        return answers.lookup(label, ftype, matcher=lambda t, c: None, classifier=answers.rule_kind)
+
+
+def build_plan(job):
+    """Open the job in the browser (browser thread), then decide answers here (request thread)."""
+    fields = filler.session().open_job(job)
+    if fields is None:
+        return filler.FillPlan(manual=True)
+    return filler.plan_fill(fields, db.get_profile(), _lookup)
+
+
+@app.post("/jobs/{job_id}/prepare", response_class=HTMLResponse)
+def prepare(request: Request, job_id: int):
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404)
+    try:
+        plan = build_plan(job)
+    except Exception as e:
+        return _error(request, f"Couldn't open the application: {e}", 502)
+    PLANS[job_id] = plan
+    if plan.manual:
+        return page(request, "manual.html", job=job, short=answers.list_short(), writing=answers.writing_history(),
+                    cover=db.latest_feedback("cover_letter", job_id))
+    return page(request, "questions_before.html", jobs=[(job, plan)], cover=db.latest_feedback("cover_letter", job_id))
+
+
+def _cover_file(job_id: int) -> Path | None:
+    cl = db.latest_feedback("cover_letter", job_id)
+    if not cl:
+        return None
+    from .config import upload_dir
+    p = upload_dir() / f"cover_letter_{job_id}.docx"
+    d = docx.Document()
+    for para in cl["text"].split("\n"):
+        d.add_paragraph(para)
+    d.save(p)
+    return p
+
+
+def apply_answers(job_id: int, form: dict) -> None:
+    """Record every answer per C's rules, then fill the form in the browser."""
+    plan = PLANS[job_id]
+    filled, drafted = {}, set()
+    for i, q in enumerate(plan.questions):
+        key = f"{job_id}_{i}"
+        lk = q.lookup
+        if q.no_memory:
+            value = (form.get(f"a_{key}") or "").strip()
+            if value and not form.get(f"skip_{key}"):
+                filled[q.field.selector] = value
+            continue
+        if lk.auto:
+            filled[q.field.selector] = lk.answer
+            answers.record(q.field.label, q.field.field_type, lk.answer, "auto", job_id, lk.question_id)
+            continue
+        if form.get(f"skip_{key}"):
+            if lk.question_id:
+                answers.record(q.field.label, q.field.field_type, lk.answer or "", "cancelled", job_id, lk.question_id)
+            continue
+        value = (form.get(f"a_{key}") or "").strip()
+        if not value:
+            continue
+        action = "new" if lk.question_id is None else ("confirmed" if value == (lk.answer or "") else "changed")
+        answers.record(q.field.label, q.field.field_type, value, action, job_id, lk.question_id, kind=lk.kind)
+        filled[q.field.selector] = value
+        if form.get(f"drafted_{key}"):
+            drafted.add(q.field.selector)
+    resume = db.get_resume()
+    cover = _cover_file(job_id) if form.get(f"cover_{job_id}") else None
+    filler.session().fill_job(job_id, plan, filled, resume["path"] if resume else None, cover, drafted)
+    db.update_job(job_id, status="ready")
+
+
+@app.post("/apply")
+async def apply(request: Request):
+    form = dict(await request.form())
+    ids = [int(x) for x in str(form.get("job_ids", "")).split(",") if x]
+    for jid in ids:
+        if jid in PLANS:
+            apply_answers(jid, form)
+    return page(request, "filled.html", jobs=[db.get_job(j) for j in ids])
+
+
+@app.post("/jobs/{job_id}/draft")
+def draft(job_id: int, question: str = Form(...)):
+    r = _require_resume()
+    try:
+        out = ai.draft_answer(question, db.get_job(job_id), r["text"], db.list_experiences())
+    except ai.AIError as e:
+        return JSONResponse({"error": str(e)}, status_code=502)
+    return JSONResponse({"text": out.text})
+
+
+# ---- profile ----
+@app.get("/profile", response_class=HTMLResponse)
+def profile_page(request: Request):
+    return page(request, "profile.html", profile=db.get_profile(), fields=db.PROFILE_FIELDS,
+                filters=db.FILTER_FIELDS, score_cap=db.get_setting("score_cap", "50"))
+
+
+@app.post("/profile")
+async def profile_save(request: Request):
+    form = dict(await request.form())
+    cap = str(form.pop("score_cap", "")).strip()
+    if cap:
+        if not cap.isdigit() or not (0 <= int(cap) <= 1000):
+            return _error(request, "Scoring cap must be a whole number from 0 to 1000.")
+        db.set_setting("score_cap", cap)
+    keys = {k for k, _ in db.PROFILE_FIELDS + db.FILTER_FIELDS}
+    db.save_profile({k: str(v).strip() for k, v in form.items() if k in keys})
+    return back("/profile")
+
+
+# ---- experience library ----
+@app.get("/library", response_class=HTMLResponse)
+def library_page(request: Request, edit: int = 0):
+    exps = db.list_experiences()
+    return page(request, "library.html", exps=exps, editing=next((e for e in exps if e["id"] == edit), None),
+                drafts=LIBRARY_DRAFTS)
+
+
+@app.post("/library")
+def library_save(kind: str = Form("work"), title: str = Form(...), org: str = Form(""), start: str = Form(""),
+                 end: str = Form(""), bullets: str = Form(""), skills: str = Form(""), on_resume: str = Form(""),
+                 exp_id: int = Form(0)):
+    db.save_experience({"kind": kind, "title": title, "org": org, "start": start, "end": end, "bullets": bullets,
+                        "skills": skills, "on_resume": 1 if on_resume else 0}, exp_id or None)
+    return back("/library")
+
+
+@app.post("/library/{exp_id}/delete")
+def library_delete(exp_id: int):
+    db.delete_experience(exp_id)
+    return back("/library")
+
+
+@app.post("/library/import")
+async def library_import(request: Request):
+    form = await request.form()
+    rid = int(form.get("resume_id", 0))
+    drafts = LIBRARY_DRAFTS.pop(rid, [])
+    for i, d in enumerate(drafts):
+        if form.get(f"keep_{i}"):
+            db.save_experience({"kind": form.get(f"kind_{i}", d["kind"]), "title": form.get(f"title_{i}", d["title"]),
+                                "org": form.get(f"org_{i}", d["org"]), "start": form.get(f"start_{i}", d["start"]),
+                                "end": form.get(f"end_{i}", d["end"]), "bullets": form.get(f"bullets_{i}", ""),
+                                "skills": form.get(f"skills_{i}", ""), "on_resume": 1})
+    return back("/library")
+
+
+# ---- resumes ----
+@app.get("/resumes", response_class=HTMLResponse)
+def resumes_page(request: Request):
+    return page(request, "resumes.html", resumes=db.list_resumes(), drafts=LIBRARY_DRAFTS,
+                general=db.latest_feedback("resume_feedback"), library={e["id"]: e for e in db.list_experiences()})
+
+
+@app.post("/resumes")
+async def resume_upload(request: Request, file: UploadFile = File(...)):
+    from .config import upload_dir
+    name = Path(file.filename or "resume").name
+    dest = upload_dir() / f"{datetime.now():%Y%m%d%H%M%S}_{name}"
+    dest.write_bytes(await file.read())
+    try:
+        text = extract_text(dest)
+    except ResumeError as e:
+        dest.unlink(missing_ok=True)
+        return _error(request, str(e))
+    rid = db.add_resume(name, str(dest), text)
+
+    def drafts():
+        LIBRARY_DRAFTS[rid] = [d.model_dump() for d in ai.extract_library(text).items]
+        return f"{len(LIBRARY_DRAFTS[rid])} experience drafts ready to review on the Library page."
+    run_bg("library", drafts)
+    return back("/resumes")
+
+
+@app.post("/resumes/{rid}/default")
+def resume_default(rid: int):
+    db.set_default_resume(rid)
+    return back("/resumes")
+
+
+@app.post("/resumes/feedback")
+def resume_general_feedback():
+    r = _require_resume()
+
+    def go():
+        fb = ai.resume_feedback(None, r["text"], db.list_experiences())
+        db.save_feedback("resume_feedback", fb.model_dump(), resume_id=r["id"])
+        return "General resume feedback ready."
+    run_bg("feedback", go)
+    return back("/resumes")
+
+
+# ---- companies ----
+@app.get("/companies", response_class=HTMLResponse)
+def companies_page(request: Request):
+    return page(request, "companies.html", companies=db.list_companies())
+
+
+@app.post("/companies")
+def companies_add(request: Request, url: str = Form(...), name: str = Form("")):
+    url = url.strip()
+    if is_blocked(url):
+        return _error(request, "That site can't be watched automatically. Add the company's own careers page instead.")
+    hit = ats.detect(url)
+    kind, token = hit if hit else ("careers_page", None)
+    db.add_company(name.strip() or token or url.split("//")[-1].split("/")[0], url, kind, token)
+    return back("/companies")
+
+
+@app.post("/companies/{cid}/delete")
+def companies_delete(cid: int):
+    db.delete_company(cid)
+    return back("/companies")
+
+
+# ---- answers ----
+@app.get("/questions", response_class=HTMLResponse)
+def questions_page(request: Request):
+    return page(request, "questions.html", short=answers.list_short(), writing=answers.writing_history(),
+                auto_after=answers.AUTO_AFTER)
+
+
+@app.post("/questions/{qid}")
+def questions_edit(qid: int, answer: str = Form(...)):
+    answers.set_answer(qid, answer)
+    return back("/questions")
+
+
+@app.post("/questions/{qid}/delete")
+def questions_delete(qid: int):
+    answers.delete(qid)
+    return back("/questions")
+
+
+# ---- quick lane ----
+def quick_queue(min_score: int) -> list:
+    jobs = db.list_jobs(min_score=min_score, limit=5000)
+    return [j for j in jobs if j["status"] in ("new", "saved") and not filler.is_manual(j)]
+
+
+@app.get("/quick", response_class=HTMLResponse)
+def quick_page(request: Request, min_score: str = ""):
+    ms = int(min_score) if min_score.isdigit() else int(db.get_setting("quick_min_score", "70"))
+    batch = db.get_setting("quick_batch", "5")
+    return page(request, "quick.html", queue=quick_queue(ms), min_score=ms, batch=batch)
+
+
+@app.post("/quick/next", response_class=HTMLResponse)
+def quick_next(request: Request, min_score: str = Form("70"), batch: str = Form("5")):
+    ms = int(min_score) if min_score.isdigit() else 70
+    n = max(1, min(int(batch) if batch.isdigit() else 5, 10))
+    db.set_setting("quick_min_score", str(ms))
+    db.set_setting("quick_batch", str(n))
+    opened, errors = [], []
+    for job in quick_queue(ms)[:n]:
+        try:
+            plan = build_plan(job)
+        except Exception as e:
+            errors.append(f"{job['title']} at {job['company']}: {e}")
+            continue
+        if plan.manual:
+            db.update_job(job["id"], apply_mode="manual")
+            errors.append(f"{job['title']} at {job['company']}: needs to be filled by hand")
+            continue
+        PLANS[job["id"]] = plan
+        opened.append((job, plan))
+    if not opened:
+        msg = "No jobs could be opened." if errors else "No jobs in the queue at that score."
+        return _error(request, msg + " " + " ".join(errors))
+    return page(request, "questions_before.html", jobs=opened, cover=None, errors=errors)

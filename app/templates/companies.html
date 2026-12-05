@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% block body %}
+<h2>Companies to watch</h2>
+<p>Paste a company's careers page. Greenhouse, Lever, Ashby, Workable and SmartRecruiters boards are detected automatically; other pages are read for posted jobs.</p>
+<form method="post" class="row card"><input name="url" placeholder="https://company.com/careers" size="50" required><input name="name" placeholder="Name (optional)"><button class="primary">Add</button></form>
+<table><tr><th>Name</th><th>Type</th><th>URL</th><th></th></tr>{% for c in companies %}<tr><td>{{c.name}}</td><td>{{c.ats}}</td><td><small>{{c.url}}</small></td>
+<td><form method="post" action="/companies/{{c.id}}/delete"><button class="link">Remove</button></form></td></tr>{% endfor %}</table>
+{% endblock %}

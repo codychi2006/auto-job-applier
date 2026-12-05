@@ -1,0 +1,24 @@
+{% extends "base.html" %}{% block body %}
+<h2>Experience library</h2>
+<p>Everything you've done, on your resume or not. Resume feedback pulls from here.</p>
+{% for rid, items in drafts.items() %}<form method="post" action="/library/import" class="card stack">
+<h3>Review drafts from your resume</h3><input type="hidden" name="resume_id" value="{{rid}}">
+{% for d in items %}{% set i = loop.index0 %}<div class="q"><label><input type="checkbox" name="keep_{{i}}" checked> Keep</label>
+<select name="kind_{{i}}">{% for k in ['work','project','education','leadership','skill'] %}<option {{'selected' if k==d.kind}}>{{k}}</option>{% endfor %}</select>
+<input name="title_{{i}}" value="{{d.title}}"><input name="org_{{i}}" value="{{d.org}}"><input name="start_{{i}}" value="{{d.start}}" size="8"><input name="end_{{i}}" value="{{d.end}}" size="8">
+<textarea name="bullets_{{i}}" rows="3">{{ d.bullets|join('\n') }}</textarea><input name="skills_{{i}}" value="{{ d.skills|join(', ') }}"></div>{% endfor %}
+<button class="primary">Save to library</button></form>{% endfor %}
+<form method="post" class="card stack"><h3>{{ 'Edit' if editing else 'Add' }} experience</h3>
+<input type="hidden" name="exp_id" value="{{ editing.id if editing else 0 }}">
+<select name="kind">{% for k in ['work','project','education','leadership','skill'] %}<option {{'selected' if editing and k==editing.kind}}>{{k}}</option>{% endfor %}</select>
+<input name="title" placeholder="Title / role" value="{{ editing.title if editing else '' }}" required>
+<input name="org" placeholder="Organization" value="{{ editing.org if editing else '' }}">
+<div class="row"><input name="start" placeholder="Start" value="{{ editing.start if editing else '' }}"><input name="end" placeholder="End" value="{{ editing.end if editing else '' }}"></div>
+<textarea name="bullets" rows="4" placeholder="One bullet per line">{{ editing.bullets if editing else '' }}</textarea>
+<input name="skills" placeholder="Skills, comma separated" value="{{ editing.skills if editing else '' }}">
+<label><input type="checkbox" name="on_resume" {{ 'checked' if editing and editing.on_resume }}> On my current resume</label>
+<button class="primary">Save</button></form>
+<table><tr><th>Kind</th><th>Title</th><th>Org</th><th>Dates</th><th>On resume</th><th></th></tr>
+{% for e in exps %}<tr><td>{{e.kind}}</td><td><a href="/library?edit={{e.id}}">{{e.title}}</a></td><td>{{e.org}}</td><td>{{e.start}}–{{e.end}}</td><td>{{ 'yes' if e.on_resume else 'no' }}</td>
+<td><form method="post" action="/library/{{e.id}}/delete"><button class="link">Delete</button></form></td></tr>{% endfor %}</table>
+{% endblock %}

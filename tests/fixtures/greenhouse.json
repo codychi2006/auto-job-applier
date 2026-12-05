@@ -1,0 +1,28 @@
+{
+ "jobs": [
+  {
+   "id": 4012345,
+   "title": "Software Engineer, New Grad",
+   "absolute_url": "https://boards.greenhouse.io/acme/jobs/4012345",
+   "location": {
+    "name": "New York, NY"
+   },
+   "updated_at": "2026-11-30T10:00:00-05:00",
+   "content": "&lt;p&gt;Build &lt;strong&gt;APIs&lt;/strong&gt; in Python.&lt;/p&gt;",
+   "company_name": "Acme"
+  },
+  {
+   "id": 4012346,
+   "title": "Data Analyst",
+   "absolute_url": "https://boards.greenhouse.io/acme/jobs/4012346",
+   "location": {
+    "name": "Remote - US"
+   },
+   "updated_at": "2026-11-29T10:00:00-05:00",
+   "content": "&lt;p&gt;SQL all day.&lt;/p&gt;"
+  }
+ ],
+ "meta": {
+  "total": 2
+ }
+}

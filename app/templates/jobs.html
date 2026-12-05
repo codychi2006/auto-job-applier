@@ -1,0 +1,29 @@
+{% extends "base.html" %}{% block body %}
+<div class="row">
+ <form method="post" action="/find"><button class="primary">Find jobs</button></form>
+ <form method="post" action="/score-all"><button title="Scores up to your cap">Score unscored jobs</button></form>
+ {% if not has_resume %}<span class="warn">Upload a resume to get fit scores.</span>{% endif %}
+</div>
+<form class="row" method="get">
+ <select name="status"><option value="">All ({{ counts.values()|sum }})</option>
+ {% for s in statuses %}<option value="{{s}}" {{'selected' if s==status}}>{{s}} ({{ counts.get(s,0) }})</option>{% endfor %}</select>
+ <input name="q" value="{{q}}" placeholder="Search title, company, location">
+ <input name="min_score" value="{{min_score}}" placeholder="Min score" size="8">
+ <button>Filter</button>
+</form>
+<details><summary>Add a job by link</summary>
+<form method="post" action="/paste" class="stack">
+ <input name="url" placeholder="Job link (any site)">
+ <small>LinkedIn, Indeed, Handshake and Glassdoor aren't read automatically: fill in the title and paste the description. If their Apply button goes to the company's site, paste that link below so the filler can help.</small>
+ <input name="title" placeholder="Title"><input name="company" placeholder="Company"><input name="location" placeholder="Location">
+ <textarea name="description" placeholder="Job description" rows="5"></textarea>
+ <input name="apply_url" placeholder="Company application link (optional)">
+ <button>Add job</button></form></details>
+<table><tr><th>Score</th><th>Title</th><th>Company</th><th>Location</th><th>Source</th><th>Status</th></tr>
+{% for j in jobs %}<tr><td class="score">{{ j.fit_score if j.fit_score is not none else '–' }}</td>
+<td><a href="/jobs/{{j.id}}">{{ j.title }}</a></td><td>{{ j.company }}</td><td>{{ j.location }}{% if j.remote %} · remote{% endif %}</td>
+<td><small>{{ j.source }}</small></td><td>{{ j.status }}</td></tr>
+{% else %}<tr><td colspan="6">No jobs yet. Set your filters on the Profile page, then click Find jobs.</td></tr>{% endfor %}
+</table>
+{% if sources %}<details><summary>Sources (last run)</summary><ul>{% for s in sources %}<li class="{{ '' if s.ok else 'bad' }}">{{ s.source }}: {{ s.message }} <small>{{ s.last_run }}</small></li>{% endfor %}</ul></details>{% endif %}
+{% endblock %}
