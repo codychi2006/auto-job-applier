@@ -613,6 +613,9 @@ def resume_ai_tone():
 
     def go():
         tone = ai.ai_tone(r["text"])
+        cur = db.get_resume(r["id"])
+        if not cur or cur["text"] != r["text"]:
+            return "Your resume changed during the AI tone check; run it again."
         db.save_feedback("ai_tone", tone.model_dump(), resume_id=r["id"])
         return f"AI tone check ready: {tone.level}."
     run_bg("ai_tone", go)

@@ -94,3 +94,22 @@ def test_ai_tone_route_saves_result(client, tmp_db, monkeypatch):
 
 def test_ai_tone_route_needs_resume(client, tmp_db):
     assert client.post("/resumes/ai-tone", follow_redirects=False).status_code == 400
+
+
+def test_check_finished_after_replace_is_not_saved(client, tmp_db, monkeypatch):
+    a = tmp_db.add_resume("a.txt", "a", RESUME)
+    done = {}
+
+    def slow_tone(text, client=None):
+        tmp_db.replace_resume_file(a, "new.txt", "new", "Totally new resume")
+        done["yes"] = True
+        return _tone()
+    monkeypatch.setattr(ai, "ai_tone", slow_tone)
+    client.post("/resumes/ai-tone", follow_redirects=False)
+    from app.main import TASKS
+    for _ in range(100):
+        if done and not TASKS.get("ai_tone", {}).get("running"):
+            break
+        time.sleep(0.02)
+    assert tmp_db.latest_feedback_for_resume("ai_tone", a) is None
+    assert "run it again" in TASKS["ai_tone"]["message"]
