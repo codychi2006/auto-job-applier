@@ -70,3 +70,18 @@ def test_replace_resume_file_clears_only_its_scores(tmp_db):
     assert (r["filename"], r["path"], r["text"]) == ("a2.pdf", "/x/a2", "new text")
     assert tmp_db.get_job(j1)["scored_resume_id"] is None
     assert tmp_db.get_job(j2)["scored_resume_id"] == b
+
+
+def test_prescore_ignores_non_default_resume_entries(tmp_db):
+    from app import prescore
+    a = tmp_db.add_resume("a.pdf", "/x/a", "")
+    b = tmp_db.add_resume("b.pdf", "/x/b", "")
+    tmp_db.save_experience(_exp("A", skills="zigzaglang", resume_id=a))
+    tmp_db.save_experience(_exp("B", skills="fortranx", resume_id=b))
+    tmp_db.upsert_job(make_job(title="Dev", description="Requires fortranx"))
+    prescore.rescore_all()
+    jid = tmp_db.list_jobs()[0]["id"]
+    low = tmp_db.get_job(jid)["pre_score"]
+    tmp_db.set_default_resume(b)
+    prescore.rescore_all()
+    assert tmp_db.get_job(jid)["pre_score"] > low

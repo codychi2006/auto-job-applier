@@ -152,7 +152,7 @@ def job_feedback(job_id: int):
     r = _require_resume()
 
     def go():
-        fb = ai.resume_feedback(db.get_job(job_id), r["text"], db.list_experiences())
+        fb = ai.resume_feedback(db.get_job(job_id), r["text"], db.active_experiences())
         db.save_feedback("resume_feedback", fb.model_dump(), job_id=job_id, resume_id=r["id"])
         return "Resume feedback ready."
     run_bg(f"job{job_id}", go)
@@ -164,7 +164,7 @@ def job_cover(job_id: int):
     r = _require_resume()
 
     def go():
-        cl = ai.cover_letter(db.get_job(job_id), r["text"], db.list_experiences(), db.get_profile())
+        cl = ai.cover_letter(db.get_job(job_id), r["text"], db.active_experiences(), db.get_profile())
         db.save_feedback("cover_letter", cl.model_dump(), job_id=job_id, resume_id=r["id"])
         return "Cover letter ready."
     run_bg(f"job{job_id}", go)
@@ -296,7 +296,7 @@ async def apply(request: Request):
 def draft(job_id: int, question: str = Form(...)):
     r = _require_resume()
     try:
-        out = ai.draft_answer(question, db.get_job(job_id), r["text"], db.list_experiences())
+        out = ai.draft_answer(question, db.get_job(job_id), r["text"], db.active_experiences())
     except ai.AIError as e:
         return JSONResponse({"error": str(e)}, status_code=502)
     return JSONResponse({"text": out.text})
@@ -417,7 +417,7 @@ def resume_general_feedback():
     r = _require_resume()
 
     def go():
-        fb = ai.resume_feedback(None, r["text"], db.list_experiences())
+        fb = ai.resume_feedback(None, r["text"], db.active_experiences())
         db.save_feedback("resume_feedback", fb.model_dump(), resume_id=r["id"])
         return "General resume feedback ready."
     run_bg("feedback", go)
