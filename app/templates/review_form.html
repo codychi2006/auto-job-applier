@@ -1,0 +1,22 @@
+{% extends "base.html" %}{% block body %}
+<h2>{{ job.title }} · {{ job.company }}</h2>
+{% if notice %}<div class="card bad">{{ notice }}</div>{% endif %}
+{% if slot.state == 'ready' %}
+<p>Everything the app already knew is typed into this tab. Answer what's left. Answers you confirm are saved, and a short answer you confirm 3 times in a row fills itself after that. Changing or skipping an answer resets its count. Writing answers always ask.</p>
+<form method="post" action="/review/{{ job.id }}" class="stack card">
+{% set jid = job.id %}{% include "_questions.html" %}
+<button class="primary">Save and fill</button>
+<button formaction="/review/{{ job.id }}/drop" formnovalidate>Drop this form</button> <small>(records nothing; frees the slot)</small>
+<p><small>Nothing is submitted. Check the tab in the browser window and press Submit yourself.</small></p>
+</form>
+{% elif slot.state == 'done' %}
+<div class="card"><p>Filled. Check the tab in the browser window (drafted writing answers have a yellow outline) and press Submit there.</p>
+<form method="post" action="/jobs/{{job.id}}/status"><input type="hidden" name="status" value="applied"><input type="hidden" name="next" value="/review"><button class="primary">I submitted it</button></form></div>
+{% elif slot.state in ('error', 'manual') %}
+<div class="card bad">{% if slot.state == 'manual' %}This one has to be filled by hand. It's in For later on the <a href="/review">Review page</a>.{% else %}{{ slot.error }}{% endif %}</div>
+{% else %}
+<p class="card">Preparing this form: <b>{{ slot.state }}</b>…</p>
+<script>setTimeout(()=>location.reload(), 1500)</script>
+{% endif %}
+<p><a href="/review">All forms</a></p>
+{% endblock %}

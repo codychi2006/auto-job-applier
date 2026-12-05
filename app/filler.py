@@ -203,6 +203,46 @@ def fill(page, plan: FillPlan, answers: dict, resume_path=None, cover_letter_pat
                                    "e.title = 'Drafted by the job applier: check before submitting'; }")
 
 
+CHOICE_TYPES = ("select", "radio", "checkbox")
+
+
+def prefill_values(plan: FillPlan) -> dict:
+    """What can be typed in before C reviews: profile, auto answers, saved answers on text fields, and the
+    previous answer to each writing question. Unconfirmed choice fields wait for the review (they can't be cleared)."""
+    out = dict(plan.known)
+    for q in plan.questions:
+        lk = q.lookup
+        if q.no_memory or lk is None or not lk.answer:
+            continue
+        if lk.auto or q.field.field_type not in CHOICE_TYPES:
+            out[q.field.selector] = lk.answer
+    return out
+
+
+def read_values(page, fields: list) -> dict:
+    out = {}
+    for f in fields:
+        if f.field_type in ("radio", "checkbox", "file"):
+            continue
+        try:
+            out[f.selector] = page.input_value(f.selector, timeout=3000)
+        except Exception:
+            out[f.selector] = ""
+    return out
+
+
+def clear_values(page, fields: list) -> None:
+    for f in fields:
+        if f.field_type not in CHOICE_TYPES and f.field_type != "file":
+            try:
+                page.fill(f.selector, "", timeout=3000)
+            except Exception:
+                pass
+
+
+TAB_CLOSED = "The tab was closed. Prepare it again."
+
+
 def is_manual(job) -> bool:
     url = job["apply_url"] or job["url"]
     return bool(is_blocked(url) or (dict(job).get("apply_mode") == "manual"))
@@ -298,10 +338,28 @@ class BrowserSession:
         def go(ctx):
             page = self._pages.get(job_id)
             if page is None or page.is_closed():
-                raise RuntimeError("The application tab was closed. Open the application again.")
+                raise RuntimeError(TAB_CLOSED)
             page.bring_to_front()
             fill(page, plan, answers, resume_path, cover_letter_path, drafted)
         self.call(go)
+
+    def _page(self, job_id):
+        page = self._pages.get(job_id)
+        if page is None or page.is_closed():
+            raise RuntimeError(TAB_CLOSED)
+        return page
+
+    def prefill_job(self, job_id: int, plan: FillPlan, values: dict, resume_path) -> None:
+        """Type in what is already known (see prefill_values) and upload the resume. Never submits."""
+        def go(ctx):
+            fill(self._page(job_id), plan, values, resume_path)
+        self.call(go)
+
+    def read_job(self, job_id: int, fields: list) -> dict:
+        return self.call(lambda ctx: read_values(self._page(job_id), fields))
+
+    def clear_job(self, job_id: int, fields: list) -> None:
+        self.call(lambda ctx: clear_values(self._page(job_id), fields))
 
 
 _session: BrowserSession | None = None

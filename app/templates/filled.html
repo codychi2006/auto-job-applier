@@ -1,7 +1,0 @@
-{% extends "base.html" %}{% block body %}
-<h2>Filled. Your turn.</h2>
-<p>Check each form in the browser window (drafted writing answers have a yellow outline), then press Submit there. Come back and mark each one applied.</p>
-{% for j in jobs %}<div class="row card"><a href="/jobs/{{j.id}}">{{ j.title }} · {{ j.company }}</a>
-<form method="post" action="/jobs/{{j.id}}/status"><input type="hidden" name="status" value="applied"><button class="primary">I submitted it</button></form></div>{% endfor %}
-<p><a href="/quick">Back to quick lane</a> · <a href="/">Jobs</a></p>
-{% endblock %}

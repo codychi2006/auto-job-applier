@@ -1,0 +1,23 @@
+{% extends "base.html" %}{% block body %}
+<h2>Review</h2>
+{% if not run or not run.slots %}<p>Nothing is being prepared. Start from the <a href="/quick">Quick lane</a> or press Prepare on a job.</p>
+{% else %}
+{% if run.notice %}<div class="card bad">{{ run.notice }}</div>{% endif %}
+<p>{% if run.active and not run.stopped %}Keeping {{ run.size }} application{{ 's' if run.size != 1 }} in progress. New ones start as you finish reviews.{% elif run.stopped %}Stopped: nothing new will be prepared.{% else %}Done: nothing left in the queue.{% endif %}</p>
+<table><tr><th>Job</th><th>State</th><th></th></tr>
+{% for s in run.slots if s.state not in ('manual', 'error') %}<tr><td>{{ s.title }} · {{ s.company }}</td><td class="state {{ s.state|replace(' ', '-') }}">{{ s.state }}</td>
+<td>{% if s.state == 'ready' %}<a class="button primary" href="/review/{{ s.job_id }}">Review</a>{% elif s.state == 'done' %}<form method="post" action="/jobs/{{s.job_id}}/status"><input type="hidden" name="status" value="applied"><input type="hidden" name="next" value="/review"><button>I submitted it</button></form>{% endif %}</td></tr>{% endfor %}
+</table>
+{% if run.active and not run.stopped %}<form method="post" action="/run/stop"><button>Stop (prepare nothing new)</button></form>{% endif %}
+{% endif %}
+<h3>For later</h3>
+{% if not later %}<p><small>Nothing here.</small></p>{% else %}
+<table><tr><th>Job</th><th>Why</th><th></th></tr>
+{% for j in later %}<tr><td><a href="/jobs/{{ j.id }}">{{ j.title }} · {{ j.company }}</a></td>
+<td>{{ j.prep_error or 'Has to be filled by hand' }}</td>
+<td>{% if j.prep_error %}<form method="post" action="/later/{{ j.id }}/retry"><button>Try again</button></form>{% endif %}</td></tr>{% endfor %}
+</table>{% endif %}
+<script>
+let last=null; setInterval(async()=>{ try{ const t=await (await fetch('/run/state')).text(); if(last!==null && t!==last) location.reload(); last=t; }catch(e){} }, 2000);
+</script>
+{% endblock %}

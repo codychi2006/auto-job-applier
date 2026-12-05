@@ -6,12 +6,13 @@ from datetime import datetime
 from pathlib import Path
 
 import docx
+from starlette.concurrency import run_in_threadpool
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, answers, db, filler, finder, prescore
+from . import ai, answers, db, filler, finder, prescore, runner
 from .resume import ResumeError, extract_text
 from .sources import ats, careers_page
 from .sources.base import PoliteClient, is_blocked, make_job
@@ -46,7 +47,6 @@ templates.env.filters["when"] = _when
 
 # ---- background work ----
 TASKS: dict[str, dict] = {}
-PLANS: dict[int, filler.FillPlan] = {}
 LIBRARY_DRAFTS: dict[int, list] = {}
 
 
@@ -130,14 +130,14 @@ def job_page(request: Request, job_id: int):
 
 
 @app.post("/jobs/{job_id}/status")
-def job_status(job_id: int, status: str = Form(...)):
+def job_status(job_id: int, status: str = Form(...), next: str = Form("")):
     if status not in db.STATUSES:
         raise HTTPException(400, "Unknown status")
     fields = {"status": status}
     if status == "applied":
         fields["applied_at"] = db.now()
     db.update_job(job_id, **fields)
-    return back(f"/jobs/{job_id}")
+    return back(next if next.startswith("/review") else f"/jobs/{job_id}")
 
 
 @app.post("/jobs/{job_id}/notes")
@@ -225,12 +225,18 @@ def _lookup(label, ftype):
         return answers.lookup(label, ftype, matcher=lambda t, c: None, classifier=answers.rule_kind)
 
 
-def build_plan(job):
-    """Open the job in the browser (browser thread), then decide answers here (request thread)."""
-    fields = filler.session().open_job(job)
-    if fields is None:
-        return filler.FillPlan(manual=True)
-    return filler.plan_fill(fields, db.get_profile(), _lookup)
+def _start_or_join(job) -> str | None:
+    """Add the job to the active run, or start a run of one for it. Returns an error message or None."""
+    run = runner.current()
+    if run is not None and run.active:
+        run.add_job(job)  # no-op if already in the run; re-queues a failed one
+        return None
+    try:
+        runner.start_run(1, lambda exclude, j=job: None if j["id"] in exclude else j, answers.lookup,
+                         profile=db.get_profile, resume_path=lambda: (db.get_resume() or {"path": None})["path"])
+    except runner.RunBusy as e:
+        return str(e)
+    return None
 
 
 @app.post("/jobs/{job_id}/prepare", response_class=HTMLResponse)
@@ -238,15 +244,19 @@ def prepare(request: Request, job_id: int):
     job = db.get_job(job_id)
     if not job:
         raise HTTPException(404)
-    try:
-        plan = build_plan(job)
-    except Exception as e:
-        return _error(request, f"Couldn't open the application: {e}", 502)
-    PLANS[job_id] = plan
-    if plan.manual:
+    if filler.is_manual(job):
+        try:
+            filler.session().open_job(job)  # opened for C; nothing is read or filled
+        except Exception as e:
+            return _error(request, f"Couldn't open the application: {e}", 502)
         return page(request, "manual.html", job=job, short=answers.list_short(), writing=answers.writing_history(),
                     cover=db.latest_feedback("cover_letter", job_id))
-    return page(request, "questions_before.html", jobs=[(job, plan)], cover=db.latest_feedback("cover_letter", job_id))
+    if job["prep_error"]:
+        db.update_job(job_id, prep_error=None)
+    err = _start_or_join(job)
+    if err:
+        return _error(request, err, 409)
+    return back(f"/review/{job_id}")
 
 
 def _cover_file(job_id: int) -> Path | None:
@@ -262,48 +272,77 @@ def _cover_file(job_id: int) -> Path | None:
     return p
 
 
-def apply_answers(job_id: int, form: dict) -> None:
-    """Record every answer per C's rules, then fill the form in the browser."""
-    plan = PLANS[job_id]
-    filled, drafted = {}, set()
-    for i, q in enumerate(plan.questions):
-        key = f"{job_id}_{i}"
-        lk = q.lookup
-        if q.no_memory:
-            value = (form.get(f"a_{key}") or "").strip()
-            if value and not form.get(f"skip_{key}"):
-                filled[q.field.selector] = value
-            continue
-        if lk.auto:
-            filled[q.field.selector] = lk.answer
-            answers.record(q.field.label, q.field.field_type, lk.answer, "auto", job_id, lk.question_id)
-            continue
-        if form.get(f"skip_{key}"):
-            if lk.question_id:
-                answers.record(q.field.label, q.field.field_type, lk.answer or "", "cancelled", job_id, lk.question_id)
-            continue
-        value = (form.get(f"a_{key}") or "").strip()
-        if not value:
-            continue
-        action = "new" if lk.question_id is None else ("confirmed" if value == (lk.answer or "") else "changed")
-        answers.record(q.field.label, q.field.field_type, value, action, job_id, lk.question_id, kind=lk.kind)
-        filled[q.field.selector] = value
-        if form.get(f"drafted_{key}"):
-            drafted.add(q.field.selector)
-    resume = db.get_resume()
-    cover = _cover_file(job_id) if form.get(f"cover_{job_id}") else None
-    filler.session().fill_job(job_id, plan, filled, resume["path"] if resume else None, cover, drafted)
-    db.update_job(job_id, status="ready")
+# ---- review ----
+def _later_jobs():
+    return [j for j in db.list_jobs(limit=5000)
+            if j["prep_error"] or (j["apply_mode"] == "manual" and j["status"] in ("new", "saved"))]
 
 
-@app.post("/apply")
-async def apply(request: Request):
+@app.get("/run/state")
+def run_state():
+    run = runner.current()
+    return JSONResponse(run.snapshot() if run else {"slots": [], "active": False, "notice": None})
+
+
+@app.get("/review", response_class=HTMLResponse)
+def review_page(request: Request):
+    run = runner.current()
+    return page(request, "review.html", run=run.snapshot() if run else None, later=_later_jobs())
+
+
+@app.post("/review/{job_id}/drop")
+def review_drop(request: Request, job_id: int):
+    run = runner.current()
+    try:
+        if run is None:
+            raise runner.NotReady("This form isn't waiting for review.")
+        run.drop(job_id)
+    except runner.NotReady as e:
+        return _error(request, str(e), 409)
+    return back("/review")
+
+
+@app.post("/run/stop")
+def run_stop():
+    run = runner.current()
+    if run:
+        run.stop()
+    return back("/review")
+
+
+@app.post("/later/{job_id}/retry")
+def later_retry(job_id: int):
+    db.update_job(job_id, prep_error=None)
+    return back("/quick")
+
+
+@app.get("/review/{job_id}", response_class=HTMLResponse)
+def review_form(request: Request, job_id: int):
+    job = db.get_job(job_id)
+    run = runner.current()
+    slot = run.slot(job_id) if run else None
+    if not job or slot is None:
+        return _error(request, "This application isn't being prepared. Press Prepare on its job page.", 404)
+    return page(request, "review_form.html", job=job, slot=slot, plan=slot.plan, prefilled=slot.prefilled,
+                cover=db.latest_feedback("cover_letter", job_id), notice=run.notice)
+
+
+@app.post("/review/{job_id}")
+async def review_save(request: Request, job_id: int):
     form = dict(await request.form())
-    ids = [int(x) for x in str(form.get("job_ids", "")).split(",") if x]
-    for jid in ids:
-        if jid in PLANS:
-            apply_answers(jid, form)
-    return page(request, "filled.html", jobs=[db.get_job(j) for j in ids])
+    run = runner.current()
+    slot = run.slot(job_id) if run else None
+    if slot is None or slot.state != "ready":
+        return _error(request, "This form isn't waiting for review.", 409)
+    cover = _cover_file(job_id) if form.get(f"cover_{job_id}") else None
+    try:  # off the event loop: the browser may be busy opening another job
+        await run_in_threadpool(run.save_review, job_id, form, cover)
+    except runner.NotReady as e:
+        return _error(request, str(e), 409)
+    except Exception as e:
+        return _error(request, f"Couldn't fill the form: {e}", 502)
+    nxt = run.next_ready(after=job_id)
+    return back(f"/review/{nxt}" if nxt else "/review")
 
 
 @app.post("/jobs/{job_id}/draft")
@@ -321,6 +360,7 @@ def draft(job_id: int, question: str = Form(...)):
 def profile_page(request: Request):
     return page(request, "profile.html", profile=db.get_profile(), fields=db.PROFILE_FIELDS,
                 filters=db.FILTER_FIELDS, score_cap=db.get_setting("score_cap", "50"),
+                parallel_lookups=ai.parallel_limit(),
                 connection=db.get_setting("claude_connection", "auto"), connections=ai.CONNECTIONS,
                 models=ai.ALLOWED_MODELS, score_model=ai.score_model(), writing_model=ai.writing_model(),
                 backend=ai.backend_name())
@@ -347,6 +387,11 @@ async def profile_save(request: Request):
         if not cap.isdigit() or not (0 <= int(cap) <= 1000):
             return _error(request, "Scoring cap must be a whole number from 0 to 1000.")
         db.set_setting("score_cap", cap)
+    par = str(form.pop("parallel_lookups", "")).strip()
+    if par:
+        if not par.isdigit() or not (1 <= int(par) <= 5):
+            return _error(request, "Parallel Claude lookups must be a whole number from 1 to 5.")
+        db.set_setting("parallel_lookups", par)
     keys = {k for k, _ in db.PROFILE_FIELDS + db.FILTER_FIELDS}
     db.save_profile({k: str(v).strip() for k, v in form.items() if k in keys})
     return back("/profile")
@@ -541,7 +586,10 @@ def questions_delete(qid: int):
 # ---- quick lane ----
 def quick_queue(min_score: int) -> list:
     jobs = db.list_jobs(min_score=min_score, limit=5000)
-    return [j for j in jobs if j["status"] in ("new", "saved") and not filler.is_manual(j)]
+    run = runner.current()
+    in_run = run.job_ids() if run else set()
+    return [j for j in jobs if j["status"] in ("new", "saved") and not filler.is_manual(j)
+            and not j["prep_error"] and j["id"] not in in_run]
 
 
 @app.get("/quick", response_class=HTMLResponse)
@@ -551,26 +599,18 @@ def quick_page(request: Request, min_score: str = ""):
     return page(request, "quick.html", queue=quick_queue(ms), min_score=ms, batch=batch)
 
 
-@app.post("/quick/next", response_class=HTMLResponse)
-def quick_next(request: Request, min_score: str = Form("70"), batch: str = Form("5")):
+@app.post("/quick/start", response_class=HTMLResponse)
+def quick_start(request: Request, min_score: str = Form("70"), batch: str = Form("5")):
     ms = int(min_score) if min_score.isdigit() else 70
     n = max(1, min(int(batch) if batch.isdigit() else 5, 10))
     db.set_setting("quick_min_score", str(ms))
     db.set_setting("quick_batch", str(n))
-    opened, errors = [], []
-    for job in quick_queue(ms)[:n]:
-        try:
-            plan = build_plan(job)
-        except Exception as e:
-            errors.append(f"{job['title']} at {job['company']}: {e}")
-            continue
-        if plan.manual:
-            db.update_job(job["id"], apply_mode="manual")
-            errors.append(f"{job['title']} at {job['company']}: needs to be filled by hand")
-            continue
-        PLANS[job["id"]] = plan
-        opened.append((job, plan))
-    if not opened:
-        msg = "No jobs could be opened." if errors else "No jobs in the queue at that score."
-        return _error(request, msg + " " + " ".join(errors))
-    return page(request, "questions_before.html", jobs=opened, cover=None, errors=errors)
+
+    def next_job(exclude):
+        return next((j for j in quick_queue(ms) if j["id"] not in exclude), None)
+    try:
+        runner.start_run(n, next_job, answers.lookup, profile=db.get_profile,
+                         resume_path=lambda: (db.get_resume() or {"path": None})["path"])
+    except runner.RunBusy as e:
+        return _error(request, str(e), 409)
+    return back("/review")

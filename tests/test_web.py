@@ -89,6 +89,26 @@ class FakeSession:
     def fill_job(self, job_id, plan, answers, resume_path, cover=None, drafted=None):
         self.filled.append((job_id, answers, drafted))
 
+    def prefill_job(self, job_id, plan, values, resume_path):
+        self.prefilled = getattr(self, "prefilled", []) + [(job_id, dict(values))]
+
+    def read_job(self, job_id, fields):
+        return {}
+
+    def clear_job(self, job_id, fields):
+        pass
+
+
+def wait_review(client, jid, marker="Save and fill", timeout=3.0):
+    import time
+    end = time.time() + timeout
+    while time.time() < end:
+        r = client.get(f"/review/{jid}")
+        if marker in r.text:
+            return r
+        time.sleep(0.05)
+    raise AssertionError(r.text[:500])
+
 
 def _plan():
     from app.filler import Field, FillPlan, PlanQuestion
@@ -104,18 +124,20 @@ def _no_ai(monkeypatch):
                                                                      classifier=answers.rule_kind))
 
 
-def test_prepare_then_apply_records_answers(client, tmp_db, monkeypatch):
+def test_prepare_then_review_records_answers(client, tmp_db, monkeypatch):
     from app import answers, filler
     _no_ai(monkeypatch)
     tmp_db.upsert_job(make_job())
     jid = tmp_db.list_jobs()[0]["id"]
     fake = FakeSession(_plan())
     monkeypatch.setattr(filler, "session", lambda: fake)
-    r = client.post(f"/jobs/{jid}/prepare")
+    r = client.post(f"/jobs/{jid}/prepare", follow_redirects=False)
+    assert r.headers["location"] == f"/review/{jid}"
+    r = wait_review(client, jid)
     assert "authorized to work" in r.text and "Draft with Claude" in r.text
-    r = client.post("/apply", data={"job_ids": str(jid), f"a_{jid}_0": "Yes", f"a_{jid}_1": "I like rockets",
-                                    f"drafted_{jid}_1": "1"})
-    assert r.status_code == 200 and "I submitted it" in r.text
+    r = client.post(f"/review/{jid}", data={f"a_{jid}_0": "Yes", f"a_{jid}_1": "I like rockets",
+                                            f"drafted_{jid}_1": "1"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/review"
     assert fake.filled[0][1] == {"#q2": "Yes", "#q3": "I like rockets"} and fake.filled[0][2] == {"#q3"}
     assert len(answers.list_short()) == 1 and len(answers.writing_history()) == 1
     assert tmp_db.get_job(jid)["status"] == "ready"
@@ -130,10 +152,63 @@ def test_fourth_time_short_answer_is_automatic(client, tmp_db, monkeypatch):
         fake = FakeSession(_plan())
         monkeypatch.setattr(filler, "session", lambda: fake)
         client.post(f"/jobs/{jid}/prepare")
-        client.post("/apply", data={"job_ids": str(jid), f"a_{jid}_0": "Yes"})
+        wait_review(client, jid)
+        client.post(f"/review/{jid}", data={f"a_{jid}_0": "Yes"})
     fake = FakeSession(_plan())
     monkeypatch.setattr(filler, "session", lambda: fake)
-    assert "Auto: Yes" in client.post(f"/jobs/{jid}/prepare").text
+    client.post(f"/jobs/{jid}/prepare")
+    assert "Auto: Yes" in wait_review(client, jid).text
+
+
+def test_review_page_lists_states_and_later(client, tmp_db, monkeypatch):
+    from app import filler
+    _no_ai(monkeypatch)
+    tmp_db.upsert_job(make_job(external_id="1", title="Rocket Engineer"))
+    tmp_db.upsert_job(make_job(external_id="2", title="Broken Job"))
+    bad = tmp_db.job_id_for("greenhouse:acme", "2")
+    tmp_db.update_job(bad, prep_error="page didn't load")
+    jid = tmp_db.job_id_for("greenhouse:acme", "1")
+    monkeypatch.setattr(filler, "session", lambda: FakeSession(_plan()))
+    client.post(f"/jobs/{jid}/prepare")
+    wait_review(client, jid)
+    r = client.get("/review")
+    assert "Rocket Engineer" in r.text and "ready" in r.text and f"/review/{jid}" in r.text
+    assert "For later" in r.text and "Broken Job" in r.text and "page didn&#39;t load" in r.text
+
+
+def test_review_save_goes_to_next_ready(client, tmp_db, monkeypatch):
+    from app import filler, main
+    _no_ai(monkeypatch)
+    for e in ("a", "b"):
+        tmp_db.upsert_job(make_job(external_id=e, title=f"Job {e}"))
+        tmp_db.update_job(tmp_db.job_id_for("greenhouse:acme", e), fit_score=90)
+    a, b = (tmp_db.job_id_for("greenhouse:acme", e) for e in ("a", "b"))
+    monkeypatch.setattr(filler, "session", lambda: FakeSession(_plan()))
+    client.post("/quick/start", data={"min_score": "50", "batch": "2"})
+    wait_review(client, a)
+    wait_review(client, b)
+    r = client.post(f"/review/{a}", data={}, follow_redirects=False)
+    assert r.headers["location"] == f"/review/{b}"
+
+
+def test_start_while_active_redirects_with_message(client, tmp_db, monkeypatch):
+    from app import filler
+    _no_ai(monkeypatch)
+    for e in ("a", "b"):
+        tmp_db.upsert_job(make_job(external_id=e))
+        tmp_db.update_job(tmp_db.job_id_for("greenhouse:acme", e), fit_score=90)
+    monkeypatch.setattr(filler, "session", lambda: FakeSession(_plan()))
+    client.post("/quick/start", data={"min_score": "50", "batch": "1"})
+    r = client.post("/quick/start", data={"min_score": "50", "batch": "1"})
+    assert "already going" in r.text
+
+
+def test_retry_clears_prep_error(client, tmp_db):
+    tmp_db.upsert_job(make_job())
+    jid = tmp_db.list_jobs()[0]["id"]
+    tmp_db.update_job(jid, prep_error="boom")
+    client.post(f"/later/{jid}/retry")
+    assert tmp_db.get_job(jid)["prep_error"] is None
 
 
 def test_render_job_with_feedback(client, tmp_db):
@@ -152,3 +227,24 @@ def test_render_job_with_feedback(client, tmp_db):
 def test_render_other_pages(client):
     for path in ("/profile", "/library", "/resumes", "/companies", "/questions"):
         assert client.get(path).status_code == 200, path
+
+
+def test_profile_saves_parallel_lookups(client, tmp_db):
+    client.post("/profile", data={"parallel_lookups": "4"})
+    assert tmp_db.get_setting("parallel_lookups", "3") == "4"
+    for bad in ("x", "0", "6"):
+        r = client.post("/profile", data={"parallel_lookups": bad})
+        assert r.status_code == 400 and tmp_db.get_setting("parallel_lookups", "3") == "4"
+
+
+def test_drop_form_from_review(client, tmp_db, monkeypatch):
+    from app import filler, runner
+    _no_ai(monkeypatch)
+    tmp_db.upsert_job(make_job())
+    jid = tmp_db.list_jobs()[0]["id"]
+    monkeypatch.setattr(filler, "session", lambda: FakeSession(_plan()))
+    client.post(f"/jobs/{jid}/prepare")
+    assert "Drop this form" in wait_review(client, jid).text
+    r = client.post(f"/review/{jid}/drop", follow_redirects=False)
+    assert r.headers["location"] == "/review" and runner.current().slot(jid).state == "dropped"
+    assert client.post(f"/review/{jid}", data={}).status_code == 409
