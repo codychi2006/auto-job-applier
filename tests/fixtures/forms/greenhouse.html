@@ -1,0 +1,14 @@
+<html><body><form id="application_form" onsubmit="window.submitted=true; return false;">
+<div class="field"><label for="first_name">First Name *</label><input type="text" id="first_name" name="job_application[first_name]" required></div>
+<div class="field"><label for="last_name">Last Name *</label><input type="text" id="last_name" name="job_application[last_name]" required></div>
+<div class="field"><label for="email">Email *</label><input type="email" id="email" name="job_application[email]" required></div>
+<div class="field"><label for="phone">Phone</label><input type="tel" id="phone" name="job_application[phone]"></div>
+<div class="field"><label for="resume">Resume/CV *</label><input type="file" id="resume" name="resume"></div>
+<div class="field"><label for="cover_letter">Cover Letter</label><input type="file" id="cover_letter" name="cover_letter"></div>
+<div class="field"><label for="q1">LinkedIn Profile</label><input type="text" id="q1" name="job_application[answers_attributes][0][text_value]"></div>
+<div class="field"><label for="q2">Are you legally authorized to work in the United States? *</label>
+  <select id="q2" name="job_application[answers_attributes][1][boolean_value]"><option value="">--</option><option value="1">Yes</option><option value="0">No</option></select></div>
+<div class="field"><label for="q3">Why do you want to work at Acme? *</label><textarea id="q3" name="job_application[answers_attributes][2][text_value]"></textarea></div>
+<input type="hidden" name="token" value="abc">
+<button type="submit" id="submit_app" onclick="window.clicked=true">Submit Application</button>
+</form></body></html>
