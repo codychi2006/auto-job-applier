@@ -141,7 +141,7 @@ APPLY_JS = r"""
     if (form && isSubmit && form.querySelector('input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select')) continue;
     const href = el.tagName === 'A' ? el.href : '';
     el.setAttribute('data-aja-apply', String(out.length));
-    out.push({text, href});
+    out.push({text, href, dialog: !!el.closest('[role=dialog], [aria-modal=true], dialog')});
   }
   return out;
 }
@@ -150,7 +150,7 @@ APPLY_JS = r"""
 
 def looks_like_application(fields: list[Field]) -> bool:
     """A real application form asks for a resume or a name; a posting page at most has a search or newsletter box."""
-    name = re.compile(r"first\s*name|last\s*name|full\s*name|legal name|^(your )?name$", re.I)
+    name = re.compile(r"first\s*name|last\s*name|given name|family name|full\s*name|legal name|^(your )?name$", re.I)
     return any(f.field_type == "file" or name.search(f.label) for f in fields)
 
 
@@ -159,25 +159,29 @@ def needs_sign_in(fields: list[Field]) -> bool:
     return any(f.field_type == "password" for f in fields)
 
 
-def _click_apply(page, tried: set):
-    """Follow the first "Apply" link/button not tried yet (Workday: "Apply", then "Apply Manually").
-    Returns the page the form is now on, or None if there was none."""
+def _apply_candidates(page, tried: set) -> list[dict]:
+    """Untried Apply links/buttons, best first: "Apply Manually" (Workday), then ones in a dialog, then the rest."""
     try:
         cands = page.evaluate(APPLY_JS)
     except Exception:
-        return None
+        return []
     for i, c in enumerate(cands):
-        key = (page.url.split("#")[0], c["text"].lower())
-        if key in tried:
-            continue
-        tried.add(key)
+        c["i"] = i
+    cands = [c for c in cands if c["text"].lower() not in tried]
+    return sorted(cands, key=lambda c: (0 if "manual" in c["text"].lower() else 1, 0 if c.get("dialog") else 1, c["i"]))
+
+
+def _click_apply(page, cands: list[dict], tried: set):
+    """Follow the first candidate that works. Returns the page the form is now on, or None if none worked."""
+    for c in cands:
+        tried.add(c["text"].lower())
         href = c.get("href") or ""
         try:
             if href.startswith(("http", "file")) and href.split("#")[0] != page.url.split("#")[0]:
                 page.goto(href, wait_until="domcontentloaded")  # same tab, even for target=_blank links
                 return page
             before = list(page.context.pages)
-            page.click(f'[data-aja-apply="{i}"]', timeout=5000)
+            page.click('[data-aja-apply="%d"]' % c["i"], timeout=5000)
             page.wait_for_timeout(1500)
             new = [p for p in page.context.pages if p not in before]
             if new:  # opened the form in a new tab
@@ -189,22 +193,36 @@ def _click_apply(page, tried: set):
     return None
 
 
-def reach_form(page, tries: int = 3):
-    """Scan for the form; when the page is only the job posting, click through its "Apply" button and scan again.
+def _settle(page, tried: set, wait_ms: int):
+    """Sites like Workday draw their buttons and forms well after the page loads: poll until there is a form,
+    a sign-in page, or an Apply button not tried yet. Returns (fields, candidates)."""
+    waited = 0
+    while True:
+        fields = scan_form_anywhere(page)
+        if looks_like_application(fields) or needs_sign_in(fields):
+            return fields, []
+        cands = _apply_candidates(page, tried)
+        if cands or waited >= wait_ms:
+            return fields, cands
+        page.wait_for_timeout(500)
+        waited += 500
+
+
+def reach_form(page, tries: int = 4, wait_ms: int = 10000):
+    """Scan for the form; when the page is only the job posting, click through its "Apply" buttons and scan again
+    (Workday: Apply, then "Apply Manually" in the box that pops up).
 
     Returns (page, fields): the page may be a new tab the Apply button opened."""
-    fields = scan_form_anywhere(page)
     tried: set = set()
+    fields, cands = _settle(page, tried, wait_ms)
     for _ in range(tries):
-        if looks_like_application(fields) or needs_sign_in(fields):
+        if not cands:
             break
-        nxt = _click_apply(page, tried)
+        nxt = _click_apply(page, cands, tried)
         if nxt is None:
             break
-        if nxt is not page:
-            page = nxt
-        page.wait_for_timeout(1000)
-        fields = scan_form_anywhere(page)
+        page = nxt
+        fields, cands = _settle(page, tried, wait_ms)
     return page, fields
 
 
