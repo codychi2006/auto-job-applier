@@ -82,3 +82,43 @@ def test_match_question_rejects_unknown_id(tmp_db):
 def test_match_question_no_candidates_skips_call():
     fake = FakeClient()
     assert ai.match_question("x", [], client=fake) is None and fake.calls == []
+
+
+# ---- ResumeSkills guidance ----
+_JOB = {"title": "x", "company": "y", "location": "", "description": "d"}
+_EMPTY_FB = ResumeFeedback(summary="", cut=[], replace=[], add=[], grow=[])
+
+
+def test_job_feedback_sends_job_skills(tmp_db):
+    fake = FakeClient(default=_EMPTY_FB)
+    ai.resume_feedback(_JOB, "resume", [], client=fake)
+    system = fake.calls[0]["system"]
+    assert "name: resume-tailor" in system[1]["text"] and system[1]["cache_control"] == {"type": "ephemeral"}
+    assert "Current resume" in system[2]["text"]
+    assert "ResumeSkills" in system[0]["text"]
+
+
+def test_general_feedback_sends_general_skills(tmp_db):
+    fake = FakeClient(default=_EMPTY_FB)
+    ai.resume_feedback(None, "resume", [], client=fake)
+    text = fake.calls[0]["system"][1]["text"]
+    assert "name: resume-quantifier" in text and "name: resume-tailor" not in text
+
+
+def test_cover_letter_sends_cover_skill(tmp_db):
+    from app.ai_models import CoverLetter
+    fake = FakeClient(default=CoverLetter(text=""))
+    ai.cover_letter(_JOB, "resume", [], {}, client=fake)
+    system = fake.calls[0]["system"]
+    assert "name: cover-letter-generator" in system[1]["text"] and "Resume:" in system[2]["text"]
+
+
+def test_other_calls_send_no_skills(tmp_db):
+    from app.ai_models import DraftAnswer, ExtractedLibrary
+    fake = FakeClient(outputs=[FitScore(score=1, reason="", missing=[]), DraftAnswer(text="", used_experience_ids=[]),
+                               ExtractedLibrary(items=[])])
+    ai.score_fit(_JOB, "resume", client=fake)
+    ai.draft_answer("q", _JOB, "resume", [], client=fake)
+    ai.extract_library("resume", client=fake)
+    for call in fake.calls:
+        assert "name: resume-" not in str(call["system"])
