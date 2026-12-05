@@ -4,9 +4,9 @@
 <small>After an upload or replace, Claude drafts this resume's experience-library entries for you to review.</small></form>
 <table><tr><th>File</th><th>Uploaded</th><th>Default</th><th></th></tr>
 {% for r in resumes %}<tr><td>{{ r.filename }}</td><td>{{ r.uploaded_at }}</td><td>{{ 'yes' if r.is_default }}</td>
-<td class="row">{% if not r.is_default %}<form method="post" action="/resumes/{{r.id}}/default"><button class="link">Make default</button></form>{% endif %}
+<td><div class="row">{% if not r.is_default %}<form method="post" action="/resumes/{{r.id}}/default"><button class="link">Make default</button></form>{% endif %}
 <form method="post" action="/resumes/{{r.id}}/extract"><button class="link">Extract experiences</button></form>
-<form method="post" action="/resumes/{{r.id}}/replace" enctype="multipart/form-data" class="row"><input type="file" name="file" accept=".pdf,.docx,.txt" required><button class="link">Replace file</button></form></td></tr>{% endfor %}</table>
+<form method="post" action="/resumes/{{r.id}}/replace" enctype="multipart/form-data" class="row"><input type="file" name="file" accept=".pdf,.docx,.txt" required><button class="link">Replace file</button></form></div></td></tr>{% endfor %}</table>
 {% if drafts %}<p><a href="/library">Review library drafts →</a></p>{% endif %}
 {% if resumes %}<form method="post" action="/resumes/feedback"><button>General resume feedback</button></form>{% endif %}
 {% if general %}{% set fb = general %}{% include "_feedback.html" %}{% endif %}
