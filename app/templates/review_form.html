@@ -8,7 +8,8 @@
 <form method="post" action="/review/{{ job.id }}" class="stack card">
 {% set jid = job.id %}{% include "_questions.html" %}
 <button class="primary">Save and fill</button>
-<button formaction="/review/{{ job.id }}/drop" formnovalidate>Drop this form</button> <small>(records nothing; frees the slot)</small>
+<button formaction="/review/{{ job.id }}/drop" formnovalidate>Drop this form</button>
+<button formaction="/review/{{ job.id }}/snapshot" formnovalidate title="Saves this page and what the app found on it, so missed questions can be fixed">Questions missing? Save page for debugging</button> <small>(records nothing; frees the slot)</small>
 <p><small>Nothing is submitted. Check the tab in the browser window and press Submit yourself.</small></p>
 </form>
 {% elif slot.state == 'done' %}

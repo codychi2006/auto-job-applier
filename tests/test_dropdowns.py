@@ -128,3 +128,25 @@ def test_saved_category_with_several_choices_asks_c():
     filler.fit_lookup(one)
     assert (many.lookup.answer, many.lookup.auto) == (None, False)
     assert one.lookup.answer == "Website > Company Website"
+
+
+def test_page_drawn_in_pieces_and_hidden_radios(session):
+    job = {"id": 1, "url": (FORMS / "progressive.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
+    labels = {f.label: f for f in session.open_job(job)}
+    assert {"Given Name(s)", "Previously employed here?", "Phone Number", "Phone Extension"} <= set(labels)
+    assert labels["Previously employed here?"].options == ["Yes", "No"]
+    assert labels["Phone Number"].required and not labels["Phone Extension"].required
+    plan = filler.plan_fill(list(labels.values()), {"phone": "555-0100"}, lambda l, t: answers.Lookup(None, "short", None, False))
+    assert plan.known.get("#ph") == "555-0100"
+    session.fill_job(1, plan, {**plan.known, labels["Previously employed here?"].selector: "No"}, None)
+    got = session.call(lambda ctx: session._pages[1].evaluate(
+        "() => [document.getElementById('pn').checked, document.getElementById('ph').value]"))
+    assert got == [True, "555-0100"]
+
+
+def test_debug_snapshot_saves_page_and_fields(session, tmp_path, monkeypatch):
+    monkeypatch.setenv("JOBAPP_DATA_DIR", str(tmp_path / "data"))
+    _open(session)
+    path = session.debug_snapshot(1)
+    from pathlib import Path
+    assert Path(path).exists() and Path(path).with_suffix(".fields.json").read_text().count('"label"') >= 5
