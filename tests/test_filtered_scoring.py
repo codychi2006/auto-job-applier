@@ -209,3 +209,10 @@ def test_job_list_shows_score_another_button(tmp_db, resume):
     tmp_db.set_setting("score_cap", "30")
     add(tmp_db, "1", "Software Intern Winter 2027")
     assert "Score another 30" in TestClient(app).get("/?status=").text
+
+
+def test_normal_path_cap_zero_message(tmp_db, resume):
+    tmp_db.set_setting("score_cap", "0")
+    add(tmp_db, "1", "Software Intern Winter 2027")
+    msg = ai.score_filtered(["Winter 2027"], [], client=FakeClient(default=smart))
+    assert "cap is 0" in msg and "Score another" not in msg

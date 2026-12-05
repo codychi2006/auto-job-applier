@@ -260,7 +260,8 @@ def score_filtered(terms, categories, client=None, ids=None, extra=False) -> str
         if remaining == 0:
             return "The scoring cap is 0 on the Profile page, so nothing was scored."
     elif remaining == 0:
-        return f"Already scored {n} jobs in this filter. Click Score another to score more."
+        return (f"Already scored {n} jobs in this filter. Click Score another to score more." if score_cap()
+                else "The scoring cap is 0 on the Profile page, so nothing was scored.")
     todo = [j["id"] for j in matching_jobs(terms, categories, ids) if j["scored_resume_id"] != resume["id"]]
     if not todo:
         return (f"Nothing left to score in this filter ({n} already scored)." if extra
