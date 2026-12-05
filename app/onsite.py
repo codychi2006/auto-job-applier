@@ -137,3 +137,60 @@ def seen_counts() -> dict[str, dict]:
             d = out.setdefault(r["site"], {"added": 0, "known": 0})
             d["known" if r["already_known"] else "added"] += r["n"]
     return out
+
+
+# ---- one form step ----
+@dataclass
+class StepState:
+    job_id: int
+    plan: object          # filler.FillPlan
+    filled: dict          # selector -> value the app typed in
+
+
+def _norm(v) -> str:
+    return (v or "").replace("\r\n", "\n").strip()
+
+
+def step_values(plan, current: dict, prev: StepState | None) -> dict:
+    """What to type into this step now: profile values and saved answers, but never over what C typed.
+    A field is touched only when it's empty or still holds the value the app put there."""
+    from .filler import CHOICE_TYPES
+    wanted = dict(plan.known)
+    for q in plan.questions:
+        if not q.no_memory and q.lookup is not None and q.lookup.answer:
+            wanted[q.field.selector] = q.lookup.answer
+    types = {f.selector: f.field_type for f in plan.known_fields}
+    types.update({q.field.selector: q.field.field_type for q in plan.questions})
+    before = prev.filled if prev else {}
+    out = {}
+    for sel, value in wanted.items():
+        if types.get(sel) in ("radio", "checkbox"):  # their state isn't read back: set them once only
+            if sel not in before:
+                out[sel] = value
+            continue
+        now = _norm(current.get(sel))
+        if not now or (sel in before and now == _norm(before[sel])):
+            out[sel] = value
+    return out
+
+
+def highlight_selectors(plan) -> list[str]:
+    """Fields C should look at: every question not answered automatically, and the file inputs."""
+    out = [q.field.selector for q in plan.questions if not (q.lookup is not None and q.lookup.auto and q.lookup.answer)]
+    return out + [s for s in (plan.resume_selector, plan.cover_selector) if s]
+
+
+def safe_lookup(lookup):
+    """Wrap an answer lookup so a Claude failure falls back to exact matches from answer memory."""
+    from .answers import Lookup, rule_kind
+
+    def go(label, ftype):
+        try:
+            return lookup(label, ftype)
+        except Exception:
+            try:
+                from .runner import no_ai_lookup
+                return no_ai_lookup(label, ftype)
+            except Exception:
+                return Lookup(None, rule_kind(label, ftype), None, False)
+    return go

@@ -35,7 +35,8 @@ _RESUME = re.compile(r"resume|r[ée]sum[ée]|\bcv\b", re.I)
 _COVER = re.compile(r"cover", re.I)
 
 SCAN_JS = r"""
-() => {
+(root) => {
+  const base = (root && document.querySelector(root)) || document;
   const clean = s => (s || '').replace(/\*/g, '').replace(/\s+/g, ' ').trim();
   const visible = el => el.type === 'file' || !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
   const own = el => {
@@ -54,7 +55,7 @@ SCAN_JS = r"""
     return `${el.tagName.toLowerCase()} >> nth=${all.indexOf(el)}`;
   };
   const out = []; const seenRadio = new Set();
-  for (const el of document.querySelectorAll('input, select, textarea')) {
+  for (const el of base.querySelectorAll('input, select, textarea')) {
     const type = el.tagName === 'INPUT' ? (el.type || 'text').toLowerCase() : el.tagName.toLowerCase();
     if (['hidden', 'submit', 'button', 'image', 'reset'].includes(type) || el.disabled || !visible(el)) continue;
     if (type === 'radio') {
@@ -103,8 +104,24 @@ class FillPlan:
     manual: bool = False
 
 
-def scan_form(page) -> list[Field]:
-    return [Field(**f) for f in page.evaluate(SCAN_JS)]
+# The open dialog (LinkedIn Easy Apply, Handshake apply modal) that holds form fields, if any.
+ROOT_JS = r"""
+() => {
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  document.querySelectorAll('[data-aja-root]').forEach(e => e.removeAttribute('data-aja-root'));
+  for (const d of document.querySelectorAll('[role=dialog], dialog[open]')) {
+    if (visible(d) && d.querySelector('input:not([type=hidden]), select, textarea')) {
+      d.setAttribute('data-aja-root', '1');
+      return '[data-aja-root]';
+    }
+  }
+  return null;
+}
+"""
+
+
+def scan_form(page, root: str | None = None) -> list[Field]:
+    return [Field(**f) for f in page.evaluate(SCAN_JS, root)]
 
 
 def scan_form_anywhere(page) -> list[Field]:

@@ -81,3 +81,75 @@ def test_unreadable_page_returns_none(tmp_db):
     from app import onsite
     assert onsite.add_job_from_page(LI_URL, _html("blank.html")) is None
     assert onsite.seen_counts() == {}
+
+
+# ---- one form step ----
+from app import filler
+from app.answers import Lookup
+
+F = filler.Field
+
+
+def _plan(fields, lookups, profile=None):
+    return filler.plan_fill(fields, profile or {"email": "other@x.com", "first_name": "Jordan"},
+                            lambda label, ft: lookups.get(label, Lookup(None, "short", None, False)))
+
+
+def test_step_values_skips_fields_with_user_text():
+    from app import onsite
+    plan = _plan([F("#email", "Email", "email"), F("#fn", "First name", "text")], {})
+    vals = onsite.step_values(plan, {"#email": "me@x.com", "#fn": ""}, None)
+    assert vals == {"#fn": "Jordan"}
+
+
+def test_step_values_fills_choice_from_saved_answer():
+    from app import onsite
+    plan = _plan([F("#sel", "Authorized?", "select", options=["Yes", "No"])],
+                 {"Authorized?": Lookup(5, "short", "Yes", False)})
+    assert onsite.step_values(plan, {"#sel": ""}, None) == {"#sel": "Yes"}
+
+
+def test_second_fill_keeps_user_edit():
+    from app import onsite
+    plan = _plan([F("#q", "Pronouns", "text")], {"Pronouns": Lookup(3, "short", "old", False)})
+    prev = onsite.StepState(1, plan, {"#q": "old"})
+    assert onsite.step_values(plan, {"#q": "edited"}, prev) == {}
+    assert onsite.step_values(plan, {"#q": "old"}, prev) == {"#q": "old"}
+
+
+def test_unlabelled_field_is_not_filled_from_memory():
+    from app import onsite
+    plan = _plan([F("input[name=\"x1\"]", "x1", "text", labelled=False)], {"x1": Lookup(3, "short", "zzz", True)})
+    assert onsite.step_values(plan, {}, None) == {}
+
+
+def test_highlight_selectors():
+    from app import onsite
+    fields = [F("#fn", "First name", "text"), F("#a", "Auth?", "select", options=["Yes"]),
+              F("#w", "Why us?", "textarea"), F("#auto", "Sponsorship?", "text"), F("#cv", "Resume", "file")]
+    plan = _plan(fields, {"Auth?": Lookup(5, "short", "Yes", False), "Sponsorship?": Lookup(6, "short", "No", True)})
+    assert set(onsite.highlight_selectors(plan)) == {"#a", "#w", "#cv"}
+
+
+def test_safe_lookup_falls_back(tmp_db):
+    from app import onsite
+
+    def boom(label, ft):
+        raise RuntimeError("no key")
+    lk = onsite.safe_lookup(boom)("Why us?", "textarea")
+    assert isinstance(lk, Lookup) and lk.answer is None
+
+
+def test_scan_scoped_to_dialog():
+    import shutil
+    from playwright.sync_api import sync_playwright
+    exe = shutil.which("google-chrome") or shutil.which("chromium")
+    with sync_playwright() as p:
+        b = p.chromium.launch(headless=True, executable_path=exe) if exe else p.chromium.launch(headless=True)
+        page = b.new_page()
+        page.goto((FIX / "easy_apply_step.html").as_uri())
+        root = page.evaluate(filler.ROOT_JS)
+        labels = [f.label for f in filler.scan_form(page, root)]
+        assert "Search jobs" not in labels and "First name" in labels and len(labels) == 5
+        assert "Search jobs" in [f.label for f in filler.scan_form(page)]
+        b.close()
