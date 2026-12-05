@@ -379,7 +379,8 @@ def review_form(request: Request, job_id: int):
     if not job or slot is None:
         return _error(request, "This application isn't being prepared. Press Prepare on its job page.", 404)
     return page(request, "review_form.html", job=job, slot=slot, plan=slot.plan, prefilled=slot.prefilled,
-                cover=db.latest_feedback("cover_letter", job_id), notice=run.notice)
+                cover=db.latest_feedback("cover_letter", job_id), notice=run.notice,
+                account=db.site_account_for_job(job_id))
 
 
 @app.post("/review/{job_id}")
@@ -418,7 +419,8 @@ def profile_page(request: Request):
                 parallel_lookups=ai.parallel_limit(),
                 connection=db.get_setting("claude_connection", "auto"), connections=ai.CONNECTIONS,
                 models=ai.ALLOWED_MODELS, score_model=ai.score_model(), writing_model=ai.writing_model(),
-                backend=ai.backend_name())
+                backend=ai.backend_name(), site_login_email=db.get_setting("site_login_email", ""),
+                site_login_saved=bool(db.get_setting("site_login_password", "")), site_accounts=db.site_accounts())
 
 
 @app.post("/test-connection")
@@ -452,6 +454,14 @@ async def profile_save(request: Request):
         if not par.isdigit() or not (1 <= int(par) <= 5):
             return _error(request, "Parallel Claude lookups must be a whole number from 1 to 5.")
         db.set_setting("parallel_lookups", par)
+    if form.pop("site_login_clear", ""):
+        db.set_setting("site_login_password", "")
+        form.pop("site_login_password", None)
+    if "site_login_email" in form:
+        db.set_setting("site_login_email", str(form.pop("site_login_email")).strip())
+    pw = str(form.pop("site_login_password", ""))
+    if pw:
+        db.set_setting("site_login_password", pw)
     keys = {k for k, _ in db.PROFILE_FIELDS + db.FILTER_FIELDS}
     db.save_profile({k: str(v).strip() for k, v in form.items() if k in keys})
     return back("/profile")

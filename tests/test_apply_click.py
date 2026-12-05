@@ -20,7 +20,8 @@ def test_looks_like_application():
 
 
 @pytest.fixture
-def session(tmp_path):
+def session(tmp_path, monkeypatch):
+    monkeypatch.setattr(filler, "account_email", lambda: "")
     def launch(p, profile_dir):
         kw = {"executable_path": EXE} if EXE else {}
         return p.chromium.launch_persistent_context(str(tmp_path / "prof"), headless=True, **kw)
@@ -98,3 +99,59 @@ def test_workday_late_loading_box_picks_apply_manually(session):
 
 def test_workday_given_name_counts_as_application():
     assert filler.looks_like_application([filler.Field("#g", "Given Name(s)", "text")])
+
+
+def test_generated_password_meets_usual_rules():
+    import re
+    pw = filler.generate_password()
+    assert len(pw) == 16 and all(re.search(p, pw) for p in ("[A-Z]", "[a-z]", "[0-9]", "[^A-Za-z0-9]"))
+    assert pw != filler.generate_password()
+
+
+def _account(monkeypatch, passwords):
+    made = []
+    monkeypatch.setattr(filler, "account_email", lambda: "c@example.com")
+    monkeypatch.setattr(filler, "known_passwords", lambda host: list(passwords))
+    monkeypatch.setattr(filler, "remember_account", lambda host, email, pw, job_id=None: made.append((email, pw)))
+    return made
+
+
+def _job_url(name, frag=""):
+    return {"id": 1, "url": (FORMS / name).as_uri() + frag, "apply_url": None, "apply_mode": "auto"}
+
+
+def test_signs_in_with_known_password(session, monkeypatch):
+    made = _account(monkeypatch, ["wrong-one", "Secret1!"])
+    fields = session.open_job(_job_url("workday_account.html", "#pw=Secret1!"))
+    assert filler.looks_like_application(fields) and made == []
+    assert session.call(lambda ctx: session._pages[1].evaluate("() => window.SIGNED_IN")) == "c@example.com"
+
+
+def test_creates_account_with_generated_password_and_saves_it(session, monkeypatch):
+    made = _account(monkeypatch, [])
+    fields = session.open_job(_job_url("workday_account.html"))
+    assert filler.looks_like_application(fields)
+    created = session.call(lambda ctx: session._pages[1].evaluate("() => window.CREATED"))
+    assert made and created == list(made[0]) and made[0][0] == "c@example.com"
+
+
+def test_created_account_shown_on_profile(tmp_db):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    tmp_db.save_site_account("acme.wd5.myworkdayjobs.com", "c@example.com", "Pw-1234abcdXYZ!", 7)
+    html = TestClient(app).get("/profile").text
+    assert "acme.wd5.myworkdayjobs.com" in html and "Pw-1234abcdXYZ!" in html
+    assert tmp_db.site_account_for_job(7)["password"] == "Pw-1234abcdXYZ!"
+
+
+def test_profile_saves_and_forgets_own_password(tmp_db):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    c.post("/profile", data={"site_login_email": "c@example.com", "site_login_password": "Mine1!"})
+    assert tmp_db.get_setting("site_login_password", "") == "Mine1!"
+    assert "Mine1!" not in c.get("/profile").text
+    c.post("/profile", data={"site_login_email": "c@example.com", "site_login_password": ""})
+    assert tmp_db.get_setting("site_login_password", "") == "Mine1!"
+    c.post("/profile", data={"site_login_clear": "1"})
+    assert tmp_db.get_setting("site_login_password", "") == ""

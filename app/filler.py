@@ -226,6 +226,115 @@ def reach_form(page, tries: int = 4, wait_ms: int = 10000):
     return page, fields
 
 
+# ---- job site accounts (Workday and the like) ----
+# Sign in with an account the app made on that site before, or with C's own saved password; if neither gets past
+# the page, create the account with C's profile email and a generated password, saved and shown in the app.
+def site_host(url: str) -> str:
+    from urllib.parse import urlparse
+    return (urlparse(url).hostname or "").lower()
+
+
+def account_email() -> str:
+    from . import db
+    return db.get_setting("site_login_email", "") or db.get_profile().get("email", "")
+
+
+def known_passwords(host: str) -> list[str]:
+    from . import db
+    out = []
+    acct = db.site_account(host)
+    if acct and acct.get("password"):
+        out.append(acct["password"])
+    own = db.get_setting("site_login_password", "")
+    if own and own not in out:
+        out.append(own)
+    return out
+
+
+def remember_account(host: str, email: str, password: str, job_id=None) -> None:
+    from . import db
+    db.save_site_account(host, email, password, job_id)
+
+
+def generate_password(n: int = 16) -> str:
+    """Meets the usual rules (Workday's included): upper, lower, digit and symbol, 16 characters."""
+    import secrets
+    import string
+    sets = [string.ascii_uppercase, string.ascii_lowercase, string.digits, "!@#$%^&*-_=+?"]
+    chars = [secrets.choice(x) for x in sets] + [secrets.choice("".join(sets)) for _ in range(n - len(sets))]
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
+
+
+SIGN_IN_TEXT = re.compile(r"^(sign in|log ?in|continue)$", re.I)
+CREATE_TEXT = re.compile(r"^(create account|create an account|sign up|register)$", re.I)
+
+
+def _click_control(page, automation_id: str, text: re.Pattern) -> bool:
+    """Click a Workday control by its automation id, else a visible button/link whose text matches."""
+    loc = page.locator(f'[data-automation-id="{automation_id}"]')
+    try:
+        if loc.count() and loc.first.is_visible():
+            loc.first.click(force=True, timeout=5000)  # force: the click lands on any overlay drawn on top of it
+            return True
+    except Exception:
+        pass
+    for el in page.query_selector_all("button, a, [role=button], [role=link], input[type=submit]"):
+        try:
+            t = (el.inner_text() or el.get_attribute("value") or el.get_attribute("aria-label") or "").strip()
+            if text.search(t) and el.is_visible():
+                el.click(force=True, timeout=5000)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _password_count(page) -> int:
+    return sum(1 for f in scan_form(page) if f.field_type == "password")
+
+
+def _fill_account_form(page, email: str, pw: str, check_boxes: bool) -> None:
+    for f in scan_form(page):
+        try:
+            if f.field_type == "password":
+                page.fill(f.selector, pw, timeout=3000)
+            elif f.field_type in ("email", "text") and re.search(r"e-?mail|user", f.label, re.I):
+                page.fill(f.selector, email, timeout=3000)
+            elif check_boxes and f.field_type == "checkbox":  # the create-account consent box
+                page.check(f.selector, timeout=3000)
+        except Exception:
+            continue
+
+
+def sign_in(page, email: str, passwords: list[str], on_create, wait_ms: int = 10000):
+    """On a sign-in / create-account page: try each password; if none gets past it, create the account with a
+    generated password (on_create(password) saves it first). Never touches the application itself.
+    Returns (page, fields) like reach_form."""
+    for pw in passwords:
+        if _password_count(page) >= 2:  # Workday opens on "Create Account": switch to "Sign In"
+            _click_control(page, "signInLink", SIGN_IN_TEXT)
+            page.wait_for_timeout(1500)
+        if _password_count(page) != 1:
+            break
+        _fill_account_form(page, email, pw, check_boxes=False)
+        _click_control(page, "signInSubmitButton", SIGN_IN_TEXT)
+        page.wait_for_timeout(2500)
+        page, fields = reach_form(page, wait_ms=wait_ms)
+        if not needs_sign_in(fields):
+            return page, fields
+    if _password_count(page) < 2:  # on sign-in: switch to "Create Account"
+        _click_control(page, "createAccountLink", CREATE_TEXT)
+        page.wait_for_timeout(1500)
+    if _password_count(page) >= 2:
+        pw = generate_password()
+        on_create(pw)  # saved before the click, so C never loses it
+        _fill_account_form(page, email, pw, check_boxes=True)
+        _click_control(page, "createAccountSubmitButton", CREATE_TEXT)
+        page.wait_for_timeout(2500)
+    return reach_form(page, wait_ms=wait_ms)
+
+
 def _profile_value(label: str, profile: dict) -> str | None:
     l = label.lower()
     for key, pats in PROFILE_MAP.items():
@@ -433,6 +542,11 @@ class BrowserSession:
                 return None
             page.wait_for_timeout(1500)
             page, fields = reach_form(page)
+            email = account_email() if needs_sign_in(fields) else ""
+            if email:
+                host = site_host(page.url)
+                page, fields = sign_in(page, email, known_passwords(host),
+                                       lambda pw: remember_account(host, email, pw, job["id"]))
             if self._pages.get(job["id"]) is not page:  # Apply opened the form in a new tab: use that one
                 old = self._pages.get(job["id"])
                 self._pages[job["id"]] = page
