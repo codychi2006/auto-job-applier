@@ -50,6 +50,7 @@ class Slot:
     error: str | None = None
     page: int = 1             # which page of a multi-page application is being filled
     note: str | None = None   # shown when done, e.g. "last page before Submit"
+    problems: list = dfield(default_factory=list)  # fields the app couldn't fill on this page
 
 
 def _clamp(size) -> int:
@@ -302,6 +303,7 @@ class Run:
                 fresh = no_ai_lookup(q.field.label, q.field.field_type)
                 if fresh.question_id:
                     q.lookup, changed = fresh, True
+            filler.fit_lookup(q)  # the form's own choices win over how the answer was saved
         return changed
 
     def _prefill(self, job_id):
@@ -309,7 +311,8 @@ class Run:
         self._refresh(slot.plan)
         values = filler.prefill_values(slot.plan)
         try:
-            self._session().prefill_job(job_id, slot.plan, values, self._resume_path())
+            problems = self._session().prefill_job(job_id, slot.plan, values, self._resume_path())
+            slot.problems = list(problems or [])
         except Exception as e:
             return self._fail(slot, str(e))
         with self._cond:
@@ -326,10 +329,15 @@ class Run:
                 raise NotReady("This form isn't waiting for review.")
             slot.state = "filling"
         try:
-            self._save(slot, form, cover_path)
+            problems = self._save(slot, form, cover_path)
         except Exception as e:
             self._fail(slot, str(e))
             raise
+        if problems:  # don't move on with a dropdown left empty: C picks it, clicks Next, then Continue
+            self._fail(slot, " ".join(problems) + " Then click the site's Next / Save and Continue button "
+                                                   "yourself (or Submit on the last page) and press Continue.")
+            self._carry_forward(exclude=job_id)
+            return
         with self._cond:
             slot.state = "next page"  # the worker clicks Next and prepares the next page, or finishes
             self._to_next.append(job_id)
@@ -377,11 +385,12 @@ class Run:
             if untouched:
                 session.clear_job(job_id, untouched)
         to_fill = {s: v for s, v in filled.items() if _norm(slot.prefilled.get(s)) != _norm(v)}
-        session.fill_job(job_id, dataclasses.replace(plan, known={}, known_fields=list(plan.known_fields)),
+        problems = session.fill_job(job_id, dataclasses.replace(plan, known={}, known_fields=list(plan.known_fields)),
                          to_fill, None, cover_path, drafted)
         for label, ftype, value, action, jid, qid, kind in records:  # only once the form really got filled
             answers.record(label, ftype, value, action, jid, qid, kind=kind)
         db.update_job(job_id, status="ready", prep_error=None)
+        return list(problems or [])
 
     def _carry_forward(self, exclude: int) -> None:
         """Re-check other ready forms against answer memory (no Claude) and type in what is now known."""
@@ -396,6 +405,7 @@ class Run:
                 if fresh.question_id and (q.lookup is None or fresh.answer != q.lookup.answer
                                           or fresh.question_id != q.lookup.question_id):
                     q.lookup = fresh
+                    filler.fit_lookup(q)
                     changed = True
             if not changed:
                 continue

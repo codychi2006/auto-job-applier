@@ -435,10 +435,17 @@ def run_stop():
     return back("/review")
 
 
-@app.post("/later/{job_id}/retry")
-def later_retry(job_id: int):
+@app.post("/later/{job_id}/retry", response_class=HTMLResponse)
+def later_retry(request: Request, job_id: int):
+    """Start this job over from its link (Continue picks up from the tab instead)."""
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404)
     db.update_job(job_id, prep_error=None)
-    return back("/quick")
+    err = _start_or_join(db.get_job(job_id))
+    if err:
+        return _error(request, err, 409)
+    return back(f"/review/{job_id}")
 
 
 @app.get("/review/{job_id}", response_class=HTMLResponse)

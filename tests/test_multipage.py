@@ -91,3 +91,17 @@ def test_review_separates_required_and_optional(tmp_db, monkeypatch):
     html = wait_review(TestClient(app), ids[0]).text
     assert html.index("Required") < html.index("authorized") < html.index("Optional") < html.index("Pronouns")
     assert f'name="a_{ids[0]}_1"' in html  # keys keep the original question order
+
+
+class Unpicked(FakeSession):
+    def fill_job(self, job_id, plan, values, resume_path, cover=None, drafted=None):
+        return ["Couldn't pick “X” for “Degree”."]
+
+
+def test_page_with_unpicked_dropdown_waits_for_c(tmp_db):
+    ids = seed(tmp_db, 1)
+    run = make_run(tmp_db, ids, 1, Unpicked(fields=[COLOR]))
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    run.save_review(ids[0], {f"a_{ids[0]}_0": "blue"})
+    wait_for(lambda: "Degree" in (tmp_db.get_job(ids[0])["prep_error"] or ""))
+    assert "Continue" in tmp_db.get_job(ids[0])["prep_error"]

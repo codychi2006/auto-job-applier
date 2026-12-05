@@ -77,3 +77,54 @@ def test_known_dropdowns_answer_themselves_from_profile():
 
 def test_us_does_not_match_australia():
     assert filler._best_option(["Australia", "USA"], "US") == 1
+
+
+def test_long_lists_and_workday_search_prompts(session):
+    f = _open(session)
+    assert f["State"].options[-1] == "New York" and len(f["State"].options) == 61
+    assert f["Referral Source"].field_type == "combobox"
+    assert f["Referral Source"].options == ["Career Fair", "Social Media > Instagram", "Social Media > TikTok"]
+    plan = filler.plan_fill(list(f.values()), {}, lambda l, t: answers.Lookup(None, "short", None, False))
+    problems = session.fill_job(1, plan, {f["State"].selector: "New York",
+                                          f["Referral Source"].selector: "Social Media > TikTok"}, None)
+    assert problems == []
+    got = session.call(lambda ctx: session._pages[1].evaluate(
+        "() => [document.getElementById('st').innerText, document.getElementById('picked').innerText]"))
+    assert got == ["New York", "Social Media / TikTok"]
+
+
+def test_unpickable_choice_is_reported_and_page_saved(session, tmp_path, monkeypatch):
+    monkeypatch.setenv("JOBAPP_DATA_DIR", str(tmp_path / "data"))
+    f = _open(session)
+    plan = filler.plan_fill(list(f.values()), {}, lambda l, t: answers.Lookup(None, "short", None, False))
+    problems = session.fill_job(1, plan, {f["Degree"].selector: "Associate of Arts"}, None)
+    assert len(problems) == 1 and "Associate of Arts" in problems[0] and "Degree" in problems[0]
+    assert list((tmp_path / "data" / "debug").glob("dropdown-degree-*.html"))
+
+
+def test_saved_answer_fits_the_forms_choices():
+    F, L, Q = filler.Field, answers.Lookup, filler.PlanQuestion
+    hear = Q(F("#h", "How did you hear about us?", "listbox",
+               options=["Company Website", "Job Board > LinkedIn", "Job Board > Indeed"]), L(1, "short", "LinkedIn", True))
+    auth = Q(F("#a", "Authorized to work?", "radio", options=["Yes, I am authorized", "No"]), L(2, "short", "Yes", False))
+    spon = Q(F("#s", "Sponsorship", "select", options=["I will not require sponsorship", "I will require sponsorship"]),
+             L(3, "short", "No", True))
+    text = Q(F("#t", "Nickname", "text"), L(4, "short", "CC", True))
+    for q in (hear, auth, spon, text):
+        filler.fit_lookup(q)
+    assert (hear.lookup.answer, hear.lookup.auto) == ("Job Board > LinkedIn", True)
+    assert auth.lookup.answer == "Yes, I am authorized"
+    assert (spon.lookup.answer, spon.lookup.auto) == (None, False)  # no fit: C picks from the form's choices
+    assert text.lookup.answer == "CC"
+
+
+def test_saved_category_with_several_choices_asks_c():
+    F, L, Q = filler.Field, answers.Lookup, filler.PlanQuestion
+    many = Q(F("#h", "Source", "listbox", options=["Website > Company Website", "Website > Glassdoor", "Referral"]),
+             L(1, "short", "website", True))
+    one = Q(F("#o", "Source", "listbox", options=["Website > Company Website", "Referral > Employee"]),
+            L(2, "short", "Website", True))
+    filler.fit_lookup(many)
+    filler.fit_lookup(one)
+    assert (many.lookup.answer, many.lookup.auto) == (None, False)
+    assert one.lookup.answer == "Website > Company Website"

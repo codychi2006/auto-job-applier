@@ -104,7 +104,9 @@ SCAN_JS = r"""
     }
     const human = own(el) || fieldLabel(el) || clean(el.placeholder);
     const label = human || clean(el.name);
-    if (type !== 'select' && (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete') === 'list')) {
+    const searchy = el.getAttribute('data-automation-id') === 'searchBox' ||
+      !!el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id="multiselectInputContainer"], [data-uxi-widget-type="multiselect"]');
+    if (type !== 'select' && (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete') === 'list' || searchy)) {
       out.push({selector: sel(el), label, field_type: 'combobox', required: marked(el) || dropReq(el), options: [], labelled: !!human});
       continue;  // type-to-search box (react-select, Workday prompts): options show up once it's opened
     }
@@ -189,6 +191,7 @@ OPTIONS_JS = r"""
     const t = clean(el.getAttribute('data-automation-label') || el.innerText || el.getAttribute('aria-label'));
     if (!t || /^(select one|no items|no options|loading|back)\b/i.test(t) || out.length >= 200) continue;
     el.setAttribute('data-aja-opt', String(out.length));
+    el.dataset.ajaText = t;
     out.push({text: t, parent: parentHint(el)});
   }
   return out;
@@ -211,9 +214,107 @@ def _close_dropdown(page) -> None:
         pass
 
 
+SCROLL_JS = r"""
+() => {
+  // Scroll the open list down one screen (long lists such as Country only draw what's in view).
+  const first = document.querySelector('[data-aja-opt]');
+  let box = first && first.parentElement;
+  while (box && !(box.scrollHeight > box.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+  if (!box) return false;
+  const before = box.scrollTop;
+  box.scrollTop = before + Math.max(40, box.clientHeight * 0.8);
+  return box.scrollTop > before;
+}
+"""
+
+
+def _scroll_options(page) -> bool:
+    try:
+        moved = page.evaluate(SCROLL_JS)
+    except Exception:
+        return False
+    if moved:
+        page.wait_for_timeout(250)
+    return moved
+
+
+def _all_option_texts(page, first: list[dict]) -> list[dict]:
+    """Every choice of the open list, scrolling through lists that only draw what's in view."""
+    seen, out = set(), []
+    opts = first
+    for _ in range(40):
+        for o in opts:
+            if o["text"] not in seen:
+                seen.add(o["text"])
+                out.append(o)
+        if not _scroll_options(page):
+            break
+        opts = page.evaluate(OPTIONS_JS)
+    return out
+
+
+def _find_option(page, opts: list[dict], value: str) -> int | None:
+    """Index (data-aja-opt) of the choice matching value in the open list: as drawn, then scrolling, then by
+    typing its first letters (lists jump to typed text)."""
+    i = _best_option([o["text"] for o in opts], value)
+    if i is not None:
+        return i
+    for _ in range(40):
+        if not _scroll_options(page):
+            break
+        i = _best_option([o["text"] for o in page.evaluate(OPTIONS_JS)], value)
+        if i is not None:
+            return i
+    try:
+        page.keyboard.type(value[:12], delay=40)
+        page.wait_for_timeout(500)
+        return _best_option([o["text"] for o in page.evaluate(OPTIONS_JS)], value)
+    except Exception:
+        return None
+
+
+def _click_option(page, i: int) -> None:
+    """Click choice i of the open list at its spot on screen. Lists that redraw while scrolling (virtual lists)
+    replace the element, so bring it into view, find it again by its text, then click by position."""
+    text = page.evaluate("i => { const e = document.querySelector(`[data-aja-opt=\"${i}\"]`); "
+                         "if (!e) return null; e.scrollIntoView({block: 'nearest'}); return e.dataset.ajaText || null; }", i)
+    page.wait_for_timeout(250)
+    box = page.evaluate("""t => {
+      const clean = s => (s || '').replace(/\\s+/g, ' ').trim();
+      for (const e of document.querySelectorAll('[role=option], [role=menuitem], [data-automation-id=promptOption]')) {
+        const r = e.getBoundingClientRect();
+        if (r.width && r.height && clean(e.getAttribute('data-automation-label') || e.innerText || e.getAttribute('aria-label')) === t)
+          return {x: r.left + Math.min(r.width / 2, 40), y: r.top + r.height / 2};
+      }
+      return null; }""", text) if text else None
+    if box:
+        page.mouse.click(box["x"], box["y"])
+    else:
+        page.click(f'[data-aja-opt="{i}"]', force=True, timeout=3000)
+
+
+def snapshot(page, tag: str) -> str | None:
+    """Save the tab's HTML for debugging (in the app's data folder). Returns the file path."""
+    import time
+    try:
+        d = data_dir() / "debug"
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / f"{re.sub(r'[^a-z0-9]+', '-', tag.lower())[:40]}-{int(time.time())}.html"
+        path.write_text(page.content(), encoding="utf-8")
+        return str(path)
+    except Exception:
+        return None
+
+
+class ChoiceNotFound(ValueError):
+    def __init__(self, msg, saved=None):
+        super().__init__(msg)
+        self.saved = saved
+
+
 def _read_choices(page, f: Field, max_groups: int = 20) -> list[str]:
     """All choices of a dropdown; a choice that opens a sub-menu becomes "Group > Choice" for each of its choices."""
-    top = _open_dropdown(page, f)
+    top = _all_option_texts(page, _open_dropdown(page, f))
     out, groups = [], []
     for o in top:
         (groups if o["parent"] else out).append(o["text"])
@@ -221,13 +322,14 @@ def _read_choices(page, f: Field, max_groups: int = 20) -> list[str]:
     for g in groups[:max_groups]:
         try:
             opts = _open_dropdown(page, f)
-            i = next((k for k, o in enumerate(opts) if o["text"] == g), None)
+            i = _find_option(page, opts, g)
             if i is None:
+                out.append(g)
                 continue
-            page.click(f'[data-aja-opt="{i}"]', timeout=3000)
+            _click_option(page, i)
             page.wait_for_timeout(600)
-            kids = [o["text"] for o in page.evaluate(OPTIONS_JS)]
-            if kids and kids != [o["text"] for o in opts]:
+            kids = [o["text"] for o in _all_option_texts(page, page.evaluate(OPTIONS_JS))]
+            if kids and kids[:len(opts)] != [o["text"] for o in opts][:len(kids)]:
                 out += [g + SEP + k for k in kids]
             else:
                 out.append(g)
@@ -252,7 +354,8 @@ def enrich_options(page, fields: list) -> list:
 def _best_option(options: list[str], value: str) -> int | None:
     v = value.strip().lower()
     low = [o.strip().lower() for o in options]
-    tests = [lambda o: o == v, lambda o: o.startswith(v) or v.startswith(o)]
+    tests = [lambda o: o == v, lambda o: o.split(SEP.lower())[-1].strip() == v,
+             lambda o: o.startswith(v) or v.startswith(o)]
     if len(v) >= 4:  # "US" must not match "Australia"
         tests.append(lambda o: v in o)
     for test in tests:
@@ -275,11 +378,12 @@ def _choose(page, f: Field, value: str) -> None:
             page.keyboard.press("Enter")  # free-text search box with no list
             return
     for n, step in enumerate(steps):
-        i = _best_option([o["text"] for o in opts], step)
+        i = _find_option(page, opts, step)
         if i is None:
+            saved = snapshot(page, f"dropdown-{f.label}")
             _close_dropdown(page)
-            raise ValueError(f"No choice matching {step!r}")
-        page.click(f'[data-aja-opt="{i}"]', timeout=3000)
+            raise ChoiceNotFound(f"no choice matching \"{step}\"", saved)
+        _click_option(page, i)
         page.wait_for_timeout(600 if n < len(steps) - 1 else 300)
         if n < len(steps) - 1:
             opts = page.evaluate(OPTIONS_JS)
@@ -665,6 +769,24 @@ def _profile_candidates(label: str, profile: dict) -> list[str]:
     return []
 
 
+def fit_lookup(q) -> None:
+    """The form wins: a saved answer for a choice question is mapped onto this form's own choices ("LinkedIn" ->
+    "Job Board > LinkedIn", "Yes" -> "Yes, I am authorized"); when none fits, it is dropped so C picks one."""
+    import dataclasses
+    lk, f = q.lookup, q.field
+    if lk is None or not lk.answer or f.field_type not in CHOICE_TYPES or not f.options:
+        return
+    v = lk.answer.strip().lower()
+    in_group = [o for o in f.options if SEP in o and o.split(SEP)[0].strip().lower() == v]
+    if in_group:  # saved "Website" but the form has Website > (several choices): one fits, else C picks
+        fitted = in_group[0] if len(in_group) == 1 else None
+    else:
+        i = _best_option(f.options, lk.answer)
+        fitted = f.options[i] if i is not None else None
+    if fitted != lk.answer:
+        q.lookup = dataclasses.replace(lk, answer=fitted, auto=bool(lk.auto and fitted))
+
+
 def _profile_value(label: str, profile: dict) -> str | None:
     c = _profile_candidates(label, profile)
     return c[0] if c else None
@@ -733,8 +855,10 @@ def _set(page, f: Field, value: str) -> None:
 
 
 def fill(page, plan: FillPlan, answers: dict, resume_path=None, cover_letter_path=None,
-         drafted: set | None = None) -> None:
-    """Fill known profile values and C's answers; upload files; never click submit."""
+         drafted: set | None = None) -> list[str]:
+    """Fill known profile values and C's answers; upload files; never click submit.
+    Returns what couldn't be filled (dropdowns mostly), for the Review page."""
+    problems = []
     by_sel = {f.selector: f for f in plan.known_fields}
     by_sel.update({q.field.selector: q.field for q in plan.questions})
     for sel, value in {**plan.known, **answers}.items():
@@ -742,8 +866,12 @@ def fill(page, plan: FillPlan, answers: dict, resume_path=None, cover_letter_pat
         if f and value not in (None, ""):
             try:
                 _set(page, f, str(value))
-            except Exception:
-                pass  # best effort; C sees the empty field and fills it
+            except ChoiceNotFound as e:
+                problems.append(f"Couldn't pick “{value}” for “{f.label}” ({e}). Choose it in the tab yourself."
+                                + (f" A copy of the page was saved to {e.saved} if you want to send it in." if e.saved else ""))
+            except Exception as e:  # best effort; C sees the empty field and fills it
+                if f.field_type in DROPDOWNS:
+                    problems.append(f"Couldn't pick “{value}” for “{f.label}”. Choose it in the tab yourself.")
     if resume_path and plan.resume_selector:
         page.set_input_files(plan.resume_selector, str(resume_path))
     if cover_letter_path and plan.cover_selector:
@@ -751,6 +879,7 @@ def fill(page, plan: FillPlan, answers: dict, resume_path=None, cover_letter_pat
     for sel in drafted or ():
         page.eval_on_selector(sel, "e => { e.style.outline = '3px solid #ffcc00'; "
                                    "e.title = 'Drafted by the job applier: check before submitting'; }")
+    return problems
 
 
 
@@ -1063,8 +1192,8 @@ class BrowserSession:
             if page is None or page.is_closed():
                 raise RuntimeError(TAB_CLOSED)
             page.bring_to_front()
-            fill(page, plan, answers, resume_path, cover_letter_path, drafted)
-        self.call(go)
+            return fill(page, plan, answers, resume_path, cover_letter_path, drafted)
+        return self.call(go, timeout=300)
 
     def _page(self, job_id):
         page = self._pages.get(job_id)
@@ -1075,8 +1204,8 @@ class BrowserSession:
     def prefill_job(self, job_id: int, plan: FillPlan, values: dict, resume_path) -> None:
         """Type in what is already known (see prefill_values) and upload the resume. Never submits."""
         def go(ctx):
-            fill(self._page(job_id), plan, values, resume_path)
-        self.call(go)
+            return fill(self._page(job_id), plan, values, resume_path)
+        return self.call(go, timeout=300)
 
     def next_page(self, job_id: int):
         """Move the job's tab to the application's next page. Returns (outcome, fields): see next_page()."""
