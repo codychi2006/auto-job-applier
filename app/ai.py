@@ -2,7 +2,7 @@
 import re
 
 from . import db
-from .ai_models import (ConnectionCheck, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
+from .ai_models import (BatchScores, ConnectionCheck, ResumeSummary, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
                         QuestionMatch, ResumeFeedback)
 from .config import MODEL
 
@@ -105,33 +105,79 @@ def score_fit(job, resume_text: str, client=None) -> FitScore:
                  client=client, max_tokens=4000, model=score_model())
 
 
+SCORE_BATCH = 10
+_REQ_HEADING = re.compile(r"(?im)^\W*(requirements|qualifications|minimum qualifications|basic qualifications|"
+                         r"what you('ll)? (need|bring)|you have|you'll have|skills|about you|who you are)\b")
+
+
+def requirements_excerpt(description: str, limit: int = 1500) -> str:
+    """The part of a posting that says what's required, trimmed. Falls back to the start of the text."""
+    text = (description or "").strip()
+    m = _REQ_HEADING.search(text) or re.search(r"(?i)\b(requirements|qualifications)\s*:", text)
+    if m and m.start() > 0:
+        text = text[m.start():].lstrip(" \t-*•")
+    return text[:limit]
+
+
+def resume_summary(resume, client=None) -> str:
+    """Short profile of the resume, made once per resume and reused for every scoring batch."""
+    with db.db() as c:
+        row = c.execute("SELECT payload FROM feedback WHERE kind='resume_summary' AND resume_id=? ORDER BY id DESC "
+                        "LIMIT 1", (resume["id"],)).fetchone()
+    if row:
+        import json
+        return json.loads(row["payload"])["summary"]
+    out = _call(ResumeSummary, "Summarize this resume in under 200 words for a recruiter screening many jobs: "
+                "skills and tools, experience level, education and graduation date, standout work. " + HONESTY,
+                resume["text"], client=client, max_tokens=4000, model=score_model())
+    db.save_feedback("resume_summary", {"summary": out.summary}, resume_id=resume["id"])
+    return out.summary
+
+
+BATCH_INSTRUCTIONS = SCORE_INSTRUCTIONS + (" You will get several jobs, each tagged [job N]. Return one item per job "
+                                           "with that job_id. Judge only from the requirements shown.")
+
+
+def score_batch(jobs, summary: str, client=None) -> dict:
+    parts = [f"[job {j['id']}] {j['title']} at {j['company']} ({j['location']})\n{requirements_excerpt(j['description'])}"
+             for j in jobs]
+    out = _call(BatchScores, BATCH_INSTRUCTIONS, "\n\n---\n\n".join(parts), f"Candidate summary:\n{summary}",
+                client=client, max_tokens=8000, model=score_model())
+    wanted = {j["id"] for j in jobs}
+    return {it.job_id: it for it in out.items if it.job_id in wanted}
+
+
 def score_new_jobs(job_ids: list[int], client=None) -> int:
+    """Score up to `score_cap` jobs, best pre-scores first, 10 per Claude call."""
     resume = db.get_resume()
     if not resume:
         return 0
     cap = int(db.get_setting("score_cap", "50") or 50)
-    done, failures_in_a_row = 0, 0
-    for jid in job_ids:
-        if done >= cap:
-            break
-        job = db.get_job(jid)
-        if not job or job["scored_resume_id"] == resume["id"]:
-            continue
+    jobs = [j for j in (db.get_job(i) for i in job_ids) if j and j["scored_resume_id"] != resume["id"]]
+    jobs.sort(key=lambda j: -(j["pre_score"] if j["pre_score"] is not None else -1))
+    jobs = jobs[:cap]
+    if not jobs:
+        return 0
+    summary = resume_summary(resume, client=client)
+    done, failed_in_a_row = 0, 0
+    for i in range(0, len(jobs), SCORE_BATCH):
+        chunk = jobs[i:i + SCORE_BATCH]
         try:
-            fit = score_fit(job, resume["text"], client=client)
+            results = score_batch(chunk, summary, client=client)
         except AIRefused:
-            db.update_job(jid, fit_summary="Scoring declined by Claude", scored_resume_id=resume["id"])
+            for j in chunk:
+                db.update_job(j["id"], fit_summary="Scoring declined by Claude", scored_resume_id=resume["id"])
             continue
-        except Exception as e:  # rate limit, overload, network: skip this job, keep going
-            failures_in_a_row += 1
-            if failures_in_a_row >= 3:
-                raise AIError(f"Scoring stopped after repeated errors ({e.__class__.__name__}: {e}). "
-                              f"{done} jobs scored.") from e
+        except Exception as e:  # rate limit, overload, usage limit: skip this chunk, keep going
+            failed_in_a_row += 1
+            if failed_in_a_row >= 3:
+                raise AIError(f"Scoring stopped after repeated errors ({e}). {done} jobs scored.") from e
             continue
-        failures_in_a_row = 0
-        summary = fit.reason + (f" Missing: {', '.join(fit.missing)}." if fit.missing else "")
-        db.update_job(jid, fit_score=fit.score, fit_summary=summary, scored_resume_id=resume["id"])
-        done += 1
+        failed_in_a_row = 0
+        for jid, it in results.items():
+            summary_text = it.reason + (f" Missing: {', '.join(it.missing)}." if it.missing else "")
+            db.update_job(jid, fit_score=it.score, fit_summary=summary_text, scored_resume_id=resume["id"])
+            done += 1
     return done
 
 

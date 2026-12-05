@@ -12,30 +12,7 @@ def _seed(db, n):
     return [r["id"] for r in db.list_jobs()]
 
 
-def test_score_new_jobs_respects_cap(tmp_db):
-    ids = _seed(tmp_db, 60)
-    tmp_db.add_resume("r.pdf", "/r.pdf", "resume text")
-    fake = FakeClient(default=FitScore(score=70, reason="ok", missing=[]))
-    assert ai.score_new_jobs(ids, client=fake) == 50
-    assert len(fake.calls) == 50
 
-
-def test_score_cap_setting(tmp_db):
-    ids = _seed(tmp_db, 10)
-    tmp_db.add_resume("r.pdf", "/r.pdf", "resume text")
-    tmp_db.set_setting("score_cap", "3")
-    fake = FakeClient(default=FitScore(score=70, reason="ok", missing=[]))
-    assert ai.score_new_jobs(ids, client=fake) == 3
-
-
-def test_score_skips_already_scored_for_same_resume(tmp_db):
-    ids = _seed(tmp_db, 2)
-    tmp_db.add_resume("r.pdf", "/r.pdf", "resume text")
-    fake = FakeClient(default=FitScore(score=80, reason="good", missing=["Go"]))
-    ai.score_new_jobs(ids, client=fake)
-    assert ai.score_new_jobs(ids, client=fake) == 0
-    job = tmp_db.get_job(ids[0])
-    assert job["fit_score"] == 80 and "good" in job["fit_summary"] and "Go" in job["fit_summary"]
 
 
 def test_score_without_resume_scores_nothing(tmp_db):

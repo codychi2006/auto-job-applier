@@ -10,6 +10,21 @@ class FitScore(BaseModel):
     missing: list[str]
 
 
+class BatchItem(BaseModel):
+    job_id: int
+    score: int = Field(ge=0, le=100)
+    reason: str
+    missing: list[str]
+
+
+class BatchScores(BaseModel):
+    items: list[BatchItem]
+
+
+class ResumeSummary(BaseModel):
+    summary: str
+
+
 class Cut(BaseModel):
     bullet: str
     reason: str
