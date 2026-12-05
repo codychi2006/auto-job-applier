@@ -335,7 +335,7 @@ _WRITING = re.compile(r"\b(why|describe|explain|tell us|tell me|share|what makes
 
 
 def classify_question(text: str, field_type: str, client=None) -> str:
-    if field_type in ("select", "radio", "checkbox", "number", "date", "email", "tel", "url", "file"):
+    if field_type in ("select", "radio", "checkbox", "listbox", "combobox", "number", "date", "email", "tel", "url", "file"):
         return "short"
     if _WRITING.search(text):
         return "writing"
