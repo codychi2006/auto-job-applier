@@ -101,3 +101,39 @@ def test_npm_cmd_shim_runs_node_directly(tmp_path, monkeypatch):
     monkeypatch.setattr(claude_code.shutil, "which", lambda name: "/usr/bin/node" if name == "node" else None)
     assert claude_code.command_prefix(str(shim)) == ["/usr/bin/node", str(cli)]
     assert claude_code.command_prefix("C:/x/claude.exe") == ["C:/x/claude.exe"]
+
+
+def test_npm_native_exe_runs_directly(tmp_path):
+    shim = tmp_path / "claude.cmd"
+    shim.write_text("@echo off")
+    exe = tmp_path / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    assert claude_code.command_prefix(str(shim)) == [str(exe)]
+
+
+def test_api_key_not_passed_to_claude_code(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "tok")
+    r = Runner(stdout=ok({"score": 50, "summary": "x", "missing": []}))
+    try:
+        call(r)
+    except Exception:
+        pass
+    env = r.calls[0][1]["env"]
+    assert "ANTHROPIC_API_KEY" not in env and "ANTHROPIC_AUTH_TOKEN" not in env
+    assert env.get("PATH") == os.environ.get("PATH")
+
+
+@pytest.mark.parametrize("text", ["Claude usage limit reached", "Not logged in. Please run /login"])
+def test_limit_and_signin_errors_stop_scoring(text):
+    from app.ai import AIStop
+    r = Runner(stdout=json.dumps({"type": "result", "is_error": True, "result": text}), returncode=1)
+    with pytest.raises(AIStop):
+        call(r)
+
+
+def test_missing_claude_is_stop_error():
+    from app.ai import AIStop
+    with pytest.raises(AIStop):
+        call(Runner(exc=FileNotFoundError()))

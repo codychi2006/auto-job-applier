@@ -74,7 +74,7 @@ If you hit your plan's limit, lower the scoring cap, or switch the scoring model
 - Windows: `setx ANTHROPIC_API_KEY "sk-ant-..."`, then open a new terminal.
 - macOS/Linux: `export ANTHROPIC_API_KEY=...`
 
-Never commit the key.
+Never commit the key. If you set up both options, the app keeps the key away from Claude Code, so Claude Code still uses your plan.
 
 ## Run
 

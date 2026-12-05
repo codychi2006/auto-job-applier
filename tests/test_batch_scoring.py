@@ -111,7 +111,36 @@ def test_batch_error_skips_chunk_and_continues(tmp_db):
                 raise ai.AIError("overloaded")
         return good(kw)
     fake = FakeClient(default=flaky)
-    assert ai.score_new_jobs(ids, client=fake) == 10
+    with pytest.raises(ai.AIError, match=r"Scored 10 jobs; 10 skipped.*overloaded"):
+        ai.score_new_jobs(ids, client=fake)
+    assert sum(1 for i in ids if tmp_db.get_job(i)["fit_score"] is not None) == 10
+
+
+def test_single_failed_chunk_with_cached_summary_is_reported(tmp_db):
+    ids = seed(tmp_db, 3)
+    ai.resume_summary(tmp_db.get_resume(), client=FakeClient(default=smart()))
+
+    def limit(kw):
+        raise ai.AIError("You've hit your Claude plan's usage limit.")
+    with pytest.raises(ai.AIError, match="usage limit"):
+        ai.score_new_jobs(ids, client=FakeClient(default=limit))
+
+
+def test_stop_error_ends_scoring_at_once(tmp_db):
+    ids = seed(tmp_db, 40)
+    ai.resume_summary(tmp_db.get_resume(), client=FakeClient(default=smart()))
+    fake = FakeClient(default=lambda kw: (_ for _ in ()).throw(ai.AIStop("not signed in")))
+    with pytest.raises(ai.AIError, match="not signed in"):
+        ai.score_new_jobs(ids, client=fake)
+    assert len(fake.calls) == 1
+
+
+def test_cap_zero_means_no_scoring(tmp_db):
+    ids = seed(tmp_db, 3)
+    tmp_db.set_setting("score_cap", "0")
+    fake = FakeClient(default=smart())
+    assert ai.score_new_jobs(ids, client=fake) == 0
+    assert fake.calls == []
 
 
 def test_three_failed_chunks_raise(tmp_db):

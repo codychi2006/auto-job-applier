@@ -5,6 +5,7 @@ Claude Code runs from an empty temp folder with tools, plugins, MCP servers and 
 so it can only answer the question.
 """
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -21,16 +22,25 @@ def find_claude() -> str | None:
 def command_prefix(exe: str) -> list[str]:
     """npm installs a claude.cmd shim on Windows; batch files mangle JSON arguments, so run its node script directly."""
     if exe.lower().endswith((".cmd", ".bat")):
-        cli = Path(exe).parent / "node_modules" / "@anthropic-ai" / "claude-code" / "cli.js"
+        pkg = Path(exe).parent / "node_modules" / "@anthropic-ai" / "claude-code"
+        native = pkg / "bin" / "claude.exe"
+        if native.exists():
+            return [str(native)]
+        cli = pkg / "cli.js"
         node = shutil.which("node")
         if cli.exists() and node:
             return [node, str(cli)]
     return [exe]
 
 
-def _error(msg: str):
-    from .ai import AIError
-    return AIError(msg)
+def _error(msg: str, stop: bool = False):
+    from .ai import AIError, AIStop
+    return (AIStop if stop else AIError)(msg)
+
+
+NOT_INSTALLED = ("Claude Code isn't installed or isn't on PATH. Install it from claude.com/claude-code, "
+                 "or switch the Claude connection to API key on the Profile page.")
+_STOP_MARKERS = ("usage limit", "isn't signed in")
 
 
 def _explain(text: str) -> str:
@@ -40,6 +50,16 @@ def _explain(text: str) -> str:
     if "/login" in t or "not logged in" in t or "invalid api key" in t or "authentication" in t:
         return "Claude Code isn't signed in. Open a terminal, run `claude`, then type /login."
     return f"Claude Code returned an error: {text.strip()[:300]}"
+
+
+def _explained(text: str):
+    msg = _explain(text)
+    return _error(msg, stop=any(m in msg for m in _STOP_MARKERS))
+
+
+def _child_env() -> dict:
+    """Without ANTHROPIC_API_KEY, so Claude Code bills the user's plan rather than their API account."""
+    return {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
 
 
 class _Messages:
@@ -59,8 +79,7 @@ class ClaudeCodeClient:
     def _run(self, model, system, messages, output_format):
         exe = self._exe or find_claude()
         if not exe:
-            raise _error("Claude Code isn't installed or isn't on PATH. Install it from claude.com/claude-code, "
-                         "or switch the Claude connection to API key on the Profile page.")
+            raise _error(NOT_INSTALLED, stop=True)
         system_text = "\n\n".join(b["text"] for b in system) if isinstance(system, list) else str(system)
         user_text = messages[0]["content"]
         schema = json.dumps(output_format.model_json_schema())
@@ -74,18 +93,17 @@ class ClaudeCodeClient:
                     "--strict-mcp-config", "--setting-sources", "project", "--no-session-persistence"]
             try:
                 proc = self._runner(args, input=user_text, capture_output=True, text=True, encoding="utf-8",
-                                    cwd=str(work), timeout=TIMEOUT)
+                                    cwd=str(work), timeout=TIMEOUT, env=_child_env())
             except FileNotFoundError:
-                raise _error("Claude Code isn't installed or isn't on PATH. Install it from claude.com/claude-code, "
-                             "or switch the Claude connection to API key on the Profile page.")
+                raise _error(NOT_INSTALLED, stop=True)
             except subprocess.TimeoutExpired:
                 raise _error("Claude Code took too long to answer. Try again.")
         try:
             data = json.loads(proc.stdout or "")
         except json.JSONDecodeError:
-            raise _error(_explain((proc.stdout or "") + " " + (getattr(proc, "stderr", "") or "")))
+            raise _explained((proc.stdout or "") + " " + (getattr(proc, "stderr", "") or ""))
         if data.get("is_error") or proc.returncode != 0:
-            raise _error(_explain(str(data.get("result", ""))))
+            raise _explained(str(data.get("result", "")))
         out = data.get("structured_output")
         if out is None:
             raise _error(f"Claude didn't return an answer in the expected format: {str(data.get('result', ''))[:300]}")

@@ -19,6 +19,10 @@ class AIRefused(AIError):
     pass
 
 
+class AIStop(AIError):
+    """An error retrying won't fix (not installed, not signed in, usage limit): stop scoring at once."""
+
+
 HONESTY = ("Only state facts that appear in the candidate's resume or experience library. "
            "Never invent employers, titles, dates, numbers, skills or achievements. "
            "If something would help but the candidate hasn't done it, it is not a fact about them.")
@@ -159,7 +163,7 @@ def score_new_jobs(job_ids: list[int], client=None) -> int:
     if not jobs:
         return 0
     summary = resume_summary(resume, client=client)
-    done, failed_in_a_row = 0, 0
+    done, failed_in_a_row, skipped, last_err = 0, 0, 0, None
     for i in range(0, len(jobs), SCORE_BATCH):
         chunk = jobs[i:i + SCORE_BATCH]
         try:
@@ -168,8 +172,12 @@ def score_new_jobs(job_ids: list[int], client=None) -> int:
             for j in chunk:
                 db.update_job(j["id"], fit_summary="Scoring declined by Claude", scored_resume_id=resume["id"])
             continue
-        except Exception as e:  # rate limit, overload, usage limit: skip this chunk, keep going
+        except AIStop as e:
+            raise AIStop(f"Scored {done} jobs, then stopped: {e}") from e
+        except Exception as e:  # rate limit, overload: skip this chunk, keep going
             failed_in_a_row += 1
+            skipped += len(chunk)
+            last_err = e
             if failed_in_a_row >= 3:
                 raise AIError(f"Scoring stopped after repeated errors ({e}). {done} jobs scored.") from e
             continue
@@ -178,6 +186,9 @@ def score_new_jobs(job_ids: list[int], client=None) -> int:
             summary_text = it.reason + (f" Missing: {', '.join(it.missing)}." if it.missing else "")
             db.update_job(jid, fit_score=it.score, fit_summary=summary_text, scored_resume_id=resume["id"])
             done += 1
+    if skipped:
+        raise AIError(f"Scored {done} jobs; {skipped} skipped because of an error ({last_err}). "
+                      "Click Score all to retry them.")
     return done
 
 
