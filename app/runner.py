@@ -47,20 +47,24 @@ class Slot:
     error: str | None = None
 
 
+def _clamp(size) -> int:
+    return max(1, min(int(size), 10))
+
+
 def no_ai_lookup(label, ftype):
     return answers.lookup(label, ftype, matcher=lambda t, c: None, classifier=answers.rule_kind)
 
 
 class Run:
-    def __init__(self, size, next_job, lookup, profile, resume_path, session=None):
-        self.size = max(1, min(int(size), 10))
+    def __init__(self, size, next_job, lookup, profile, resume_path, session=None, queue=None):
+        self.size = _clamp(size)
         self._next_job = next_job
         self._lookup = lookup
         self._profile = profile
         self._resume_path = resume_path
         self._session = session or (lambda: filler.session())
         self._slots: list[Slot] = []
-        self._extra: list = []
+        self._extra: list = list(queue or [])  # jobs C picked; taken before next_job
         self._to_prefill: list[int] = []
         self._cond = threading.Condition()
         self._pool = ThreadPoolExecutor(max_workers=ai.parallel_limit())
@@ -94,6 +98,11 @@ class Run:
             self._slots = [s for s in self._slots if not (s.job_id == job["id"] and s.state in FAILED)]
             self._extra.append(job)
             self.exhausted = False
+            self._cond.notify_all()
+
+    def resize(self, size) -> None:
+        with self._cond:
+            self.size = _clamp(size)
             self._cond.notify_all()
 
     def job_ids(self) -> set[int]:
@@ -377,14 +386,14 @@ def current() -> Run | None:
     return _current
 
 
-def start_run(size, next_job, lookup, profile, resume_path, session=None) -> Run:
+def start_run(size, next_job, lookup, profile, resume_path, session=None, queue=None) -> Run:
     global _current
     with _lock:
         if _current is not None and _current.active:
             raise RunBusy("A run is already going. Finish or stop it on the Review page first.")
         if _current is not None:
             _current.close()
-        _current = Run(size, next_job, lookup, profile, resume_path, session).start()
+        _current = Run(size, next_job, lookup, profile, resume_path, session, queue).start()
         return _current
 
 

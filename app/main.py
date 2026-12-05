@@ -111,7 +111,8 @@ def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = 
                 has_resume=db.get_resume() is not None, term_options=db.term_options(),
                 categories=classify.CATEGORIES, flt=flt, sort=sort, show_closed=bool(show_closed),
                 remaining=ai.allowance(flt["terms"], flt["categories"])[0], cap=ai.score_cap(),
-                onsite=onsite.seen_counts(), site_names=SITE_NAMES)
+                onsite=onsite.seen_counts(), site_names=SITE_NAMES, queue_batch=queue_batch(),
+                manual_ids={j["id"] for j in jobs if filler.is_manual(j)})
 
 
 def _do_find():
@@ -310,6 +311,41 @@ def _start_or_join(job) -> str | None:
     except runner.RunBusy as e:
         return str(e)
     return None
+
+
+def queue_batch() -> int:
+    v = db.get_setting("queue_batch", "3")
+    return max(1, min(int(v) if v.isdigit() else 3, 10))
+
+
+@app.post("/queue", response_class=HTMLResponse)
+def queue_selected(request: Request, job_id: list[int] = Form([]), batch: str = Form("")):
+    """Queue the jobs C ticked on the Jobs list. The run prepares them `batch` at a time; C still submits each."""
+    n = max(1, min(int(batch), 10)) if batch.isdigit() else queue_batch()
+    db.set_setting("queue_batch", str(n))
+    run = runner.current()
+    owned = run.job_ids() if run is not None and run.active else set()
+    picked, seen = [], set()
+    for jid in job_id:
+        job = db.get_job(jid)
+        if job is None or jid in seen or jid in owned or filler.is_manual(job):
+            continue
+        seen.add(jid)
+        picked.append(job)
+    if not picked:
+        return _error(request, "None of the ticked jobs can be queued. Jobs from LinkedIn, Indeed, Handshake or "
+                               "Glassdoor have to be filled by hand, and jobs already being prepared are skipped.")
+    if run is not None and run.active:
+        run.resize(n)
+        for job in picked:
+            run.add_job(job)
+        return back("/review")
+    try:
+        runner.start_run(n, lambda exclude: None, answers.lookup, profile=db.get_profile,
+                         resume_path=lambda: (db.get_resume() or {"path": None})["path"], queue=picked)
+    except runner.RunBusy as e:
+        return _error(request, str(e), 409)
+    return back("/review")
 
 
 @app.post("/jobs/{job_id}/prepare", response_class=HTMLResponse)
