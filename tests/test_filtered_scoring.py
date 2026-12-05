@@ -165,3 +165,47 @@ def test_profile_cap_label_describes_filter_total(tmp_db):
     from app.main import app
     r = TestClient(app).get("/profile")
     assert "per filter" in r.text and "per “Find jobs” click" not in r.text
+
+
+def test_score_more_goes_past_cap(tmp_db, resume):
+    tmp_db.set_setting("score_cap", "3")
+    ids = [add(tmp_db, f"{i}", f"Software Intern Winter 2027 #{i}") for i in range(10)]
+    for i in ids[:3]:
+        tmp_db.update_job(i, fit_score=60, scored_resume_id=resume["id"])
+    msg = ai.score_filtered(["Winter 2027"], [], client=FakeClient(default=smart), extra=True)
+    assert "Scored 3 more" in msg
+    assert sum(1 for i in ids if tmp_db.get_job(i)["scored_resume_id"] == resume["id"]) == 6
+
+
+def test_score_more_nothing_left_no_call(tmp_db, resume):
+    j = add(tmp_db, "1", "Software Intern Winter 2027", fit_score=60, scored_resume_id=resume["id"])
+    fake = FakeClient(default=smart)
+    msg = ai.score_filtered(["Winter 2027"], [], client=fake, extra=True)
+    assert "Nothing left to score" in msg and fake.calls == []
+
+
+def test_score_more_cap_zero(tmp_db, resume):
+    tmp_db.set_setting("score_cap", "0")
+    add(tmp_db, "1", "Software Intern Winter 2027")
+    fake = FakeClient(default=smart)
+    msg = ai.score_filtered(["Winter 2027"], [], client=fake, extra=True)
+    assert "cap is 0" in msg and fake.calls == []
+
+
+def test_score_more_route_passes_extra(tmp_db, monkeypatch):
+    import time
+    from app import main
+    seen = []
+    monkeypatch.setattr(ai, "score_filtered", lambda t, c, **kw: seen.append((t, c, kw.get("extra"))) or "ok")
+    TestClient(main.app).post("/score-more", data={"term": "Winter 2027"})
+    end = time.time() + 2
+    while not seen and time.time() < end:
+        time.sleep(0.02)
+    assert seen == [(["Winter 2027"], [], True)]
+
+
+def test_job_list_shows_score_another_button(tmp_db, resume):
+    from app.main import app
+    tmp_db.set_setting("score_cap", "30")
+    add(tmp_db, "1", "Software Intern Winter 2027")
+    assert "Score another 30" in TestClient(app).get("/?status=").text
