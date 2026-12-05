@@ -403,7 +403,7 @@ def _start_extract(rid: int, text: str, filename: str):
     def drafts():
         LIBRARY_DRAFTS[rid] = [d.model_dump() for d in ai.extract_library(text).items]
         return f"{len(LIBRARY_DRAFTS[rid])} experience drafts from {filename} ready to review on the Library page."
-    run_bg("library", drafts)
+    run_bg(f"library #{rid}", drafts)  # per resume, so a second resume isn't silently skipped
 
 
 def _resume_or_404(rid: int):
