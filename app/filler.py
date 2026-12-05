@@ -268,6 +268,12 @@ def known_passwords(host: str) -> list[str]:
     return out
 
 
+def has_account(host: str) -> bool:
+    """The app already made an account here: never make a second one (it would lose the first password)."""
+    from . import db
+    return db.site_account(host) is not None
+
+
 def remember_account(host: str, email: str, password: str, job_id=None) -> None:
     from . import db
     db.save_site_account(host, email, password, job_id)
@@ -326,7 +332,7 @@ def _fill_account_form(page, email: str, pw: str, check_boxes: bool) -> None:
 
 def sign_in(page, email: str, passwords: list[str], on_create, wait_ms: int = 10000):
     """On a sign-in / create-account page: try each password; if none gets past it, create the account with a
-    generated password (on_create(password) saves it first). Never touches the application itself.
+    generated password (on_create(password) saves it first; None: never create one). Never touches the application.
     Returns (page, fields) like reach_form."""
     for pw in passwords:
         if _password_count(page) >= 2:  # Workday opens on "Create Account": switch to "Sign In"
@@ -340,6 +346,8 @@ def sign_in(page, email: str, passwords: list[str], on_create, wait_ms: int = 10
         page, fields = reach_form(page, wait_ms=wait_ms)
         if not needs_sign_in(fields):
             return page, fields
+    if on_create is None:
+        return reach_form(page, wait_ms=wait_ms)
     if _password_count(page) < 2:  # on sign-in: switch to "Create Account"
         _click_control(page, "createAccountLink", CREATE_TEXT)
         page.wait_for_timeout(1500)
@@ -680,36 +688,54 @@ class BrowserSession:
         self._q.put((None, None))
 
     def open_job(self, job) -> list[Field] | None:
-        """Open the application; return its fields, or None when C must fill it by hand."""
+        """Open the application; return its fields, or None when C must fill it by hand.
+
+        A job marked "_continue" (the Continue button) picks up from its tab as C left it, e.g. after fixing an
+        error or verifying their email, signing in again if needed; only when that tab shows no form does it
+        start over from the job's link."""
         url = job["apply_url"] or job["url"]
+        cont = bool(dict(job).get("_continue"))
 
         def go(ctx):
             page = self._pages.get(job["id"])
-            if page is None or page.is_closed():
-                page = ctx.new_page()
-                self._pages[job["id"]] = page
             if is_manual(job):
+                if page is None or page.is_closed():
+                    page = self._pages[job["id"]] = ctx.new_page()
                 page.goto(url)  # opened for C to use by hand; nothing is read or filled
                 return None
+            if cont and page is not None and not page.is_closed() and not is_blocked(page.url):
+                page.bring_to_front()
+                page, fields = self._advance(page, job, wait_ms=3000)
+                if looks_like_application(fields) or needs_sign_in(fields):
+                    return fields
+            if page is None or page.is_closed():
+                page = self._pages[job["id"]] = ctx.new_page()
             page.goto(url, wait_until="domcontentloaded")
             if is_blocked(page.url):  # redirected to a site that forbids automation
                 return None
             page.wait_for_timeout(1500)
-            page, fields = reach_form(page)
-            email = account_email() if needs_sign_in(fields) else ""
-            if email:
-                host = site_host(page.url)
-                page, fields = sign_in(page, email, known_passwords(host),
-                                       lambda pw: remember_account(host, email, pw, job["id"]))
-            if self._pages.get(job["id"]) is not page:  # Apply opened the form in a new tab: use that one
-                old = self._pages.get(job["id"])
-                self._pages[job["id"]] = page
-                if old is not None and not old.is_closed():
-                    old.close()
+            page, fields = self._advance(page, job)
             if is_blocked(page.url):
                 return None
             return fields
         return self.call(go)
+
+    def _advance(self, page, job, wait_ms: int = 10000):
+        """From where the tab is: click through to the form and sign in when asked. Keeps self._pages current."""
+        page, fields = reach_form(page, wait_ms=wait_ms)
+        email = account_email() if needs_sign_in(fields) else ""
+        if email:
+            host = site_host(page.url)
+            made = has_account(host)
+            page, fields = sign_in(page, email, known_passwords(host),
+                                   None if made else (lambda pw: remember_account(host, email, pw, job["id"])),
+                                   wait_ms=wait_ms)
+        if self._pages.get(job["id"]) is not page:  # Apply opened the form in a new tab: use that one
+            old = self._pages.get(job["id"])
+            self._pages[job["id"]] = page
+            if old is not None and not old.is_closed():
+                old.close()
+        return page, fields
 
     def fill_job(self, job_id: int, plan: FillPlan, answers: dict, resume_path, cover_letter_path=None,
                  drafted=None) -> None:

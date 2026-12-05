@@ -113,6 +113,7 @@ def _account(monkeypatch, passwords):
     monkeypatch.setattr(filler, "account_email", lambda: "c@example.com")
     monkeypatch.setattr(filler, "known_passwords", lambda host: list(passwords))
     monkeypatch.setattr(filler, "remember_account", lambda host, email, pw, job_id=None: made.append((email, pw)))
+    monkeypatch.setattr(filler, "has_account", lambda host: False)
     return made
 
 
@@ -155,3 +156,57 @@ def test_profile_saves_and_forgets_own_password(tmp_db):
     assert tmp_db.get_setting("site_login_password", "") == "Mine1!"
     c.post("/profile", data={"site_login_clear": "1"})
     assert tmp_db.get_setting("site_login_password", "") == ""
+
+
+def test_continue_picks_up_from_the_tab_without_reloading(session):
+    job = _job("posting_none.html")
+    assert session.open_job(job) == []
+    session.call(lambda ctx: session._pages[1].goto((FORMS / "greenhouse.html").as_uri()))  # C fixes it by hand
+    fields = session.open_job({**job, "_continue": True})
+    assert any("First Name" in f.label for f in fields)
+    assert session.call(lambda ctx: session._pages[1].url).endswith("greenhouse.html")
+
+
+def test_continue_with_nothing_useful_in_tab_starts_over(session):
+    job = _job("posting_link.html")
+    session.open_job(job)
+    session.call(lambda ctx: session._pages[1].goto((FORMS / "posting_none.html").as_uri()))
+    fields = session.open_job({**job, "_continue": True})
+    assert any("First Name" in f.label for f in fields)
+
+
+def test_never_creates_a_second_account(session, monkeypatch):
+    made = _account(monkeypatch, ["not-it"])
+    monkeypatch.setattr(filler, "has_account", lambda host: True)
+    fields = session.open_job(_job_url("workday_account.html", "#pw=Real1!"))
+    assert filler.needs_sign_in(fields) and made == []
+    assert session.call(lambda ctx: session._pages[1].evaluate("() => window.CREATED || null")) is None
+
+
+def test_signs_in_with_created_account_after_verification(session, monkeypatch):
+    made = _account(monkeypatch, ["Made-1234!"])
+    monkeypatch.setattr(filler, "has_account", lambda host: True)
+    fields = session.open_job({**_job_url("workday_account.html", "#pw=Made-1234!"), "_continue": True})
+    assert filler.looks_like_application(fields) and made == []
+
+
+def test_continue_button_requeues_from_tab(tmp_db, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from tests.conftest import make_job
+    seen = []
+
+    class Rec(NoFormSession):
+        def open_job(self, job):
+            seen.append(dict(job).get("_continue"))
+            return []
+    monkeypatch.setattr(filler, "session", lambda: Rec())
+    runner.close()
+    tmp_db.upsert_job(make_job())
+    jid = tmp_db.list_jobs()[0]["id"]
+    tmp_db.update_job(jid, prep_error="stuck")
+    c = TestClient(app)
+    assert "/jobs/%d/continue" % jid in c.get("/review").text
+    c.post(f"/jobs/{jid}/continue")
+    wait_for(lambda: seen == [True])
+    runner.close()

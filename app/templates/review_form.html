@@ -14,7 +14,8 @@
 <div class="card"><p>Filled. Check the tab in the browser window (drafted writing answers have a yellow outline) and press Submit there.</p>
 <form method="post" action="/jobs/{{job.id}}/status"><input type="hidden" name="status" value="applied"><input type="hidden" name="next" value="/review"><button class="primary">I submitted it</button></form></div>
 {% elif slot.state in ('error', 'manual') %}
-<div class="card bad">{% if slot.state == 'manual' %}This one has to be filled by hand. It's in For later on the <a href="/review">Review page</a>.{% else %}{{ slot.error }}{% endif %}</div>
+<div class="card bad">{% if slot.state == 'manual' %}This one has to be filled by hand. It's in For later on the <a href="/review">Review page</a>.{% else %}{{ slot.error }}
+<form method="post" action="/jobs/{{ job.id }}/continue" class="row"><button class="primary">Continue</button><small>Fixed it in the browser tab? This picks up from the tab as it is now.</small></form>{% endif %}</div>
 {% else %}
 <p class="card">Preparing this form: <b>{{ slot.state }}</b>…</p>
 <script>setTimeout(()=>location.reload(), 1500)</script>
