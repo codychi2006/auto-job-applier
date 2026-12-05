@@ -279,16 +279,31 @@ def close_job(job_id: int) -> None:
         c.execute("UPDATE jobs SET closed_at=? WHERE id=? AND closed_at IS NULL", (now(), job_id))
 
 
-def close_jobs(source: str, keep_ids: set) -> int:
-    """Mark jobs of `source` that its feed no longer lists as closed."""
-    keep = {str(k) for k in keep_ids}
+def close_unseen(source: str, seen_ids: set) -> int:
+    """Close open jobs of `source` that no feed listed this run (seen_ids are row ids)."""
     with db() as c:
-        rows = c.execute("SELECT id, external_id FROM jobs WHERE source=? AND closed_at IS NULL",
-                         (source,)).fetchall()
-        gone = [r["id"] for r in rows if str(r["external_id"]) not in keep]
+        rows = c.execute("SELECT id FROM jobs WHERE source=? AND closed_at IS NULL", (source,)).fetchall()
+        gone = [r["id"] for r in rows if r["id"] not in seen_ids]
         for i in gone:
             c.execute("UPDATE jobs SET closed_at=? WHERE id=?", (now(), i))
     return len(gone)
+
+
+def find_duplicate(job: dict) -> int | None:
+    """The stored row a fetched job duplicates (same fingerprint, or same URL from another source)."""
+    with db() as c:
+        for col in ("fingerprint", "url_key"):
+            if job.get(col):
+                r = c.execute(f"SELECT id FROM jobs WHERE {col}=? ORDER BY id LIMIT 1", (job[col],)).fetchone()
+                if r:
+                    return r["id"]
+    return None
+
+
+def reopen(job_id: int) -> bool:
+    with db() as c:
+        return c.execute("UPDATE jobs SET closed_at=NULL WHERE id=? AND closed_at IS NOT NULL",
+                         (job_id,)).rowcount > 0
 
 
 def clear_scored_marks(interest_too: bool = False) -> None:

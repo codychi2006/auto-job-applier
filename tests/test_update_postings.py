@@ -128,3 +128,74 @@ def test_list_page_show_closed_and_badge(tmp_db):
     r = c.get("/?status=&show_closed=1")
     assert "Old Intern" in r.text and "Closed" in r.text and "Update postings" in r.text
     assert "Posting closed" in c.get(f"/jobs/{jid(tmp_db, '1')}").text
+
+
+# ---- final review fixes ----
+def test_partial_feeds_never_close(tmp_db):
+    for src in ("themuse", "arbeitnow", "remoteok", "remotive", "smartrecruiters:acme", "careers:jobs.acme.com"):
+        tmp_db.upsert_job(job("old", title=f"Old {src}", source=src, url=f"https://x.test/{src}/old"))
+    groups = {src: [job("new", title=f"New {src}", source=src, url=f"https://x.test/{src}/new")]
+              for src in ("themuse", "arbeitnow", "remoteok", "remotive", "smartrecruiters:acme", "careers:jobs.acme.com")}
+    rep = run(groups)
+    assert rep["closed"] == 0
+    with tmp_db.db() as c:
+        assert c.execute("SELECT COUNT(*) FROM jobs WHERE closed_at IS NOT NULL").fetchone()[0] == 0
+
+
+def test_two_groups_same_source_do_not_close_each_other(tmp_db):
+    tmp_db.upsert_job(job("1"))
+    tmp_db.upsert_job(job("2", title="Data Intern"))
+    rep = run({"acmeA": [job("1")], "acmeB": [job("2", title="Data Intern")]})
+    assert rep["closed"] == 0 and not tmp_db.get_job(jid(tmp_db, "1"))["closed_at"]
+
+
+def test_failed_group_protects_shared_source(tmp_db):
+    tmp_db.upsert_job(job("1"))
+    tmp_db.upsert_job(job("2", title="Data Intern"))
+    tmp_db.add_company("Acme", "https://boards.greenhouse.io/acme", "greenhouse", "acme")
+    rep = finder.run_update(client=object(), list_fetcher=lambda c: {"x": [job("1")]},
+                            company_fetcher=lambda u, c: (_ for _ in ()).throw(SourceError("boards down")),
+                            page_fetcher=lambda u, c: None)
+    assert not tmp_db.get_job(jid(tmp_db, "2"))["closed_at"]
+
+
+def test_job_listed_under_another_source_stays_open(tmp_db):
+    url = "https://boards.greenhouse.io/acme/jobs/9"
+    tmp_db.upsert_job(job("s9", title="Hardware Intern", source="simplify_intern", url=url))
+    rep = run({"simplify_intern": [job("other", title="Other Intern", source="simplify_intern",
+                                       url="https://x.test/o")],
+               "acme": [job("9", title="Hardware Intern", url=url)]})
+    assert not tmp_db.get_job(jid(tmp_db, "s9", "simplify_intern"))["closed_at"]
+
+
+def test_failed_list_source_rows_not_reread(tmp_db):
+    for i in range(5):
+        tmp_db.upsert_job(job(f"s{i}", title=f"Intern {i}", source="simplify_intern", url=f"https://x.test/{i}"))
+    fetched = []
+    run({"simplify_intern": SourceError("down")}, page_fetcher=lambda u, c: fetched.append(u))
+    assert fetched == []
+
+
+def test_pasted_reread_ignores_a_different_job(tmp_db):
+    tmp_db.upsert_job(job("p1", title="Robotics Intern", source="pasted", url="https://example.com/jobs/1"))
+    other = job("zz", title="Totally Different Job", desc="Other text", url="https://example.com/jobs/77")
+    run({}, page_fetcher=lambda u, c: other)
+    row = tmp_db.get_job(jid(tmp_db, "p1", "pasted"))
+    assert row["title"] == "Robotics Intern"
+
+
+def test_uncovered_ats_board_fetched_once_and_closes_missing(tmp_db, monkeypatch):
+    from app.sources import ats
+    tmp_db.upsert_job(job("1", source="greenhouse:beta", url="https://boards.greenhouse.io/beta/jobs/1"))
+    tmp_db.upsert_job(job("2", title="Data Intern", source="greenhouse:beta",
+                          url="https://boards.greenhouse.io/beta/jobs/2"))
+    calls = []
+
+    def board(a, token, c):
+        calls.append((a, token))
+        return [job("1", source="greenhouse:beta", url="https://boards.greenhouse.io/beta/jobs/1")]
+    monkeypatch.setattr(ats, "fetch", board)
+    run({}, page_fetcher=lambda u, c: (_ for _ in ()).throw(AssertionError("per-job fetch")))
+    assert calls == [("greenhouse", "beta")]
+    assert tmp_db.get_job(jid(tmp_db, "2", "greenhouse:beta"))["closed_at"]
+    assert not tmp_db.get_job(jid(tmp_db, "1", "greenhouse:beta"))["closed_at"]
