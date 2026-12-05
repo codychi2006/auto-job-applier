@@ -106,16 +106,7 @@ def test_dedup_simplify_vs_greenhouse_by_url(tmp_db):
     assert tmp_db.upsert_job(sim) is False
 
 
-# 5. Scoring keeps going after an error
-def test_scoring_continues_after_error(tmp_db):
-    for i in range(3):
-        tmp_db.upsert_job(make_job(external_id=str(i)))
-    tmp_db.add_resume("r.pdf", "/r.pdf", "resume")
-    ids = [r["id"] for r in tmp_db.list_jobs()]
-    outs = [lambda kw: (_ for _ in ()).throw(ai.AIError("overloaded")),
-            FitScore(score=60, reason="ok", missing=[]), FitScore(score=70, reason="ok", missing=[])]
-    fake = FakeClient(outputs=outs)
-    assert ai.score_new_jobs(ids, client=fake) == 2
+# 5. Scoring resilience: see tests/test_batch_scoring.py
 
 
 # 6. Forms embedded in an iframe

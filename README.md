@@ -11,7 +11,7 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
   - Simplify's internship and new-grad lists
   - Remotive, Arbeitnow, The Muse and RemoteOK
   - any link you paste
-- **Scores fit** (0–100) against your default resume with Claude. Up to 50 new jobs are scored per "Find jobs" click; you can change the cap on the Profile page.
+- **Scores fit** (0–100) against your default resume. A free skill-match estimate (shown as ~NN) ranks every job, then Claude scores the top 50 per "Find jobs" click; the cap is on the Profile page.
 - **Resume feedback** for each job:
   - what to cut
   - what to replace, and with what
@@ -32,20 +32,49 @@ LinkedIn, Indeed, Handshake and Glassdoor don't allow automated tools, so the ap
 
 You need Python 3.11+ and Google Chrome.
 
+**Windows (PowerShell):**
+
+```powershell
+git clone <your repo url> auto-job-applier
+cd auto-job-applier
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+You don't need to activate the virtual environment: `run.bat` uses it for you. If `py` isn't found, install Python from python.org and tick "Add python.exe to PATH".
+
+**macOS / Linux:**
+
 ```bash
 git clone <your repo url> auto-job-applier
 cd auto-job-applier
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
-playwright install chromium        # only needed if Google Chrome isn't installed
 ```
 
-Claude access: sign in with `ant auth login`, or set an API key:
+If Google Chrome isn't installed, also run `playwright install chromium`.
 
-```bash
-ant auth login   # or set ANTHROPIC_API_KEY
-```
+## Claude access
+
+The app uses Claude for fit scores, resume feedback, cover letters and drafted answers. You can connect it in either of two ways. The **Claude connection** setting on the Profile page picks between them; the default is Auto.
+
+**Option A: Claude Code (uses your Claude plan, no extra cost).**
+1. Install Claude Code from https://claude.com/claude-code.
+2. In a terminal, run `claude`, type `/login` and sign in with your Claude account, then exit.
+3. Open the app's Profile page and click **Test connection**.
+
+Requests count toward your plan's usage limits. Scoring is built to be light:
+- a free skill-match estimate ranks every job first;
+- Claude scores only the top 50, 10 per request, using just the requirements part of each job and a short summary of your resume.
+
+If you hit your plan's limit, lower the scoring cap, or switch the scoring model to Haiku on the Profile page.
+
+**Option B: an API key (pay as you go).** Create a key at https://platform.claude.com/settings/keys, then set it.
+- Windows: `setx ANTHROPIC_API_KEY "sk-ant-..."`, then open a new terminal.
+- macOS/Linux: `export ANTHROPIC_API_KEY=...`
+
+Never commit the key. If you set up both options, the app keeps the key away from Claude Code, so Claude Code still uses your plan.
 
 ## Run
 

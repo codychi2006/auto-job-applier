@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, answers, db, filler, finder
+from . import ai, answers, db, filler, finder, prescore
 from .resume import ResumeError, extract_text
 from .sources import ats, careers_page
 from .sources.base import PoliteClient, is_blocked, make_job
@@ -306,12 +306,28 @@ def draft(job_id: int, question: str = Form(...)):
 @app.get("/profile", response_class=HTMLResponse)
 def profile_page(request: Request):
     return page(request, "profile.html", profile=db.get_profile(), fields=db.PROFILE_FIELDS,
-                filters=db.FILTER_FIELDS, score_cap=db.get_setting("score_cap", "50"))
+                filters=db.FILTER_FIELDS, score_cap=db.get_setting("score_cap", "50"),
+                connection=db.get_setting("claude_connection", "auto"), connections=ai.CONNECTIONS,
+                models=ai.ALLOWED_MODELS, score_model=ai.score_model(), writing_model=ai.writing_model(),
+                backend=ai.backend_name())
+
+
+@app.post("/test-connection")
+def test_connection():
+    run_bg("connection", ai.test_connection)
+    return back("/profile")
 
 
 @app.post("/profile")
 async def profile_save(request: Request):
     form = dict(await request.form())
+    for key, allowed in (("claude_connection", ai.CONNECTIONS), ("score_model", ai.ALLOWED_MODELS),
+                         ("writing_model", ai.ALLOWED_MODELS)):
+        val = str(form.pop(key, "")).strip()
+        if val:
+            if val not in allowed:
+                return _error(request, f"Unknown choice for {key.replace('_', ' ')}: {val}")
+            db.set_setting(key, val)
     cap = str(form.pop("score_cap", "")).strip()
     if cap:
         if not cap.isdigit() or not (0 <= int(cap) <= 1000):
@@ -336,6 +352,7 @@ def library_save(kind: str = Form("work"), title: str = Form(...), org: str = Fo
                  exp_id: int = Form(0)):
     db.save_experience({"kind": kind, "title": title, "org": org, "start": start, "end": end, "bullets": bullets,
                         "skills": skills, "on_resume": 1 if on_resume else 0}, exp_id or None)
+    prescore.rescore_all()
     return back("/library")
 
 
@@ -356,6 +373,7 @@ async def library_import(request: Request):
                                 "org": form.get(f"org_{i}", d["org"]), "start": form.get(f"start_{i}", d["start"]),
                                 "end": form.get(f"end_{i}", d["end"]), "bullets": form.get(f"bullets_{i}", ""),
                                 "skills": form.get(f"skills_{i}", ""), "on_resume": 1})
+    prescore.rescore_all()
     return back("/library")
 
 
@@ -378,6 +396,7 @@ async def resume_upload(request: Request, file: UploadFile = File(...)):
         dest.unlink(missing_ok=True)
         return _error(request, str(e))
     rid = db.add_resume(name, str(dest), text)
+    prescore.rescore_all()
 
     def drafts():
         LIBRARY_DRAFTS[rid] = [d.model_dump() for d in ai.extract_library(text).items]
@@ -389,6 +408,7 @@ async def resume_upload(request: Request, file: UploadFile = File(...)):
 @app.post("/resumes/{rid}/default")
 def resume_default(rid: int):
     db.set_default_resume(rid)
+    prescore.rescore_all()
     return back("/resumes")
 
 

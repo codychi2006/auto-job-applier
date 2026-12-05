@@ -2,9 +2,13 @@
 import re
 
 from . import db
-from .ai_models import (CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
+from .ai_models import (BatchScores, ConnectionCheck, ResumeSummary, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
                         QuestionMatch, ResumeFeedback)
 from .config import MODEL
+
+ALLOWED_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+CONNECTIONS = ["auto", "claude_code", "api"]
+_FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"}  # server-side fallback support
 
 
 class AIError(Exception):
@@ -15,32 +19,60 @@ class AIRefused(AIError):
     pass
 
 
+class AIStop(AIError):
+    """An error retrying won't fix (not installed, not signed in, usage limit): stop scoring at once."""
+
+
 HONESTY = ("Only state facts that appear in the candidate's resume or experience library. "
            "Never invent employers, titles, dates, numbers, skills or achievements. "
            "If something would help but the candidate hasn't done it, it is not a fact about them.")
 
-_client = None
+_api_client = None
+
+
+def _use_claude_code() -> bool:
+    from . import claude_code
+    conn = db.get_setting("claude_connection", "auto")
+    return conn == "claude_code" or (conn == "auto" and claude_code.find_claude() is not None)
+
+
+def backend_name() -> str:
+    return "Claude Code" if _use_claude_code() else "API key"
 
 
 def get_client():
-    global _client
-    if _client is None:
+    """Claude Code (your Claude plan) when chosen or found; otherwise the Anthropic API with a key."""
+    global _api_client
+    if _use_claude_code():
+        from .claude_code import ClaudeCodeClient
+        return ClaudeCodeClient()
+    if _api_client is None:
         import anthropic
-        _client = anthropic.Anthropic()
-    return _client
+        _api_client = anthropic.Anthropic()
+    return _api_client
 
 
-def _call(output_format, instructions: str, user: str, context: str = "", client=None, max_tokens=16000):
+def score_model() -> str:
+    return db.get_setting("score_model", "claude-sonnet-5-5")
+
+
+def writing_model() -> str:
+    return db.get_setting("writing_model", MODEL)
+
+
+def _call(output_format, instructions: str, user: str, context: str = "", client=None, max_tokens=16000,
+          model: str | None = None):
     client = client or get_client()
+    model = model or writing_model()
     system = [{"type": "text", "text": instructions}]
     if context:
         system.append({"type": "text", "text": context, "cache_control": {"type": "ephemeral"}})
+    extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if model in _FALLBACK_MODELS else {}
     resp = client.beta.messages.parse(
-        model=MODEL, max_tokens=max_tokens,
+        model=model, max_tokens=max_tokens,
         thinking={"type": "adaptive"},
-        betas=["server-side-fallback-2026-07-01"], fallbacks="default",
         system=system, messages=[{"role": "user", "content": user}],
-        output_format=output_format,
+        output_format=output_format, **extra,
     )
     if resp.stop_reason == "refusal":
         d = getattr(resp, "stop_details", None)
@@ -74,36 +106,89 @@ SCORE_INSTRUCTIONS = ("You score how well a candidate fits a job, 0-100. 80+ = s
 
 def score_fit(job, resume_text: str, client=None) -> FitScore:
     return _call(FitScore, SCORE_INSTRUCTIONS, _job_text(job), f"Candidate resume:\n{resume_text}",
-                 client=client, max_tokens=4000)
+                 client=client, max_tokens=4000, model=score_model())
+
+
+SCORE_BATCH = 10
+_REQ_HEADING = re.compile(r"(?im)^\W*(requirements|qualifications|minimum qualifications|basic qualifications|"
+                         r"what you('ll)? (need|bring)|you have|you'll have|skills|about you|who you are)\b")
+
+
+def requirements_excerpt(description: str, limit: int = 1500) -> str:
+    """The part of a posting that says what's required, trimmed. Falls back to the start of the text."""
+    text = (description or "").strip()
+    m = _REQ_HEADING.search(text) or re.search(r"(?i)\b(requirements|qualifications)\s*:", text)
+    if m and m.start() > 0:
+        text = text[m.start():].lstrip(" \t-*•")
+    return text[:limit]
+
+
+def resume_summary(resume, client=None) -> str:
+    """Short profile of the resume, made once per resume and reused for every scoring batch."""
+    with db.db() as c:
+        row = c.execute("SELECT payload FROM feedback WHERE kind='resume_summary' AND resume_id=? ORDER BY id DESC "
+                        "LIMIT 1", (resume["id"],)).fetchone()
+    if row:
+        import json
+        return json.loads(row["payload"])["summary"]
+    out = _call(ResumeSummary, "Summarize this resume in under 200 words for a recruiter screening many jobs: "
+                "skills and tools, experience level, education and graduation date, standout work. " + HONESTY,
+                resume["text"], client=client, max_tokens=4000, model=score_model())
+    db.save_feedback("resume_summary", {"summary": out.summary}, resume_id=resume["id"])
+    return out.summary
+
+
+BATCH_INSTRUCTIONS = SCORE_INSTRUCTIONS + (" You will get several jobs, each tagged [job N]. Return one item per job "
+                                           "with that job_id. Judge only from the requirements shown.")
+
+
+def score_batch(jobs, summary: str, client=None) -> dict:
+    parts = [f"[job {j['id']}] {j['title']} at {j['company']} ({j['location']})\n{requirements_excerpt(j['description'])}"
+             for j in jobs]
+    out = _call(BatchScores, BATCH_INSTRUCTIONS, "\n\n---\n\n".join(parts), f"Candidate summary:\n{summary}",
+                client=client, max_tokens=8000, model=score_model())
+    wanted = {j["id"] for j in jobs}
+    return {it.job_id: it for it in out.items if it.job_id in wanted}
 
 
 def score_new_jobs(job_ids: list[int], client=None) -> int:
+    """Score up to `score_cap` jobs, best pre-scores first, 10 per Claude call."""
     resume = db.get_resume()
     if not resume:
         return 0
     cap = int(db.get_setting("score_cap", "50") or 50)
-    done, failures_in_a_row = 0, 0
-    for jid in job_ids:
-        if done >= cap:
-            break
-        job = db.get_job(jid)
-        if not job or job["scored_resume_id"] == resume["id"]:
-            continue
+    jobs = [j for j in (db.get_job(i) for i in job_ids) if j and j["scored_resume_id"] != resume["id"]]
+    jobs.sort(key=lambda j: -(j["pre_score"] if j["pre_score"] is not None else -1))
+    jobs = jobs[:cap]
+    if not jobs:
+        return 0
+    summary = resume_summary(resume, client=client)
+    done, failed_in_a_row, skipped, last_err = 0, 0, 0, None
+    for i in range(0, len(jobs), SCORE_BATCH):
+        chunk = jobs[i:i + SCORE_BATCH]
         try:
-            fit = score_fit(job, resume["text"], client=client)
+            results = score_batch(chunk, summary, client=client)
         except AIRefused:
-            db.update_job(jid, fit_summary="Scoring declined by Claude", scored_resume_id=resume["id"])
+            for j in chunk:
+                db.update_job(j["id"], fit_summary="Scoring declined by Claude", scored_resume_id=resume["id"])
             continue
-        except Exception as e:  # rate limit, overload, network: skip this job, keep going
-            failures_in_a_row += 1
-            if failures_in_a_row >= 3:
-                raise AIError(f"Scoring stopped after repeated errors ({e.__class__.__name__}: {e}). "
-                              f"{done} jobs scored.") from e
+        except AIStop as e:
+            raise AIStop(f"Scored {done} jobs, then stopped: {e}") from e
+        except Exception as e:  # rate limit, overload: skip this chunk, keep going
+            failed_in_a_row += 1
+            skipped += len(chunk)
+            last_err = e
+            if failed_in_a_row >= 3:
+                raise AIError(f"Scoring stopped after repeated errors ({e}). {done} jobs scored.") from e
             continue
-        failures_in_a_row = 0
-        summary = fit.reason + (f" Missing: {', '.join(fit.missing)}." if fit.missing else "")
-        db.update_job(jid, fit_score=fit.score, fit_summary=summary, scored_resume_id=resume["id"])
-        done += 1
+        failed_in_a_row = 0
+        for jid, it in results.items():
+            summary_text = it.reason + (f" Missing: {', '.join(it.missing)}." if it.missing else "")
+            db.update_job(jid, fit_score=it.score, fit_summary=summary_text, scored_resume_id=resume["id"])
+            done += 1
+    if skipped:
+        raise AIError(f"Scored {done} jobs; {skipped} skipped because of an error ({last_err}). "
+                      "Click Score all to retry them.")
     return done
 
 
@@ -157,7 +242,7 @@ def classify_question(text: str, field_type: str, client=None) -> str:
         return "short"
     out = _call(QuestionKind, "Classify a job-application question: 'short' if it has a factual one-line answer "
                 "(a name, number, yes/no, link, list), 'writing' if it needs a written paragraph.",
-                text, client=client, max_tokens=2000)
+                text, client=client, max_tokens=2000, model=score_model())
     return out.kind
 
 
@@ -167,7 +252,8 @@ def match_question(text: str, candidates, client=None) -> int | None:
     listing = "\n".join(f"[{c['id']}] {c['text']}" for c in candidates)
     out = _call(QuestionMatch, "Decide whether a new job-application question asks the same thing as one of the saved "
                 "questions, so the same answer would be correct. Return its id, or null if none is the same.",
-                f"New question: {text}\n\nSaved questions:\n{listing}", client=client, max_tokens=2000)
+                f"New question: {text}\n\nSaved questions:\n{listing}", client=client, max_tokens=2000,
+                model=score_model())
     ids = {c["id"] for c in candidates}
     return out.match_id if out.match_id in ids else None
 
@@ -177,3 +263,11 @@ def draft_answer(question: str, job, resume_text: str, library, client=None) -> 
              "question implies otherwise. List the library ids you drew on. " + HONESTY)
     user = f"Question: {question}\n\nJob:\n{_job_text(job)}\n\nExperience library:\n{_library_text(library)}"
     return _call(DraftAnswer, instr, user, f"Resume:\n{resume_text}", client=client)
+
+
+def test_connection(client=None) -> str:
+    out = _call(ConnectionCheck, "Reply with ok=true.", "Connection check.", client=client or get_client(),
+                max_tokens=1000, model=score_model())
+    if not out.ok:
+        raise AIError("Claude answered, but not as expected.")
+    return f"Working: {backend_name()}, scoring with {score_model()}, writing with {writing_model()}."
