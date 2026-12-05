@@ -1,0 +1,23 @@
+<html><head><title>Software Engineer Intern | Acme | LinkedIn</title></head>
+<body>
+<h1>Software Engineer Intern</h1>
+<div class="job-details-jobs-unified-top-card__company-name">Acme</div>
+<div id="job-details"><p>Build things with Python.</p></div>
+<label for="search">Search jobs</label><input id="search">
+<div role="dialog" aria-label="Apply to Acme">
+  <div id="step">
+    <label for="fn">First name</label><input id="fn">
+    <label for="ph">Mobile phone number</label><input id="ph" value="555-9999">
+    <label for="auth">Are you legally authorized to work in the United States?</label>
+    <select id="auth"><option value="">Select an option</option><option>Yes</option><option>No</option></select>
+    <label for="why">Why do you want to work at Acme?</label><textarea id="why"></textarea>
+    <label for="cv">Upload resume</label><input type="file" id="cv">
+    <fieldset><legend>Willing to relocate?</legend>
+      <label><input type="radio" name="reloc" value="y" checked> Yes</label>
+      <label><input type="radio" name="reloc" value="n"> No</label></fieldset>
+  </div>
+  <button id="next" type="button" aria-label="Continue to next step"
+    onclick="if (!document.getElementById('why').value) { document.getElementById('err').textContent = 'Please enter a valid answer'; return; } document.getElementById('step').innerHTML = '<label for=gpa>GPA</label><input id=gpa>'">Next</button>
+  <div id="err"></div>
+</div>
+</body></html>

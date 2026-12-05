@@ -6,6 +6,8 @@
   <button title="Only jobs matching the filter below. Already-scored jobs (with your current resume) aren't scored again." {{ 'disabled' if remaining == 0 }}>Score jobs in this filter (up to {{ remaining }} more)</button></form>
  <form method="post" action="/score-more">{% for t in flt.terms %}<input type="hidden" name="term" value="{{t}}">{% endfor %}{% for c in flt.categories %}<input type="hidden" name="role" value="{{c}}">{% endfor %}
   <button title="Scores the next {{ cap }} unscored jobs in this filter, even past the cap. Uses about {{ (cap + 9) // 10 }} Claude requests." {{ 'disabled' if cap == 0 }}>Score another {{ cap }}</button></form>
+ <form method="post" action="/browser/open?site=linkedin"><button title="Opens LinkedIn in the app's Chrome window. Sign in there once; use the Fill this step and Add this job buttons on its pages.">Open LinkedIn</button></form>
+ <form method="post" action="/browser/open?site=handshake"><button title="Opens Handshake in the app's Chrome window. Sign in there once; use the Fill this step and Add this job buttons on its pages.">Open Handshake</button></form>
  {% if not has_resume %}<span class="warn">Upload a resume to get fit scores.</span>{% endif %}
 </div>
 <form class="row" method="get">
@@ -37,5 +39,6 @@
 <td><small>{{ j.source }}</small></td><td>{{ j.status }}</td></tr>
 {% else %}<tr><td colspan="7">No jobs yet. Set your filters on the Profile page, then click Find jobs.</td></tr>{% endfor %}
 </table>
+{% if onsite %}<p><small>Jobs you added from job sites: {% for site, n in onsite.items() %}{{ site_names.get(site, site) }}: {{ n.added }} new, {{ n.known }} already known{{ " · " if not loop.last }}{% endfor %}</small></p>{% endif %}
 {% if sources %}<details><summary>Sources (last run)</summary><ul>{% for s in sources %}<li class="{{ '' if s.ok else 'bad' }}">{{ s.source }}: {{ s.message }} <small>{{ s.last_run }}</small></li>{% endfor %}</ul></details>{% endif %}
 {% endblock %}

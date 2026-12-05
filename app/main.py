@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, answers, classify, db, filler, finder, prescore, runner
+from . import ai, answers, classify, db, filler, finder, onsite, prescore, runner
 from .resume import ResumeError, extract_text
 from .sources import ats, careers_page
 from .sources.base import PoliteClient, is_blocked, make_job
@@ -110,7 +110,8 @@ def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = 
                 statuses=db.STATUSES, status=status, q=q, min_score=min_score, sources=db.list_source_status(),
                 has_resume=db.get_resume() is not None, term_options=db.term_options(),
                 categories=classify.CATEGORIES, flt=flt, sort=sort, show_closed=bool(show_closed),
-                remaining=ai.allowance(flt["terms"], flt["categories"])[0], cap=ai.score_cap())
+                remaining=ai.allowance(flt["terms"], flt["categories"])[0], cap=ai.score_cap(),
+                onsite=onsite.seen_counts(), site_names=SITE_NAMES)
 
 
 def _do_find():
@@ -126,6 +127,23 @@ def _do_find():
     failed = [k for k, v in rep["per_source"].items() if isinstance(v, str)]
     msg = f"{rep['new']} new jobs."
     return " ".join([msg, *notes] + ([f"Failed: {', '.join(failed)}."] if failed else []))
+
+
+SITE_NAMES = {"linkedin": "LinkedIn", "handshake": "Handshake", "indeed": "Indeed", "glassdoor": "Glassdoor"}
+OPEN_SITES = {"linkedin": "https://www.linkedin.com/jobs/", "handshake": "https://app.joinhandshake.com/stu/postings"}
+
+
+@app.post("/browser/open")
+def browser_open(request: Request, site: str = ""):
+    """Open LinkedIn or Handshake in the app's Chrome window, where C signs in and uses the toolbar."""
+    url = OPEN_SITES.get(site)
+    if not url:
+        return _error(request, "Unknown site.")
+    try:
+        filler.session().open_site(url)
+    except Exception as e:
+        return _error(request, f"Couldn't open the browser: {e}", 502)
+    return back("/")
 
 
 @app.post("/find")
