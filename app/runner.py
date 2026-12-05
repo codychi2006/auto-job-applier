@@ -11,13 +11,12 @@ from dataclasses import dataclass, field as dfield
 from . import ai, answers, db, filler
 
 NO_FORM = ("Couldn't find the application form on the job page. Its tab is still open in the app's browser: "
-           "click Apply there and fill it in by hand.")
+           "get to the form there (or fill it in by hand), then press Continue.")
 SIGN_IN = ("This site needs an account before the application. Add your email on the Profile page and press "
-           "Try again: the app signs in, or creates the account and shows you its password.")
-SIGN_IN_FAILED = ("Couldn't get past this site's sign-in. It may want you to verify your email (check your inbox), "
-                  "or you already have an account there with another password. Finish signing in in the app's "
-                  "browser tab, then press Try again. Accounts the app created, with their passwords, are on the "
-                  "Profile page.")
+           "Continue: the app signs in, or creates the account and shows you its password.")
+SIGN_IN_FAILED = ("Couldn't get past this site's sign-in. If it asked you to verify your email, do that, then press "
+                  "Continue: the app signs in with the account it made (passwords are on the Profile page). "
+                  "Otherwise finish signing in in the app's browser tab and press Continue.")
 IN_PROGRESS = ("opening", "looking up", "prefilling", "ready", "filling")
 PREPARING = ("opening", "looking up", "prefilling")
 FINISHED = ("done", "manual", "error", "dropped")

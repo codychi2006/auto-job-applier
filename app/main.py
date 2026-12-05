@@ -332,6 +332,22 @@ def prepare(request: Request, job_id: int):
     return back(f"/review/{job_id}")
 
 
+@app.post("/jobs/{job_id}/continue", response_class=HTMLResponse)
+def continue_job(request: Request, job_id: int):
+    """After C fixed something in the tab (an error, email verification): pick up from the tab as it is now."""
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404)
+    if job["prep_error"]:
+        db.update_job(job_id, prep_error=None)
+    job = dict(db.get_job(job_id))
+    job["_continue"] = True
+    err = _start_or_join(job)
+    if err:
+        return _error(request, err, 409)
+    return back(f"/review/{job_id}")
+
+
 def _cover_file(job_id: int) -> Path | None:
     cl = db.latest_feedback("cover_letter", job_id)
     if not cl:
