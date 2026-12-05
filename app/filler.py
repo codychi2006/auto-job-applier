@@ -14,7 +14,6 @@ from pathlib import Path
 from .config import data_dir
 from .sources.base import is_blocked
 
-SUBMIT_PATTERN = re.compile(r"submit|apply|send|finish|complete", re.I)
 
 PROFILE_MAP: dict[str, list[str]] = {
     "first_name": [r"^first\s*name", r"^given name", r"^preferred first name"],
@@ -122,6 +121,91 @@ def scan_form_anywhere(page) -> list[Field]:
         except Exception:
             continue
     return fields
+
+
+APPLY_JS = r"""
+() => {
+  // Buttons/links that lead TO the application form ("Apply", "Apply for this job").
+  // Never a final submit: submit wording is excluded, and so is any submit control inside a form that has fields.
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const good = /^(apply|apply now|apply here|apply online|apply for (this|the) (job|position|role|opening)|apply to (this|the) (job|position|role)|apply for job|start (your |my )?application|begin (your )?application|i'?m interested|application$)\b/i;
+  const bad = /submit|send|finish|complete|review|linkedin|indeed|seek|google|save|later|with /i;
+  document.querySelectorAll('[data-aja-apply]').forEach(e => e.removeAttribute('data-aja-apply'));
+  const out = [];
+  for (const el of document.querySelectorAll('a, button, [role=button], input[type=button], input[type=submit]')) {
+    const text = clean(el.tagName === 'INPUT' ? el.value : (el.innerText || el.getAttribute('aria-label')));
+    if (!text || text.length > 40 || !good.test(text) || bad.test(text) || !visible(el) || el.disabled) continue;
+    const form = el.closest('form');
+    const isSubmit = (el.tagName === 'BUTTON' && (el.type || 'submit') === 'submit') || el.type === 'submit';
+    if (form && isSubmit && form.querySelector('input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select')) continue;
+    const href = el.tagName === 'A' ? el.href : '';
+    el.setAttribute('data-aja-apply', String(out.length));
+    out.push({text, href});
+  }
+  return out;
+}
+"""
+
+
+def looks_like_application(fields: list[Field]) -> bool:
+    """A real application form asks for a resume or a name; a posting page at most has a search or newsletter box."""
+    name = re.compile(r"first\s*name|last\s*name|full\s*name|legal name|^(your )?name$", re.I)
+    return any(f.field_type == "file" or name.search(f.label) for f in fields)
+
+
+def needs_sign_in(fields: list[Field]) -> bool:
+    """Sites like Workday put a sign-in / create-account page between the Apply button and the form."""
+    return any(f.field_type == "password" for f in fields)
+
+
+def _click_apply(page, tried: set):
+    """Follow the first "Apply" link/button not tried yet (Workday: "Apply", then "Apply Manually").
+    Returns the page the form is now on, or None if there was none."""
+    try:
+        cands = page.evaluate(APPLY_JS)
+    except Exception:
+        return None
+    for i, c in enumerate(cands):
+        key = (page.url.split("#")[0], c["text"].lower())
+        if key in tried:
+            continue
+        tried.add(key)
+        href = c.get("href") or ""
+        try:
+            if href.startswith(("http", "file")) and href.split("#")[0] != page.url.split("#")[0]:
+                page.goto(href, wait_until="domcontentloaded")  # same tab, even for target=_blank links
+                return page
+            before = list(page.context.pages)
+            page.click(f'[data-aja-apply="{i}"]', timeout=5000)
+            page.wait_for_timeout(1500)
+            new = [p for p in page.context.pages if p not in before]
+            if new:  # opened the form in a new tab
+                new[-1].wait_for_load_state("domcontentloaded")
+                return new[-1]
+            return page
+        except Exception:
+            continue
+    return None
+
+
+def reach_form(page, tries: int = 3):
+    """Scan for the form; when the page is only the job posting, click through its "Apply" button and scan again.
+
+    Returns (page, fields): the page may be a new tab the Apply button opened."""
+    fields = scan_form_anywhere(page)
+    tried: set = set()
+    for _ in range(tries):
+        if looks_like_application(fields) or needs_sign_in(fields):
+            break
+        nxt = _click_apply(page, tried)
+        if nxt is None:
+            break
+        if nxt is not page:
+            page = nxt
+        page.wait_for_timeout(1000)
+        fields = scan_form_anywhere(page)
+    return page, fields
 
 
 def _profile_value(label: str, profile: dict) -> str | None:
@@ -330,7 +414,15 @@ class BrowserSession:
             if is_blocked(page.url):  # redirected to a site that forbids automation
                 return None
             page.wait_for_timeout(1500)
-            return scan_form_anywhere(page)
+            page, fields = reach_form(page)
+            if self._pages.get(job["id"]) is not page:  # Apply opened the form in a new tab: use that one
+                old = self._pages.get(job["id"])
+                self._pages[job["id"]] = page
+                if old is not None and not old.is_closed():
+                    old.close()
+            if is_blocked(page.url):
+                return None
+            return fields
         return self.call(go)
 
     def fill_job(self, job_id: int, plan: FillPlan, answers: dict, resume_path, cover_letter_path=None,

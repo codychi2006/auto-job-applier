@@ -1,0 +1,10 @@
+<html><body><h1>Data Intern</h1>
+<form id="newsletter"><input type="email" placeholder="Email for job alerts"><button type="submit">Apply</button></form>
+<button id="go" onclick="document.getElementById('app').innerHTML = document.getElementById('tpl').innerHTML">Apply now</button>
+<template id="tpl">
+  <form><label for="fn">First Name</label><input id="fn" name="fn">
+  <label for="cv">Resume</label><input type="file" id="cv">
+  <button type="submit" onclick="window.SUBMITTED=1;return false">Submit application</button></form>
+</template>
+<div id="app"></div>
+</body></html>

@@ -10,6 +10,10 @@ from dataclasses import dataclass, field as dfield
 
 from . import ai, answers, db, filler
 
+NO_FORM = ("Couldn't find the application form on the job page. Its tab is still open in the app's browser: "
+           "click Apply there and fill it in by hand.")
+SIGN_IN = ("This site wants you to sign in or create an account before the application form. Do that in the "
+           "app's browser tab (it remembers you next time), then press Try again.")
 IN_PROGRESS = ("opening", "looking up", "prefilling", "ready", "filling")
 PREPARING = ("opening", "looking up", "prefilling")
 FINISHED = ("done", "manual", "error", "dropped")
@@ -191,6 +195,10 @@ class Run:
                 self._cond.notify_all()
             db.update_job(slot.job_id, apply_mode="manual")
             return
+        if not fields:
+            return self._fail(slot, NO_FORM)
+        if filler.needs_sign_in(fields):
+            return self._fail(slot, SIGN_IN)
         plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None)
         slot.plan = plan
         pending = [q for q in plan.questions if not q.no_memory]
