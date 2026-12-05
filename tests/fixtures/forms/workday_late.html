@@ -1,0 +1,21 @@
+<html><body><h1>Software Engineer Intern</h1><div id="top"></div><div id="modal"></div><div id="app"></div>
+<script>
+// Like Workday: everything is drawn late by script.
+setTimeout(() => {
+  document.getElementById('top').innerHTML =
+    '<a data-automation-id="adventureButton" role="button" href="#" id="apply">Apply</a>';
+  document.getElementById('apply').onclick = () => { setTimeout(showModal, 1500); return false; };
+}, 2000);
+function showModal() {
+  document.getElementById('modal').innerHTML =
+    '<div role="dialog" aria-modal="true"><h2>Start Your Application</h2>' +
+    '<button id="auto">Autofill with Resume</button> <button id="manual">Apply Manually</button></div>';
+  document.getElementById('auto').onclick = () => { window.AUTOFILL = 1; };
+  document.getElementById('manual').onclick = () => setTimeout(() => {
+    document.getElementById('modal').innerHTML = '';
+    document.getElementById('app').innerHTML =
+      '<h2>Create Account</h2><label for="e">Email Address</label><input id="e" type="email">' +
+      '<label for="p">Password</label><input id="p" type="password"><button type="submit">Create Account</button>';
+  }, 1000);
+}
+</script></body></html>

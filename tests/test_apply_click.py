@@ -88,3 +88,13 @@ def test_sign_in_wall_goes_to_later_with_clear_message(tmp_db):
     run = make_run(tmp_db, ids, 1, SignInSession())
     wait_for(lambda: tmp_db.get_job(ids[0])["prep_error"] == runner.SIGN_IN)
     assert states(run)[ids[0]] == "error"
+
+
+def test_workday_late_loading_box_picks_apply_manually(session):
+    fields = session.open_job(_job("workday_late.html"))
+    assert filler.needs_sign_in(fields)
+    assert session.call(lambda ctx: session._pages[1].evaluate("() => window.AUTOFILL || 0")) == 0
+
+
+def test_workday_given_name_counts_as_application():
+    assert filler.looks_like_application([filler.Field("#g", "Given Name(s)", "text")])
