@@ -54,6 +54,18 @@ SCAN_JS = r"""
     const all = Array.from(document.querySelectorAll(el.tagName));
     return `${el.tagName.toLowerCase()} >> nth=${all.indexOf(el)}`;
   };
+  // Required: the HTML attribute, aria-required (Workday), or an asterisk in the label text.
+  const star = t => /\*/.test(t || '');
+  const marked = el => {
+    if (el.required || el.getAttribute('aria-required') === 'true') return true;
+    if (el.id) { const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (l && star(l.innerText)) return true; }
+    const wrap = el.closest('label'); if (wrap && star(wrap.innerText)) return true;
+    const lb = el.getAttribute('aria-labelledby');
+    if (lb && lb.split(' ').some(id => { const x = document.getElementById(id); return x && star(x.innerText); })) return true;
+    const grp = el.closest('fieldset, [role=group], [role=radiogroup]');
+    if (grp && grp.getAttribute('aria-required') === 'true') return true;
+    return false;
+  };
   const out = []; const seenRadio = new Set();
   for (const el of base.querySelectorAll('input, select, textarea')) {
     const type = el.tagName === 'INPUT' ? (el.type || 'text').toLowerCase() : el.tagName.toLowerCase();
@@ -63,14 +75,14 @@ SCAN_JS = r"""
       const group = Array.from(document.querySelectorAll(`input[type=radio][name="${el.name}"]`));
       const fs = el.closest('fieldset'); const legend = fs && fs.querySelector('legend');
       out.push({selector: `input[type=radio][name="${el.name}"]`, label: clean(legend ? legend.innerText : el.name),
-                field_type: 'radio', required: group.some(r => r.required), labelled: !!legend,
+                field_type: 'radio', required: group.some(marked) || !!(legend && star(legend.innerText)), labelled: !!legend,
                 options: group.map(r => clean((r.closest('label') || {}).innerText || r.value))});
       continue;
     }
     const human = own(el) || clean(el.placeholder);
     const label = human || clean(el.name);
     const options = type === 'select' ? Array.from(el.options).filter(o => o.value !== '' && !/^(--|select)/i.test(o.text.trim())).map(o => clean(o.text)) : [];
-    out.push({selector: sel(el), label, field_type: type, required: !!el.required, options, labelled: !!human});
+    out.push({selector: sel(el), label, field_type: type, required: marked(el), options, labelled: !!human});
   }
   return out;
 }
@@ -358,6 +370,79 @@ def sign_in(page, email: str, passwords: list[str], on_create, wait_ms: int = 10
         _click_control(page, "createAccountSubmitButton", CREATE_TEXT)
         page.wait_for_timeout(2500)
     return reach_form(page, wait_ms=wait_ms)
+
+
+# ---- multi-page applications ----
+NEXT_JS = r"""
+() => {
+  // The button that moves to the next page of the application ("Next", "Save and Continue"), and whether the page
+  // has a final submit button. A submit-worded control is never a candidate.
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const core = s => clean(s).replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '');
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const next = /^(next|next step|next page|continue|save and continue|save & continue|save and next|save & next|proceed|review|review application|review and submit later)$/i;
+  const bad = /submit|send|apply|finish|complete|sign|log ?in|create|cancel|back|previous|upload|add|delete|remove/i;
+  const final = /submit|send application|finish application|complete application|^apply$|^apply now$/i;
+  document.querySelectorAll('[data-aja-next]').forEach(e => e.removeAttribute('data-aja-next'));
+  let found = false, hasFinal = false;
+  for (const el of document.querySelectorAll('button, a, [role=button], input[type=submit], input[type=button]')) {
+    if (!visible(el) || el.disabled) continue;
+    const text = core(el.tagName === 'INPUT' ? el.value : (el.innerText || el.getAttribute('aria-label')));
+    if (!text || text.length > 40) continue;
+    if (final.test(text)) { hasFinal = true; continue; }
+    if (!found && next.test(text) && !bad.test(text)) { el.setAttribute('data-aja-next', '1'); found = true; }
+  }
+  return {next: found, final: hasFinal};
+}
+"""
+
+
+def _page_sig(page, fields) -> tuple:
+    return (page.url, tuple(sorted(f"{f.label}|{f.field_type}" for f in fields)))
+
+
+def next_page(page, wait_ms: int = 10000, hops: int = 3):
+    """After a page is filled: click Next / Save and Continue and scan what comes. Never clicks a submit button.
+
+    Returns (outcome, page, fields): "next" with the new page's fields, "final" when only Submit is left,
+    "none" when there is no next button (one-page form), "stuck" when the site didn't move on (errors)."""
+    for _ in range(hops):
+        try:
+            info = page.evaluate(NEXT_JS)
+        except Exception:
+            return "none", page, []
+        if not info["next"]:
+            return ("final" if info["final"] else "none"), page, []
+        before = _page_sig(page, scan_form_anywhere(page))
+        pages_before = list(page.context.pages)
+        try:
+            page.click('[data-aja-next="1"]', force=True, timeout=5000)  # force: Workday's click_filter overlay
+        except Exception:
+            return "stuck", page, []
+        waited, moved, fields = 0, False, []
+        while waited <= wait_ms:
+            page.wait_for_timeout(500)
+            waited += 500
+            new = [p for p in page.context.pages if p not in pages_before]
+            if new:
+                page = new[-1]
+                page.wait_for_load_state("domcontentloaded")
+            try:
+                fields = scan_form_anywhere(page)
+            except Exception:  # navigating
+                continue
+            if _page_sig(page, fields) != before:
+                moved = True
+                page.wait_for_timeout(1000)  # let the rest of the page draw
+                fields = scan_form_anywhere(page)
+                break
+        if not moved:
+            return "stuck", page, []
+        if fields:
+            return "next", page, fields
+        # a page with nothing to fill (e.g. instructions): keep going, or stop at the submit page
+    info = page.evaluate(NEXT_JS)
+    return ("final" if info["final"] and not info["next"] else "stuck"), page, []
 
 
 def _profile_value(label: str, profile: dict) -> str | None:
@@ -758,6 +843,16 @@ class BrowserSession:
         def go(ctx):
             fill(self._page(job_id), plan, values, resume_path)
         self.call(go)
+
+    def next_page(self, job_id: int):
+        """Move the job's tab to the application's next page. Returns (outcome, fields): see next_page()."""
+        def go(ctx):
+            page = self._page(job_id)
+            outcome, page, fields = next_page(page)
+            if self._pages.get(job_id) is not page:
+                self._pages[job_id] = page
+            return outcome, fields
+        return self.call(go, timeout=120)
 
     def read_job(self, job_id: int, fields: list) -> dict:
         return self.call(lambda ctx: read_values(self._page(job_id), fields))

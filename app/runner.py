@@ -17,8 +17,12 @@ SIGN_IN = ("This site needs an account before the application. Add your email on
 SIGN_IN_FAILED = ("Couldn't get past this site's sign-in. If it asked you to verify your email, do that, then press "
                   "Continue: the app signs in with the account it made (passwords are on the Profile page). "
                   "Otherwise finish signing in in the app's browser tab and press Continue.")
-IN_PROGRESS = ("opening", "looking up", "prefilling", "ready", "filling")
-PREPARING = ("opening", "looking up", "prefilling")
+NEXT_STUCK = ("The site didn't move to the next page, so it probably flagged something on this page. Fix it in the "
+              "app's browser tab, click the site's Next / Save and Continue button yourself, then press Continue.")
+FINAL_PAGE = ("That was the last page before Submit. Check every page in the tab and press the site's Submit "
+              "button yourself.")
+IN_PROGRESS = ("opening", "looking up", "prefilling", "ready", "filling", "next page")
+PREPARING = ("opening", "looking up", "prefilling", "next page")
 FINISHED = ("done", "manual", "error", "dropped")
 FAILED = ("manual", "error")
 
@@ -44,6 +48,8 @@ class Slot:
     plan: object = None
     prefilled: dict = dfield(default_factory=dict)
     error: str | None = None
+    page: int = 1             # which page of a multi-page application is being filled
+    note: str | None = None   # shown when done, e.g. "last page before Submit"
 
 
 def no_ai_lookup(label, ftype):
@@ -61,6 +67,7 @@ class Run:
         self._slots: list[Slot] = []
         self._extra: list = []
         self._to_prefill: list[int] = []
+        self._to_next: list[int] = []
         self._cond = threading.Condition()
         self._pool = ThreadPoolExecutor(max_workers=ai.parallel_limit())
         self._no_ai = False
@@ -127,9 +134,9 @@ class Run:
     def snapshot(self) -> dict:
         with self._cond:
             slots = [{"job_id": s.job_id, "title": s.title, "company": s.company, "state": s.state,
-                      "error": s.error} for s in self._slots]
+                      "error": s.error, "page": s.page} for s in self._slots]
             slots += [{"job_id": j["id"], "title": j["title"], "company": j["company"], "state": "queued",
-                       "error": None} for j in self._extra]
+                       "error": None, "page": 1} for j in self._extra]
         return {"slots": slots, "active": self.active, "notice": self.notice, "stopped": self.stopped,
                 "size": self.size}
 
@@ -156,6 +163,9 @@ class Run:
                     if self._to_prefill:
                         action, arg = "prefill", self._to_prefill.pop(0)
                         break
+                    if self._to_next:
+                        action, arg = "next", self._to_next.pop(0)
+                        break
                     if not self.stopped and not self.exhausted and self._in_progress() < self.size:
                         try:
                             job = self._take_next()
@@ -174,6 +184,8 @@ class Run:
             try:
                 if action == "open":
                     self._open(*arg)
+                elif action == "next":
+                    self._next(arg)
                 else:
                     self._prefill(arg)
             except Exception as e:  # never let one job kill the worker
@@ -202,6 +214,31 @@ class Run:
             return self._fail(slot, NO_FORM)
         if filler.needs_sign_in(fields):
             return self._fail(slot, SIGN_IN_FAILED if filler.account_email() else SIGN_IN)
+        self._plan(slot, fields)
+
+    def _next(self, job_id):
+        """After a page was filled: move to the application's next page and prepare it, or finish."""
+        slot = self.slot(job_id)
+        step = getattr(self._session(), "next_page", None)
+        try:
+            outcome, fields = step(job_id) if step else ("none", [])
+        except Exception as e:
+            return self._fail(slot, f"Couldn't move to the next page: {e}")
+        if outcome == "stuck":
+            return self._fail(slot, NEXT_STUCK)
+        if outcome == "next":
+            if filler.needs_sign_in(fields):
+                return self._fail(slot, SIGN_IN_FAILED)
+            with self._cond:
+                slot.page += 1
+                slot.prefilled = {}
+            return self._plan(slot, fields)
+        with self._cond:
+            slot.note = FINAL_PAGE if outcome == "final" else None
+            slot.state = "done"
+            self._cond.notify_all()
+
+    def _plan(self, slot: Slot, fields):
         plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None)
         slot.plan = plan
         pending = [q for q in plan.questions if not q.no_memory]
@@ -285,7 +322,8 @@ class Run:
             self._fail(slot, str(e))
             raise
         with self._cond:
-            slot.state = "done"
+            slot.state = "next page"  # the worker clicks Next and prepares the next page, or finishes
+            self._to_next.append(job_id)
             self._cond.notify_all()
         self._carry_forward(exclude=job_id)
 

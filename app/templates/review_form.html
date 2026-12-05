@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block body %}
-<h2>{{ job.title }} · {{ job.company }}</h2>
+<h2>{{ job.title }} · {{ job.company }}{% if slot.page > 1 %} <small>(page {{ slot.page }})</small>{% endif %}</h2>
 {% if notice %}<div class="card bad">{{ notice }}</div>{% endif %}
 {% if account %}<div class="card">The app created an account on <b>{{ account.host }}</b> for this application. Email: <b>{{ account.email }}</b> · Password: <code>{{ account.password }}</code>. It's also listed on the <a href="/profile">Profile page</a>.</div>{% endif %}
 {% if slot.state == 'ready' %}
@@ -11,7 +11,7 @@
 <p><small>Nothing is submitted. Check the tab in the browser window and press Submit yourself.</small></p>
 </form>
 {% elif slot.state == 'done' %}
-<div class="card"><p>Filled. Check the tab in the browser window (drafted writing answers have a yellow outline) and press Submit there.</p>
+<div class="card">{% if slot.note %}<p><b>{{ slot.note }}</b></p>{% endif %}<p>Filled. Check the tab in the browser window (drafted writing answers have a yellow outline) and press Submit there.</p>
 <form method="post" action="/jobs/{{job.id}}/status"><input type="hidden" name="status" value="applied"><input type="hidden" name="next" value="/review"><button class="primary">I submitted it</button></form></div>
 {% elif slot.state in ('error', 'manual') %}
 <div class="card bad">{% if slot.state == 'manual' %}This one has to be filled by hand. It's in For later on the <a href="/review">Review page</a>.{% else %}{{ slot.error }}
