@@ -241,6 +241,11 @@ def update_job(job_id: int, **fields) -> None:
                       (*fields.values(), job_id))
 
 
+def clear_scored_marks() -> None:
+    with db() as c:
+        c.execute("UPDATE jobs SET scored_resume_id=NULL")
+
+
 def status_counts() -> dict:
     with db() as c:
         return {r["status"]: r["n"] for r in c.execute("SELECT status, COUNT(*) n FROM jobs GROUP BY status")}
@@ -342,6 +347,7 @@ def replace_resume_file(resume_id: int, filename, path, text) -> str | None:
         c.execute("UPDATE resumes SET filename=?, path=?, text=?, replaced_at=?, replaced_from=? WHERE id=?",
                   (filename, path, text, now(), old["filename"] if old else None, resume_id))
         c.execute("UPDATE jobs SET scored_resume_id=NULL WHERE scored_resume_id=?", (resume_id,))
+        c.execute("DELETE FROM feedback WHERE kind='resume_summary' AND resume_id=?", (resume_id,))
     return old["path"] if old else None
 
 

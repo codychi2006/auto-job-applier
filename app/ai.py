@@ -164,21 +164,35 @@ BATCH_INSTRUCTIONS = SCORE_INSTRUCTIONS + (" You will get several jobs, each tag
                                            "with that job_id. Judge only from the requirements shown.")
 
 
-def score_batch(jobs, summary: str, client=None) -> dict:
+INTEREST_INSTRUCTIONS = (" Also give interest 0-100: how well the job matches what the candidate wants to do "
+                         "(given below), with a one-sentence interest_reason.")
+
+
+def score_batch(jobs, summary: str, client=None, interest: str = "") -> dict:
     parts = [f"[job {j['id']}] {j['title']} at {j['company']} ({j['location']})\n{requirements_excerpt(j['description'])}"
              for j in jobs]
-    out = _call(BatchScores, BATCH_INSTRUCTIONS, "\n\n---\n\n".join(parts), f"Candidate summary:\n{summary}",
+    instructions, context = BATCH_INSTRUCTIONS, f"Candidate summary:\n{summary}"
+    if interest.strip():
+        instructions += INTEREST_INSTRUCTIONS
+        context += f"\n\nWhat the candidate wants to do:\n{interest.strip()}"
+    out = _call(BatchScores, instructions, "\n\n---\n\n".join(parts), context,
                 client=client, max_tokens=8000, model=score_model())
     wanted = {j["id"] for j in jobs}
     return {it.job_id: it for it in out.items if it.job_id in wanted}
 
 
-def score_new_jobs(job_ids: list[int], client=None) -> int:
-    """Score up to `score_cap` jobs, best pre-scores first, 10 per Claude call."""
+def score_cap() -> int:
+    v = str(db.get_setting("score_cap", "50") or "50").strip()
+    return int(v) if v.isdigit() else 50
+
+
+def score_new_jobs(job_ids: list[int], client=None, cap: int | None = None) -> int:
+    """Score up to `cap` (default: the score_cap setting) jobs, best pre-scores first, 10 per Claude call."""
     resume = db.get_resume()
     if not resume:
         return 0
-    cap = int(db.get_setting("score_cap", "50") or 50)
+    cap = score_cap() if cap is None else cap
+    interest = db.get_setting("interest", "") or ""
     jobs = [j for j in (db.get_job(i) for i in job_ids) if j and j["scored_resume_id"] != resume["id"]]
     jobs.sort(key=lambda j: -(j["pre_score"] if j["pre_score"] is not None else -1))
     jobs = jobs[:cap]
@@ -189,7 +203,7 @@ def score_new_jobs(job_ids: list[int], client=None) -> int:
     for i in range(0, len(jobs), SCORE_BATCH):
         chunk = jobs[i:i + SCORE_BATCH]
         try:
-            results = score_batch(chunk, summary, client=client)
+            results = score_batch(chunk, summary, client=client, interest=interest)
         except AIRefused:
             for j in chunk:
                 db.update_job(j["id"], fit_summary="Scoring declined by Claude", scored_resume_id=resume["id"])
@@ -206,12 +220,46 @@ def score_new_jobs(job_ids: list[int], client=None) -> int:
         failed_in_a_row = 0
         for jid, it in results.items():
             summary_text = it.reason + (f" Missing: {', '.join(it.missing)}." if it.missing else "")
-            db.update_job(jid, fit_score=it.score, fit_summary=summary_text, scored_resume_id=resume["id"])
+            db.update_job(jid, fit_score=it.score, fit_summary=summary_text, scored_resume_id=resume["id"],
+                          interest_score=it.interest if interest.strip() else None,
+                          interest_summary=it.interest_reason if interest.strip() else None)
             done += 1
     if skipped:
         raise AIError(f"Scored {done} jobs; {skipped} skipped because of an error ({last_err}). "
                       "Click Score all to retry them.")
     return done
+
+
+def matching_jobs(terms, categories, ids=None) -> list:
+    rows = db.list_jobs(terms=terms or None, categories=categories or None, limit=100000)
+    rows = [j for j in rows if j["status"] in ("new", "saved")]
+    if ids is not None:
+        wanted = set(ids)
+        rows = [j for j in rows if j["id"] in wanted]
+    return rows
+
+
+def allowance(terms, categories) -> tuple[int, int]:
+    """(how many more may be scored in this filter, how many already have a current score)."""
+    resume = db.get_resume()
+    rid = resume["id"] if resume else None
+    n = sum(1 for j in matching_jobs(terms, categories) if rid is not None and j["scored_resume_id"] == rid)
+    return max(0, score_cap() - n), n
+
+
+def score_filtered(terms, categories, client=None, ids=None) -> str:
+    """Score jobs in the filter, never past score_cap current scores in total for that filter."""
+    resume = db.get_resume()
+    if not resume:
+        return "Upload a resume to get fit scores."
+    remaining, n = allowance(terms, categories)
+    if remaining == 0:
+        return f"Already scored {n} jobs in this filter. Raise the cap on Profile to score more."
+    todo = [j["id"] for j in matching_jobs(terms, categories, ids) if j["scored_resume_id"] != resume["id"]]
+    if not todo:
+        return f"Nothing new to score in this filter ({n} already scored)."
+    done = score_new_jobs(todo, client=client, cap=remaining)
+    return f"Scored {done} jobs ({n} already scored in this filter)."
 
 
 # ---- resume feedback ----

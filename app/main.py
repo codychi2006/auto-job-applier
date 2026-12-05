@@ -108,15 +108,17 @@ def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = 
     return page(request, "jobs.html", jobs=jobs, counts=db.status_counts(),
                 statuses=db.STATUSES, status=status, q=q, min_score=min_score, sources=db.list_source_status(),
                 has_resume=db.get_resume() is not None, term_options=db.term_options(),
-                categories=classify.CATEGORIES, flt=flt, sort=sort)
+                categories=classify.CATEGORIES, flt=flt, sort=sort,
+                remaining=ai.allowance(flt["terms"], flt["categories"])[0])
 
 
 def _do_find():
     notes = []
 
     def scorer(ids):
+        flt = _last_filter()
         try:
-            notes.append(f"Scored {ai.score_new_jobs(ids)}.")
+            notes.append(ai.score_filtered(flt["terms"], flt["categories"], ids=ids))
         except Exception as e:
             notes.append(f"Scoring problem: {e}")
     rep = finder.run_find(scorer=scorer)
@@ -132,9 +134,11 @@ def find():
 
 
 @app.post("/score-all")
-def score_all():
-    ids = [j["id"] for j in db.list_jobs(limit=5000) if j["status"] in ("new", "saved")]
-    run_bg("score", lambda: f"Scored {ai.score_new_jobs(ids)} jobs.")
+async def score_all(request: Request):
+    form = await request.form()
+    terms = [t for t in form.getlist("term") if t]
+    cats = [r for r in form.getlist("role") if r in classify.CATEGORIES]
+    run_bg("score", lambda: ai.score_filtered(terms, cats))
     return back("/")
 
 
@@ -379,7 +383,7 @@ def draft(job_id: int, question: str = Form(...)):
 @app.get("/profile", response_class=HTMLResponse)
 def profile_page(request: Request):
     return page(request, "profile.html", profile=db.get_profile(), fields=db.PROFILE_FIELDS,
-                filters=db.FILTER_FIELDS, score_cap=db.get_setting("score_cap", "50"),
+                filters=db.FILTER_FIELDS, score_cap=db.get_setting("score_cap", "50"), interest=db.get_setting("interest", ""),
                 parallel_lookups=ai.parallel_limit(),
                 connection=db.get_setting("claude_connection", "auto"), connections=ai.CONNECTIONS,
                 models=ai.ALLOWED_MODELS, score_model=ai.score_model(), writing_model=ai.writing_model(),
@@ -407,6 +411,11 @@ async def profile_save(request: Request):
         if not cap.isdigit() or not (0 <= int(cap) <= 1000):
             return _error(request, "Scoring cap must be a whole number from 0 to 1000.")
         db.set_setting("score_cap", cap)
+    if "interest" in form:
+        new = str(form.pop("interest")).strip()
+        if new != (db.get_setting("interest", "") or ""):
+            db.set_setting("interest", new)
+            db.clear_scored_marks()  # interest scores were judged against the old text
     par = str(form.pop("parallel_lookups", "")).strip()
     if par:
         if not par.isdigit() or not (1 <= int(par) <= 5):

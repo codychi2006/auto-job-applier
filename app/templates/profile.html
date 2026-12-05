@@ -10,6 +10,7 @@
 <label>Model for scoring<select name="score_model">{% for m in models %}<option {{'selected' if m==score_model}}>{{m}}</option>{% endfor %}</select></label>
 <label>Model for feedback, cover letters and answers<select name="writing_model">{% for m in models %}<option {{'selected' if m==writing_model}}>{{m}}</option>{% endfor %}</select></label>
 <label>Jobs Claude scores per “Find jobs” click<input name="score_cap" value="{{ score_cap }}"></label>
+<label>What I want to do (used for the interest score)<textarea name="interest" rows="4" placeholder="Roles, domains, kinds of problems, things you want to avoid">{{ interest }}</textarea></label>
 <label>Parallel Claude lookups (1–5; lower uses your plan more gently)<input name="parallel_lookups" value="{{ parallel_lookups }}" size="3"></label>
 <div><button class="primary">Save</button></div></form>
 <form method="post" action="/test-connection" class="row"><button>Test connection</button><small>Sends one tiny request through the connection above.</small></form>
