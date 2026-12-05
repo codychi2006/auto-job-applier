@@ -41,7 +41,7 @@ class Run:
         self._lookup = lookup
         self._profile = profile
         self._resume_path = resume_path
-        self._session = session or filler.session
+        self._session = session or (lambda: filler.session())
         self._slots: list[Slot] = []
         self._extra: list = []
         self._to_prefill: list[int] = []

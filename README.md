@@ -21,7 +21,12 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
 - **Answer memory:**
   - short answers fill themselves after you confirm them 3 times in a row; changing or skipping one resets the count
   - writing answers always show your previous answer and ask before reusing it, and every version is kept
-- **Quick lane** opens your best-scoring jobs in batches of tabs, already filled in.
+- **Quick lane** keeps N applications in progress at once, starting with your best-scoring jobs.
+  - Each form gets filled as far as the app can take it: your profile, answers it already knows, the previous version of each writing answer, and your resume.
+  - On the **Review** page you go through one form at a time and answer only what's left. A new application starts each time you finish a review.
+  - Answers you give on one form carry over to the other forms that ask the same question.
+  - Jobs that have to be filled by hand, or that failed to open, wait under **For later**, with a Try again button.
+  - **Parallel Claude lookups** on the Profile page (1–5, default 3) limits how many Claude requests run at once, so you stay within your plan's limits.
 
 LinkedIn, Indeed, Handshake and Glassdoor don't allow automated tools, so the app never reads those sites:
 - To add one of their jobs, paste the title and description.

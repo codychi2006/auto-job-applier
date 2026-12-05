@@ -1,7 +1,7 @@
 <!doctype html><html><head><meta charset="utf-8"><title>{% block title %}Job Applier{% endblock %}</title>
 <link rel="stylesheet" href="/static/style.css"></head><body>
 <nav><b>Job Applier</b>
-<a href="/">Jobs</a><a href="/quick">Quick lane</a><a href="/resumes">Resumes</a><a href="/library">Experience library</a>
+<a href="/">Jobs</a><a href="/quick">Quick lane</a><a href="/review">Review</a><a href="/resumes">Resumes</a><a href="/library">Experience library</a>
 <a href="/questions">Saved answers</a><a href="/companies">Companies</a><a href="/profile">Profile</a></nav>
 <div id="tasks">{% for name, t in tasks.items() %}<div class="task {{ 'run' if t.running else ('ok' if t.ok else 'bad') }}">{{ name }}: {{ t.message }}</div>{% endfor %}</div>
 <main>{% block body %}{% endblock %}</main>

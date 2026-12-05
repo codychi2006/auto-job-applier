@@ -1,10 +1,10 @@
 {% extends "base.html" %}{% block body %}
 <h2>Quick lane</h2>
-<p>Opens the best-scoring jobs in batches of tabs, filled with your default resume. You answer any new questions once on one page, then review and press Submit in each tab.</p>
-<form method="post" action="/quick/next" class="row card">
+<p>Keeps N applications filled and ready for review, starting with your best-scoring jobs. New ones start as you finish reviews. Each form is filled as far as the app can take it, and you answer only what's left, one form at a time. You press Submit in each tab yourself.</p>
+<form method="post" action="/quick/start" class="row card">
  <label>Minimum fit score <input name="min_score" value="{{ min_score }}" size="4"></label>
- <label>Tabs per batch <input name="batch" value="{{ batch }}" size="3"></label>
- <button class="primary" {{ 'disabled' if not queue }}>Open next batch</button>
+ <label>Applications at once (N) <input name="batch" value="{{ batch }}" size="3"></label>
+ <button class="primary" {{ 'disabled' if not queue }}>Start</button>
 </form>
 <p><b>{{ queue|length }} jobs</b> at {{ min_score }}+ waiting (LinkedIn/Indeed/Handshake jobs are left out because they can't be filled).</p>
 <table><tr><th>Score</th><th>Title</th><th>Company</th><th>Location</th></tr>

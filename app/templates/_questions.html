@@ -1,17 +1,11 @@
-{% extends "base.html" %}{% block body %}
-<h2>Before filling</h2>
-{% if errors %}<div class="card bad">Skipped: {% for e in errors %}<div>{{ e }}</div>{% endfor %}</div>{% endif %}
-<p>Answers you confirm are saved. A short answer you confirm 3 times in a row fills itself after that; changing or skipping it resets the count. Writing answers always ask.</p>
-<form method="post" action="/apply" class="stack">
-<input type="hidden" name="job_ids" value="{{ jobs|map(attribute='0.id')|join(',') }}">
-{% for job, plan in jobs %}{% set jid = job.id %}
-<div class="card"><h3>{{ job.title }} · {{ job.company }}</h3>
+{# One form's open items. Needs: jid, plan, prefilled, cover #}
 <p><small>Filled from your profile: {{ plan.known_fields|map(attribute='label')|join(', ') or 'nothing' }}.
 Resume upload: {{ 'yes' if plan.resume_selector else 'no file field found' }}.</small></p>
 {% if plan.cover_selector %}<label><input type="checkbox" name="cover_{{jid}}" {{ 'checked' if cover }}> Attach cover letter{% if not cover %} (write one first on the job page){% endif %}</label>{% endif %}
 {% for q in plan.questions %}{% set key = jid ~ '_' ~ loop.index0 %}{% set lk = q.lookup %}
 <div class="q {{ lk.kind }}">
- <label><b>{{ q.field.label }}</b>{% if q.field.required %} *{% endif %}</label>
+ <label><b>{{ q.field.label }}</b>{% if q.field.required %} *{% endif %}
+ {% if not lk.auto and lk.answer and q.field.selector in prefilled %}<span class="badge">confirm · already typed into the form</span>{% endif %}</label>
  {% if lk.auto %}<div class="auto">Auto: {{ lk.answer }}</div>
  {% elif lk.kind == 'writing' %}
    {% if lk.answer %}<small>You wrote this before. Is it still good for this job?</small>{% endif %}
@@ -20,18 +14,14 @@ Resume upload: {{ 'yes' if plan.resume_selector else 'no file field found' }}.</
    <button type="button" onclick='draftIt("{{jid}}", "{{key}}", {{ q.field.label|tojson }})'>Draft with Claude</button>
  {% elif q.field.options %}
    <select name="a_{{key}}"><option value="">--</option>{% for o in q.field.options %}<option {{ 'selected' if o == lk.answer }}>{{ o }}</option>{% endfor %}</select>
-   {% if lk.answer %}<small>Saved answer pre-selected.</small>{% endif %}
+   {% if lk.answer %}<small>Saved answer pre-selected. It goes into the form when you save.</small>{% endif %}
  {% else %}
    <input name="a_{{key}}" value="{{ lk.answer or '' }}">{% if lk.answer %}<small>Saved answer.</small>{% endif %}
  {% endif %}
  {% if not lk.auto %}<label class="skip"><input type="checkbox" name="skip_{{key}}"> Skip (I'll answer in the form)</label>{% endif %}
-</div>{% endfor %}</div>{% endfor %}
-<button class="primary">Fill the form{{ 's' if jobs|length > 1 }}</button>
-<p><small>Nothing is submitted. Review each form in the browser window and press Submit yourself.</small></p>
-</form>
+</div>{% endfor %}
 <script>
 async function draftIt(jid, key, q){ const b=new FormData(); b.append('question', q);
  const r=await fetch(`/jobs/${jid}/draft`,{method:'POST',body:b}); const j=await r.json();
  if(j.text){ document.getElementById('a_'+key).value=j.text; document.getElementById('d_'+key).value='1'; } else alert(j.error||'Draft failed'); }
 </script>
-{% endblock %}

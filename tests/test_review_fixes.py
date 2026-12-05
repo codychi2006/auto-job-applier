@@ -74,8 +74,12 @@ def test_quick_batch_continues_after_one_job_fails(tmp_db, monkeypatch):
                 raise TimeoutError("page took too long")
             return super().open_job(job)
     monkeypatch.setattr(filler, "session", lambda: S(_plan()))
-    r = TestClient(app).post("/quick/next", data={"min_score": "50", "batch": "2"})
-    assert r.status_code == 200
+    from tests.test_web import wait_review
+    c = TestClient(app)
+    c.post("/quick/start", data={"min_score": "50", "batch": "2"})
+    b = tmp_db.job_id_for("greenhouse:acme", "b")
+    wait_review(c, b)
+    r = c.get("/review")
     assert "Job b" in r.text and "page took too long" in r.text
 
 

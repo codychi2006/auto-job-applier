@@ -11,3 +11,7 @@ button.primary{background:#2457d6;color:#fff;border-color:#2457d6}button.link{bo
 #tasks{max-width:1100px;margin:8px auto 0;padding:0 20px}.task{font-size:13px;padding:4px 8px;border-radius:5px;margin:3px 0;background:#eef2ff}.task.ok{background:#ecfdf3}.task.bad{background:#fef3f2}
 pre,.desc{white-space:pre-wrap;background:#fff;padding:12px;border-radius:8px;border:1px solid #e1e4ea}
 .pre{color:#667085;font-weight:400}
+.badge { background: #fff3c4; color: #6b5200; border-radius: 4px; padding: 1px 6px; font-size: 0.8em; margin-left: 6px; }
+a.button { display: inline-block; padding: 4px 10px; border-radius: 4px; text-decoration: none; }
+a.button.primary { background: #2b6cb0; color: #fff; }
+.state.ready { color: #2b6cb0; font-weight: bold; } .state.done { color: #2f855a; }

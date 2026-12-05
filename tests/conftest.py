@@ -6,7 +6,9 @@ def tmp_db(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBAPP_DATA_DIR", str(tmp_path))
     from app import db
     db.init_db()
-    return db
+    yield db
+    from app import runner
+    runner.close()
 
 
 def make_job(**kw):
