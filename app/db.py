@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     notes TEXT, applied_at TEXT,
     UNIQUE(source, external_id)
 );
+CREATE TABLE IF NOT EXISTS onsite_seen (
+    id INTEGER PRIMARY KEY, site TEXT NOT NULL, external_id TEXT NOT NULL, job_id INTEGER,
+    already_known INTEGER DEFAULT 0, seen_at TEXT, UNIQUE(site, external_id)
+);
 CREATE TABLE IF NOT EXISTS profile (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS experiences (
