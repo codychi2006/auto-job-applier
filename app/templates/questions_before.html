@@ -1,5 +1,6 @@
 {% extends "base.html" %}{% block body %}
 <h2>Before filling</h2>
+{% if errors %}<div class="card bad">Skipped: {% for e in errors %}<div>{{ e }}</div>{% endfor %}</div>{% endif %}
 <p>Answers you confirm are saved. A short answer you confirm 3 times in a row fills itself after that; changing or skipping it resets the count. Writing answers always ask.</p>
 <form method="post" action="/apply" class="stack">
 <input type="hidden" name="job_ids" value="{{ jobs|map(attribute='0.id')|join(',') }}">
@@ -16,7 +17,7 @@ Resume upload: {{ 'yes' if plan.resume_selector else 'no file field found' }}.</
    {% if lk.answer %}<small>You wrote this before. Is it still good for this job?</small>{% endif %}
    <textarea id="a_{{key}}" name="a_{{key}}" rows="6">{{ lk.answer or '' }}</textarea>
    <input type="hidden" id="d_{{key}}" name="drafted_{{key}}" value="">
-   <button type="button" onclick="draftIt('{{jid}}','{{key}}', {{ q.field.label|tojson }})">Draft with Claude</button>
+   <button type="button" onclick='draftIt("{{jid}}", "{{key}}", {{ q.field.label|tojson }})'>Draft with Claude</button>
  {% elif q.field.options %}
    <select name="a_{{key}}"><option value="">--</option>{% for o in q.field.options %}<option {{ 'selected' if o == lk.answer }}>{{ o }}</option>{% endfor %}</select>
    {% if lk.answer %}<small>Saved answer pre-selected.</small>{% endif %}

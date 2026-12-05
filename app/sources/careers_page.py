@@ -7,6 +7,7 @@ from bs4 import BeautifulSoup
 
 from . import ats
 from .base import PoliteClient, html_to_text, is_blocked, make_job
+from .base import url_key as _key
 
 
 def _postings(node):
@@ -46,7 +47,8 @@ def _from_jsonld(html: str, page_url: str) -> list[dict]:
         for p in _postings(data):
             ident = p.get("identifier")
             ident = ident.get("value") if isinstance(ident, dict) else ident
-            url = p.get("url") or page_url
+            own_url = p.get("url")
+            url = own_url or page_url
             org = p.get("hiringOrganization")
             company = org.get("name") if isinstance(org, dict) else (org or host)
             jobs.append(make_job(source=f"careers:{host}",
@@ -54,7 +56,7 @@ def _from_jsonld(html: str, page_url: str) -> list[dict]:
                                  title=p.get("title", ""), company=company, location=_location(p),
                                  remote=p.get("jobLocationType") == "TELECOMMUTE", url=url,
                                  description=html_to_text(p.get("description", "")),
-                                 posted_at=p.get("datePosted")))
+                                 posted_at=p.get("datePosted"), url_key=None if not own_url else _key(own_url)))
     return jobs
 
 

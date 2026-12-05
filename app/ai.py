@@ -82,7 +82,7 @@ def score_new_jobs(job_ids: list[int], client=None) -> int:
     if not resume:
         return 0
     cap = int(db.get_setting("score_cap", "50") or 50)
-    done = 0
+    done, failures_in_a_row = 0, 0
     for jid in job_ids:
         if done >= cap:
             break
@@ -94,6 +94,13 @@ def score_new_jobs(job_ids: list[int], client=None) -> int:
         except AIRefused:
             db.update_job(jid, fit_summary="Scoring declined by Claude", scored_resume_id=resume["id"])
             continue
+        except Exception as e:  # rate limit, overload, network: skip this job, keep going
+            failures_in_a_row += 1
+            if failures_in_a_row >= 3:
+                raise AIError(f"Scoring stopped after repeated errors ({e.__class__.__name__}: {e}). "
+                              f"{done} jobs scored.") from e
+            continue
+        failures_in_a_row = 0
         summary = fit.reason + (f" Missing: {', '.join(fit.missing)}." if fit.missing else "")
         db.update_job(jid, fit_score=fit.score, fit_summary=summary, scored_resume_id=resume["id"])
         done += 1

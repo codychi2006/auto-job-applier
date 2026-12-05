@@ -78,10 +78,17 @@ def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = 
 
 
 def _do_find():
-    rep = finder.run_find(scorer=ai.score_new_jobs)
+    notes = []
+
+    def scorer(ids):
+        try:
+            notes.append(f"Scored {ai.score_new_jobs(ids)}.")
+        except Exception as e:
+            notes.append(f"Scoring problem: {e}")
+    rep = finder.run_find(scorer=scorer)
     failed = [k for k, v in rep["per_source"].items() if isinstance(v, str)]
     msg = f"{rep['new']} new jobs."
-    return msg + (f" Failed: {', '.join(failed)}." if failed else "")
+    return " ".join([msg, *notes] + ([f"Failed: {', '.join(failed)}."] if failed else []))
 
 
 @app.post("/find")
@@ -200,14 +207,27 @@ def paste(request: Request, url: str = Form(""), title: str = Form(""), company:
 def _lookup(label, ftype):
     try:
         return answers.lookup(label, ftype)
-    except ai.AIError:
+    except Exception:  # no API key, network down, refusal: fall back to exact matching and rules
         return answers.lookup(label, ftype, matcher=lambda t, c: None, classifier=answers.rule_kind)
+
+
+def build_plan(job):
+    """Open the job in the browser (browser thread), then decide answers here (request thread)."""
+    fields = filler.session().open_job(job)
+    if fields is None:
+        return filler.FillPlan(manual=True)
+    return filler.plan_fill(fields, db.get_profile(), _lookup)
 
 
 @app.post("/jobs/{job_id}/prepare", response_class=HTMLResponse)
 def prepare(request: Request, job_id: int):
     job = db.get_job(job_id)
-    plan = filler.session().open_job(job, db.get_profile(), _lookup)
+    if not job:
+        raise HTTPException(404)
+    try:
+        plan = build_plan(job)
+    except Exception as e:
+        return _error(request, f"Couldn't open the application: {e}", 502)
     PLANS[job_id] = plan
     if plan.manual:
         return page(request, "manual.html", job=job, short=answers.list_short(), writing=answers.writing_history(),
@@ -235,6 +255,11 @@ def apply_answers(job_id: int, form: dict) -> None:
     for i, q in enumerate(plan.questions):
         key = f"{job_id}_{i}"
         lk = q.lookup
+        if q.no_memory:
+            value = (form.get(f"a_{key}") or "").strip()
+            if value and not form.get(f"skip_{key}"):
+                filled[q.field.selector] = value
+            continue
         if lk.auto:
             filled[q.field.selector] = lk.answer
             answers.record(q.field.label, q.field.field_type, lk.answer, "auto", job_id, lk.question_id)
@@ -440,11 +465,20 @@ def quick_next(request: Request, min_score: str = Form("70"), batch: str = Form(
     n = max(1, min(int(batch) if batch.isdigit() else 5, 10))
     db.set_setting("quick_min_score", str(ms))
     db.set_setting("quick_batch", str(n))
-    profile, opened = db.get_profile(), []
+    opened, errors = [], []
     for job in quick_queue(ms)[:n]:
-        plan = filler.session().open_job(job, profile, _lookup)
+        try:
+            plan = build_plan(job)
+        except Exception as e:
+            errors.append(f"{job['title']} at {job['company']}: {e}")
+            continue
+        if plan.manual:
+            db.update_job(job["id"], apply_mode="manual")
+            errors.append(f"{job['title']} at {job['company']}: needs to be filled by hand")
+            continue
         PLANS[job["id"]] = plan
         opened.append((job, plan))
     if not opened:
-        return _error(request, "No jobs in the queue at that score. Lower the minimum or find more jobs.")
-    return page(request, "questions_before.html", jobs=opened, cover=None)
+        msg = "No jobs could be opened." if errors else "No jobs in the queue at that score."
+        return _error(request, msg + " " + " ".join(errors))
+    return page(request, "questions_before.html", jobs=opened, cover=None, errors=errors)

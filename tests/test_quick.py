@@ -38,9 +38,9 @@ def test_quick_next_opens_batch(tmp_db, monkeypatch):
     opened = []
 
     class S(FakeSession):
-        def open_job(self, job, profile, lookup):
+        def open_job(self, job):
             opened.append(job["external_id"])
-            return super().open_job(job, profile, lookup)
+            return super().open_job(job)
     monkeypatch.setattr(filler, "session", lambda: S(_plan()))
     c = TestClient(app)
     r = c.post("/quick/next", data={"min_score": "50", "batch": "2"})

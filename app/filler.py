@@ -63,13 +63,14 @@ SCAN_JS = r"""
       const group = Array.from(document.querySelectorAll(`input[type=radio][name="${el.name}"]`));
       const fs = el.closest('fieldset'); const legend = fs && fs.querySelector('legend');
       out.push({selector: `input[type=radio][name="${el.name}"]`, label: clean(legend ? legend.innerText : el.name),
-                field_type: 'radio', required: group.some(r => r.required),
+                field_type: 'radio', required: group.some(r => r.required), labelled: !!legend,
                 options: group.map(r => clean((r.closest('label') || {}).innerText || r.value))});
       continue;
     }
-    let label = own(el) || clean(el.placeholder) || clean(el.name);
+    const human = own(el) || clean(el.placeholder);
+    const label = human || clean(el.name);
     const options = type === 'select' ? Array.from(el.options).filter(o => o.value !== '' && !/^(--|select)/i.test(o.text.trim())).map(o => clean(o.text)) : [];
-    out.push({selector: sel(el), label, field_type: type, required: !!el.required, options});
+    out.push({selector: sel(el), label, field_type: type, required: !!el.required, options, labelled: !!human});
   }
   return out;
 }
@@ -83,12 +84,14 @@ class Field:
     field_type: str
     required: bool = False
     options: list[str] = dfield(default_factory=list)
+    labelled: bool = True   # False when the only "label" is the HTML name attribute
 
 
 @dataclass
 class PlanQuestion:
     field: Field
     lookup: object  # answers.Lookup
+    no_memory: bool = False  # unlabelled field: never saved or auto-filled
 
 
 @dataclass
@@ -103,6 +106,22 @@ class FillPlan:
 
 def scan_form(page) -> list[Field]:
     return [Field(**f) for f in page.evaluate(SCAN_JS)]
+
+
+def scan_form_anywhere(page) -> list[Field]:
+    """Scan the page; if the form lives in an iframe (common for Greenhouse embeds), open the iframe's URL."""
+    fields = scan_form(page)
+    if fields:
+        return fields
+    for frame in page.frames[1:]:
+        try:
+            if frame.url.startswith(("http", "file")) and frame.evaluate(SCAN_JS):
+                page.goto(frame.url, wait_until="domcontentloaded")
+                page.wait_for_timeout(500)
+                return scan_form(page)
+        except Exception:
+            continue
+    return fields
 
 
 def _profile_value(label: str, profile: dict) -> str | None:
@@ -133,6 +152,11 @@ def plan_fill(fields: list[Field], profile: dict, lookup) -> FillPlan:
                 plan.known[f.selector] = v
                 plan.known_fields.append(f)
                 continue
+        if not f.labelled:
+            from .answers import Lookup, rule_kind
+            plan.questions.append(PlanQuestion(f, Lookup(None, rule_kind(f.label, f.field_type), None, False),
+                                               no_memory=True))
+            continue
         plan.questions.append(PlanQuestion(f, lookup(f.label, f.field_type)))
     return plan
 
@@ -185,38 +209,73 @@ def is_manual(job) -> bool:
 
 
 # ---- visible browser, owned by one worker thread (Playwright sync objects are thread-bound) ----
+def _default_launcher(p, profile_dir: str):
+    try:
+        return p.chromium.launch_persistent_context(profile_dir, headless=False, channel="chrome")
+    except Exception:
+        exe = shutil.which("google-chrome") or shutil.which("chromium")
+        if exe:
+            return p.chromium.launch_persistent_context(profile_dir, headless=False, executable_path=exe)
+        return p.chromium.launch_persistent_context(profile_dir, headless=False)
+
+
 class BrowserSession:
-    def __init__(self):
+    """Runs every browser action on one thread. Relaunches the browser if it was closed or failed to start."""
+
+    def __init__(self, launcher=_default_launcher):
+        self._launcher = launcher
         self._q: queue.Queue = queue.Queue()
-        self._thread = threading.Thread(target=self._run, daemon=True)
         self._pages: dict[int, object] = {}
+        self._closed = True
+        self._fatal: Exception | None = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
-    def _run(self):
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as p:
-            profile_dir = str(data_dir() / "browser")
-            try:
-                ctx = p.chromium.launch_persistent_context(profile_dir, headless=False, channel="chrome")
-            except Exception:
-                exe = shutil.which("google-chrome") or shutil.which("chromium")
-                ctx = p.chromium.launch_persistent_context(profile_dir, headless=False, executable_path=exe)
-            while True:
-                fn, fut = self._q.get()
-                if fn is None:
-                    break
-                try:
-                    fut.set_result(fn(ctx))
-                except Exception as e:
-                    fut.set_exception(e)
-            ctx.close()
+    def _mark_closed(self, *_):
+        self._closed = True
 
-    def call(self, fn, timeout=120):
+    def _run(self):
+        try:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as p:
+                ctx = None
+                while True:
+                    fn, fut = self._q.get()
+                    if fn is None:
+                        break
+                    try:
+                        if ctx is None or self._closed:
+                            self._pages.clear()
+                            ctx = self._launcher(p, str(data_dir() / "browser"))
+                            self._closed = False
+                            ctx.on("close", self._mark_closed)
+                        fut.set_result(fn(ctx))
+                    except Exception as e:
+                        fut.set_exception(e)
+                if ctx is not None and not self._closed:
+                    ctx.close()
+        except Exception as e:  # Playwright itself unusable: fail every waiting and future call
+            self._fatal = e
+            while not self._q.empty():
+                _, fut = self._q.get_nowait()
+                if fut:
+                    fut.set_exception(e)
+
+    def alive(self) -> bool:
+        return self._thread.is_alive() and self._fatal is None
+
+    def call(self, fn, timeout=90):
+        if self._fatal:
+            raise RuntimeError(f"Browser unavailable: {self._fatal}")
         fut: Future = Future()
         self._q.put((fn, fut))
         return fut.result(timeout=timeout)
 
-    def open_job(self, job, profile: dict, lookup) -> FillPlan:
+    def close(self):
+        self._q.put((None, None))
+
+    def open_job(self, job) -> list[Field] | None:
+        """Open the application; return its fields, or None when C must fill it by hand."""
         url = job["apply_url"] or job["url"]
 
         def go(ctx):
@@ -226,16 +285,20 @@ class BrowserSession:
                 self._pages[job["id"]] = page
             if is_manual(job):
                 page.goto(url)  # opened for C to use by hand; nothing is read or filled
-                return FillPlan(manual=True)
+                return None
             page.goto(url, wait_until="domcontentloaded")
+            if is_blocked(page.url):  # redirected to a site that forbids automation
+                return None
             page.wait_for_timeout(1500)
-            return plan_fill(scan_form(page), profile, lookup)
+            return scan_form_anywhere(page)
         return self.call(go)
 
     def fill_job(self, job_id: int, plan: FillPlan, answers: dict, resume_path, cover_letter_path=None,
                  drafted=None) -> None:
         def go(ctx):
-            page = self._pages[job_id]
+            page = self._pages.get(job_id)
+            if page is None or page.is_closed():
+                raise RuntimeError("The application tab was closed. Open the application again.")
             page.bring_to_front()
             fill(page, plan, answers, resume_path, cover_letter_path, drafted)
         self.call(go)
@@ -246,6 +309,6 @@ _session: BrowserSession | None = None
 
 def session() -> BrowserSession:
     global _session
-    if _session is None:
+    if _session is None or not _session.alive():
         _session = BrowserSession()
     return _session

@@ -83,11 +83,8 @@ class FakeSession:
     def __init__(self, plan):
         self.plan, self.filled = plan, []
 
-    def open_job(self, job, profile, lookup):
-        from app.filler import FillPlan, PlanQuestion
-        self.plan.questions = [PlanQuestion(q.field, lookup(q.field.label, q.field.field_type))
-                               for q in self.plan.questions]
-        return self.plan
+    def open_job(self, job):
+        return [q.field for q in self.plan.questions]
 
     def fill_job(self, job_id, plan, answers, resume_path, cover=None, drafted=None):
         self.filled.append((job_id, answers, drafted))

@@ -41,6 +41,17 @@ def is_blocked(url: str) -> bool:
     return any(host == d or host.endswith("." + d) for d in BLOCKED_DOMAINS)
 
 
+def url_key(url: str | None) -> str | None:
+    """Comparable form of a job URL: host without www, path without trailing slash, no query/fragment."""
+    if not url:
+        return None
+    p = urlparse(url)
+    host = (p.hostname or "").lower().removeprefix("www.")
+    if not host:
+        return None
+    return f"{host}{p.path.rstrip('/')}"
+
+
 def html_to_text(raw: str) -> str:
     if not raw:
         return ""
@@ -58,6 +69,7 @@ def make_job(**kw) -> dict:
     if not job["remote"] and "remote" in job["location"].lower():
         job["remote"] = True
     job["fingerprint"] = fingerprint(job["company"], job["title"], job["location"])
+    job.setdefault("url_key", url_key(job["url"]))
     return job
 
 
@@ -66,9 +78,16 @@ class PoliteClient:
 
     def __init__(self, transport=None, delay: float = HOST_DELAY, sleep=time.sleep, clock=time.monotonic):
         self._http = httpx.Client(timeout=HTTP_TIMEOUT, follow_redirects=True, transport=transport,
-                                  headers={"User-Agent": USER_AGENT})
+                                  headers={"User-Agent": USER_AGENT},
+                                  event_hooks={"request": [self._refuse_blocked]})
         self._delay, self._sleep, self._clock = delay, sleep, clock
         self._last: dict[str, float] = {}
+
+    @staticmethod
+    def _refuse_blocked(request: httpx.Request) -> None:
+        # Runs for every request, including redirects, so a redirect can't reach a blocked site.
+        if is_blocked(str(request.url)):
+            raise BlockedDomainError(f"Not fetching {request.url.host}: that site forbids automated access")
 
     def _get(self, url: str) -> httpx.Response:
         if is_blocked(url):

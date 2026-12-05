@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     source TEXT NOT NULL, external_id TEXT NOT NULL,
     title TEXT NOT NULL, company TEXT, location TEXT, remote INTEGER DEFAULT 0,
     url TEXT, apply_url TEXT, description TEXT, posted_at TEXT, found_at TEXT,
-    fingerprint TEXT,
+    fingerprint TEXT, url_key TEXT,
     status TEXT DEFAULT 'new',
     fit_score INTEGER, fit_summary TEXT, scored_resume_id INTEGER,
     apply_mode TEXT DEFAULT 'auto',
@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     UNIQUE(source, external_id)
 );
 CREATE INDEX IF NOT EXISTS jobs_fp ON jobs(fingerprint);
+CREATE INDEX IF NOT EXISTS jobs_urlkey ON jobs(url_key);
 CREATE TABLE IF NOT EXISTS profile (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS experiences (
@@ -122,17 +123,21 @@ def save_profile(values: dict) -> None:
 
 # ---- jobs ----
 JOB_COLS = ["source", "external_id", "title", "company", "location", "remote", "url",
-            "apply_url", "description", "posted_at", "fingerprint", "apply_mode"]
+            "apply_url", "description", "posted_at", "fingerprint", "url_key", "apply_mode"]
 
 
 def upsert_job(job: dict) -> bool:
-    """Insert a job; False if it already exists by (source, external_id) or fingerprint."""
+    """Insert a job; False if it already exists by (source, external_id), fingerprint, or the same URL
+    from a different source (e.g. Simplify linking to a Greenhouse posting we already have)."""
     row = {k: job.get(k) for k in JOB_COLS}
     row["remote"] = 1 if job.get("remote") else 0
     row["apply_mode"] = job.get("apply_mode") or "auto"
     with db() as c:
         if row["fingerprint"] and c.execute("SELECT 1 FROM jobs WHERE fingerprint=?",
                                             (row["fingerprint"],)).fetchone():
+            return False
+        if row["url_key"] and c.execute("SELECT 1 FROM jobs WHERE url_key=? AND source<>?",
+                                        (row["url_key"], row["source"])).fetchone():
             return False
         cur = c.execute(
             f"INSERT OR IGNORE INTO jobs({', '.join(JOB_COLS)}, found_at) "
