@@ -1,0 +1,18 @@
+import pytest
+
+
+@pytest.fixture
+def tmp_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOBAPP_DATA_DIR", str(tmp_path))
+    from app import db
+    db.init_db()
+    return db
+
+
+def make_job(**kw):
+    job = {"source": "greenhouse:acme", "external_id": "1", "title": "Software Engineer",
+           "company": "Acme", "location": "New York, NY", "remote": False,
+           "url": "https://boards.greenhouse.io/acme/jobs/1", "apply_url": None,
+           "description": "Build things with Python.", "posted_at": None}
+    job.update(kw)
+    return job

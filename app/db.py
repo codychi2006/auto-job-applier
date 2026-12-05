@@ -1,0 +1,281 @@
+"""SQLite storage. The only state the app keeps."""
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+from .config import db_path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS companies (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE,
+    ats TEXT, ats_token TEXT, added_at TEXT
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL, external_id TEXT NOT NULL,
+    title TEXT NOT NULL, company TEXT, location TEXT, remote INTEGER DEFAULT 0,
+    url TEXT, apply_url TEXT, description TEXT, posted_at TEXT, found_at TEXT,
+    fingerprint TEXT,
+    status TEXT DEFAULT 'new',
+    fit_score INTEGER, fit_summary TEXT, scored_resume_id INTEGER,
+    apply_mode TEXT DEFAULT 'auto',
+    notes TEXT, applied_at TEXT,
+    UNIQUE(source, external_id)
+);
+CREATE INDEX IF NOT EXISTS jobs_fp ON jobs(fingerprint);
+CREATE TABLE IF NOT EXISTS profile (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS experiences (
+    id INTEGER PRIMARY KEY, kind TEXT DEFAULT 'work', title TEXT NOT NULL, org TEXT,
+    start TEXT, end TEXT, bullets TEXT, skills TEXT, on_resume INTEGER DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS resumes (
+    id INTEGER PRIMARY KEY, filename TEXT, path TEXT, text TEXT, uploaded_at TEXT,
+    is_default INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY, job_id INTEGER, resume_id INTEGER, kind TEXT,
+    payload TEXT, created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS questions (
+    id INTEGER PRIMARY KEY, norm_text TEXT NOT NULL, text TEXT NOT NULL,
+    kind TEXT NOT NULL, answer TEXT, confirm_streak INTEGER DEFAULT 0,
+    auto INTEGER DEFAULT 0, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS questions_norm ON questions(norm_text);
+CREATE TABLE IF NOT EXISTS question_log (
+    id INTEGER PRIMARY KEY, question_id INTEGER, job_id INTEGER, answer TEXT,
+    action TEXT, at TEXT
+);
+CREATE TABLE IF NOT EXISTS sources_status (
+    source TEXT PRIMARY KEY, last_run TEXT, ok INTEGER, message TEXT
+);
+"""
+
+PROFILE_FIELDS = [
+    ("first_name", "First name"), ("last_name", "Last name"), ("email", "Email"),
+    ("phone", "Phone"), ("location", "City, State"), ("linkedin", "LinkedIn URL"),
+    ("github", "GitHub URL"), ("website", "Portfolio / website"),
+    ("school", "School"), ("degree", "Degree"), ("major", "Major"),
+    ("grad_date", "Graduation date"), ("gpa", "GPA"),
+]
+FILTER_FIELDS = [
+    ("keywords", "Search keywords (comma separated, blank = any role)"),
+    ("locations", "Preferred locations (comma separated, blank = anywhere; include 'remote' to keep remote jobs)"),
+    ("exclude", "Skip titles containing (comma separated)"),
+    ("remote_only", "Remote only? (yes/no)"),
+]
+STATUSES = ["new", "saved", "skipped", "ready", "applied", "interviewing", "offer", "rejected"]
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@contextmanager
+def db():
+    conn = sqlite3.connect(db_path())
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    with db() as c:
+        c.executescript(SCHEMA)
+
+
+# ---- key/value ----
+def _get_kv(table, key, default):
+    with db() as c:
+        row = c.execute(f"SELECT value FROM {table} WHERE key=?", (key,)).fetchone()
+    return row["value"] if row and row["value"] is not None else default
+
+
+def _set_kv(table, values: dict):
+    with db() as c:
+        for k, v in values.items():
+            c.execute(f"INSERT INTO {table}(key, value) VALUES(?, ?) "
+                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
+
+
+def get_setting(key: str, default: str) -> str:
+    return _get_kv("settings", key, default)
+
+
+def set_setting(key: str, value: str) -> None:
+    _set_kv("settings", {key: value})
+
+
+def get_profile() -> dict:
+    with db() as c:
+        return {r["key"]: r["value"] or "" for r in c.execute("SELECT key, value FROM profile")}
+
+
+def save_profile(values: dict) -> None:
+    _set_kv("profile", values)
+
+
+# ---- jobs ----
+JOB_COLS = ["source", "external_id", "title", "company", "location", "remote", "url",
+            "apply_url", "description", "posted_at", "fingerprint", "apply_mode"]
+
+
+def upsert_job(job: dict) -> bool:
+    """Insert a job; False if it already exists by (source, external_id) or fingerprint."""
+    row = {k: job.get(k) for k in JOB_COLS}
+    row["remote"] = 1 if job.get("remote") else 0
+    row["apply_mode"] = job.get("apply_mode") or "auto"
+    with db() as c:
+        if row["fingerprint"] and c.execute("SELECT 1 FROM jobs WHERE fingerprint=?",
+                                            (row["fingerprint"],)).fetchone():
+            return False
+        cur = c.execute(
+            f"INSERT OR IGNORE INTO jobs({', '.join(JOB_COLS)}, found_at) "
+            f"VALUES({', '.join(':' + k for k in JOB_COLS)}, :found_at)",
+            {**row, "found_at": now()})
+        return cur.rowcount > 0
+
+
+def job_id_for(source: str, external_id: str) -> int | None:
+    with db() as c:
+        r = c.execute("SELECT id FROM jobs WHERE source=? AND external_id=?", (source, external_id)).fetchone()
+    return r["id"] if r else None
+
+
+def get_job(job_id: int):
+    with db() as c:
+        return c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+
+
+def list_jobs(status=None, q=None, min_score=None, limit=500):
+    sql, args = "SELECT * FROM jobs WHERE 1=1", []
+    if status:
+        sql += " AND status=?"
+        args.append(status)
+    if q:
+        sql += " AND (title LIKE ? OR company LIKE ? OR location LIKE ?)"
+        args += [f"%{q}%"] * 3
+    if min_score is not None:
+        sql += " AND fit_score >= ?"
+        args.append(min_score)
+    sql += " ORDER BY COALESCE(fit_score, -1) DESC, found_at DESC, id DESC LIMIT ?"
+    args.append(limit)
+    with db() as c:
+        return c.execute(sql, args).fetchall()
+
+
+def update_job(job_id: int, **fields) -> None:
+    if fields:
+        with db() as c:
+            c.execute(f"UPDATE jobs SET {', '.join(k + '=?' for k in fields)} WHERE id=?",
+                      (*fields.values(), job_id))
+
+
+def status_counts() -> dict:
+    with db() as c:
+        return {r["status"]: r["n"] for r in c.execute("SELECT status, COUNT(*) n FROM jobs GROUP BY status")}
+
+
+# ---- companies ----
+def add_company(name, url, ats, token) -> None:
+    with db() as c:
+        c.execute("INSERT OR IGNORE INTO companies(name, url, ats, ats_token, added_at) VALUES(?,?,?,?,?)",
+                  (name, url, ats, token, now()))
+
+
+def list_companies():
+    with db() as c:
+        return c.execute("SELECT * FROM companies ORDER BY name").fetchall()
+
+
+def delete_company(cid: int) -> None:
+    with db() as c:
+        c.execute("DELETE FROM companies WHERE id=?", (cid,))
+
+
+# ---- experiences ----
+EXP_COLS = ["kind", "title", "org", "start", "end", "bullets", "skills", "on_resume"]
+
+
+def list_experiences():
+    with db() as c:
+        return c.execute("SELECT * FROM experiences ORDER BY kind, COALESCE(end, '9999') DESC").fetchall()
+
+
+def save_experience(data: dict, exp_id: int | None = None) -> int:
+    vals = [data.get(k) for k in EXP_COLS]
+    with db() as c:
+        if exp_id:
+            c.execute(f"UPDATE experiences SET {', '.join(k + '=?' for k in EXP_COLS)} WHERE id=?", (*vals, exp_id))
+            return exp_id
+        cur = c.execute(f"INSERT INTO experiences({', '.join(EXP_COLS)}) VALUES({', '.join('?' * len(EXP_COLS))})",
+                        vals)
+        return cur.lastrowid
+
+
+def delete_experience(exp_id: int) -> None:
+    with db() as c:
+        c.execute("DELETE FROM experiences WHERE id=?", (exp_id,))
+
+
+# ---- resumes ----
+def add_resume(filename, path, text) -> int:
+    with db() as c:
+        has_default = c.execute("SELECT 1 FROM resumes WHERE is_default=1").fetchone()
+        cur = c.execute("INSERT INTO resumes(filename, path, text, uploaded_at, is_default) VALUES(?,?,?,?,?)",
+                        (filename, path, text, now(), 0 if has_default else 1))
+        return cur.lastrowid
+
+
+def list_resumes():
+    with db() as c:
+        return c.execute("SELECT * FROM resumes ORDER BY id DESC").fetchall()
+
+
+def get_resume(resume_id: int | None = None):
+    with db() as c:
+        if resume_id:
+            return c.execute("SELECT * FROM resumes WHERE id=?", (resume_id,)).fetchone()
+        return c.execute("SELECT * FROM resumes ORDER BY is_default DESC, id DESC LIMIT 1").fetchone()
+
+
+def set_default_resume(resume_id: int) -> None:
+    with db() as c:
+        c.execute("UPDATE resumes SET is_default = (id = ?)", (resume_id,))
+
+
+# ---- feedback ----
+def save_feedback(kind, payload: dict, job_id=None, resume_id=None) -> int:
+    with db() as c:
+        cur = c.execute("INSERT INTO feedback(job_id, resume_id, kind, payload, created_at) VALUES(?,?,?,?,?)",
+                        (job_id, resume_id, kind, json.dumps(payload), now()))
+        return cur.lastrowid
+
+
+def latest_feedback(kind, job_id=None):
+    with db() as c:
+        if job_id is None:
+            row = c.execute("SELECT payload FROM feedback WHERE kind=? AND job_id IS NULL ORDER BY id DESC LIMIT 1",
+                            (kind,)).fetchone()
+        else:
+            row = c.execute("SELECT payload FROM feedback WHERE kind=? AND job_id=? ORDER BY id DESC LIMIT 1",
+                            (kind, job_id)).fetchone()
+    return json.loads(row["payload"]) if row else None
+
+
+# ---- source status ----
+def set_source_status(source: str, ok: bool, message: str) -> None:
+    with db() as c:
+        c.execute("INSERT INTO sources_status(source, last_run, ok, message) VALUES(?,?,?,?) "
+                  "ON CONFLICT(source) DO UPDATE SET last_run=excluded.last_run, ok=excluded.ok, "
+                  "message=excluded.message", (source, now(), int(ok), message))
+
+
+def list_source_status():
+    with db() as c:
+        return c.execute("SELECT * FROM sources_status ORDER BY source").fetchall()
