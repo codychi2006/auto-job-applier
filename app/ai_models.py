@@ -1,0 +1,73 @@
+"""Structured-output schemas for every Claude call."""
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class FitScore(BaseModel):
+    score: int = Field(ge=0, le=100)
+    reason: str
+    missing: list[str]
+
+
+class Cut(BaseModel):
+    bullet: str
+    reason: str
+
+
+class Replace(BaseModel):
+    old: str
+    new: str
+    reason: str
+
+
+class Add(BaseModel):
+    experience_id: int | None
+    text: str
+    where: str
+    reason: str
+
+
+class Grow(BaseModel):
+    action: str
+    why: str
+    effort: Literal["hours", "days", "weeks"]
+
+
+class ResumeFeedback(BaseModel):
+    summary: str
+    cut: list[Cut]
+    replace: list[Replace]
+    add: list[Add]
+    grow: list[Grow]
+
+
+class CoverLetter(BaseModel):
+    text: str
+
+
+class ExperienceDraft(BaseModel):
+    kind: Literal["work", "project", "education", "leadership", "skill"]
+    title: str
+    org: str
+    start: str
+    end: str
+    bullets: list[str]
+    skills: list[str]
+
+
+class ExtractedLibrary(BaseModel):
+    items: list[ExperienceDraft]
+
+
+class QuestionMatch(BaseModel):
+    match_id: int | None
+
+
+class QuestionKind(BaseModel):
+    kind: Literal["short", "writing"]
+
+
+class DraftAnswer(BaseModel):
+    text: str
+    used_experience_ids: list[int]
