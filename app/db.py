@@ -432,7 +432,7 @@ def replace_resume_file(resume_id: int, filename, path, text) -> str | None:
         c.execute("UPDATE resumes SET filename=?, path=?, text=?, replaced_at=?, replaced_from=? WHERE id=?",
                   (filename, path, text, now(), old["filename"] if old else None, resume_id))
         c.execute("UPDATE jobs SET scored_resume_id=NULL WHERE scored_resume_id=?", (resume_id,))
-        c.execute("DELETE FROM feedback WHERE kind='resume_summary' AND resume_id=?", (resume_id,))
+        c.execute("DELETE FROM feedback WHERE kind IN ('resume_summary', 'ai_tone') AND resume_id=?", (resume_id,))
     return old["path"] if old else None
 
 
@@ -457,6 +457,13 @@ def latest_feedback(kind, job_id=None):
         else:
             row = c.execute("SELECT payload FROM feedback WHERE kind=? AND job_id=? ORDER BY id DESC LIMIT 1",
                             (kind, job_id)).fetchone()
+    return json.loads(row["payload"]) if row else None
+
+
+def latest_feedback_for_resume(kind, resume_id):
+    with db() as c:
+        row = c.execute("SELECT payload FROM feedback WHERE kind=? AND resume_id=? ORDER BY id DESC LIMIT 1",
+                        (kind, resume_id)).fetchone()
     return json.loads(row["payload"]) if row else None
 
 

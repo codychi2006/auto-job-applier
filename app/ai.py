@@ -4,7 +4,7 @@ import threading
 
 from . import db, resumeskills
 from .ai_models import (BatchScores, ConnectionCheck, ResumeSummary, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
-                        QuestionMatch, ResumeFeedback)
+                        QuestionMatch, ResumeFeedback, AiTone)
 from .config import MODEL
 
 ALLOWED_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
@@ -304,6 +304,22 @@ def cover_letter(job, resume_text: str, library, profile: dict, client=None) -> 
     user = f"Job:\n{_job_text(job)}\n\nCandidate name: {name}\n\nExperience library:\n{_library_text(library)}"
     return _call(CoverLetter, instr, user, f"Resume:\n{resume_text}", client=client,
                  guidance=resumeskills.guidance(resumeskills.COVER))
+
+
+# ---- AI tone check (general resume advice) ----
+AI_TONE_INSTRUCTIONS = (
+    "Many hiring teams screen out resumes that read as AI-written or generic. Read the resume and judge how likely "
+    "a recruiter or an AI-text screen is to see it that way. Give level low, medium or high and one sentence on why. "
+    "Then list each line that reads as AI-written or generic, quoted exactly as it appears. For each, name the tell "
+    "(for example: a stack of buzzwords like 'spearheaded', 'leveraged', 'synergy', 'dynamic', 'passionate'; a vague "
+    "claim with no number, tool or result; the same sentence shape repeated across bullets; filler adjectives; "
+    "em-dash-heavy or overly polished phrasing) and give a plainer rewrite in a student's natural voice. Flag only "
+    "lines that need it; an empty list is fine. Detection is unreliable, so judge tone, never claim certainty. " + HONESTY +
+    " A rewrite keeps the same facts; never add a metric, tool or result the resume doesn't state.")
+
+
+def ai_tone(resume_text: str, client=None) -> AiTone:
+    return _call(AiTone, AI_TONE_INSTRUCTIONS, "Check this resume's tone.", f"Resume:\n{resume_text}", client=client)
 
 
 # ---- experience library extraction ----

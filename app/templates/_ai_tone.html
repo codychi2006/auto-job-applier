@@ -1,0 +1,6 @@
+<div class="card"><h3>AI tone check: {{ tone.level|capitalize }}</h3>
+<p>{{ tone.why }}</p>
+<p><small>AI detectors are unreliable, and no tool can prove who wrote something. This only checks whether your default resume sounds generic or AI-written, so treat it as a second opinion.</small></p>
+{% if tone.flags %}<ul>{% for f in tone.flags %}<li><s>{{ f.line }}</s><br><small>{{ f.tell }}</small><br>→ <b>{{ f.rewrite }}</b></li>{% endfor %}</ul>
+{% else %}<p>Nothing flagged.</p>{% endif %}
+</div>
