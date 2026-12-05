@@ -15,3 +15,4 @@ pre,.desc{white-space:pre-wrap;background:#fff;padding:12px;border-radius:8px;bo
 a.button { display: inline-block; padding: 4px 10px; border-radius: 4px; text-decoration: none; }
 a.button.primary { background: #2b6cb0; color: #fff; }
 .state.ready { color: #2b6cb0; font-weight: bold; } .state.done { color: #2f855a; }
+details.pick { display: inline-block; } details.pick label { display: block; } small.meta { color: #666; }

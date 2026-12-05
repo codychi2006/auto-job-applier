@@ -15,6 +15,8 @@ class BatchItem(BaseModel):
     score: int = Field(ge=0, le=100)
     reason: str
     missing: list[str]
+    interest: int | None = Field(default=None, ge=0, le=100)
+    interest_reason: str | None = None
 
 
 class BatchScores(BaseModel):

@@ -11,7 +11,15 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
   - Simplify's internship and new-grad lists
   - Remotive, Arbeitnow, The Muse and RemoteOK
   - any link you paste
-- **Scores fit** (0–100) against your default resume. A free skill-match estimate (shown as ~NN) ranks every job, then Claude scores the top 50 per "Find jobs" click; the cap is on the Profile page.
+- **Filters by season and role.** Every job gets a season (for example Winter 2027), a role (Software, AI/ML/Data, Hardware, Product, Quant, Other) and a type (Internship, Co-op, Full-time).
+  - Simplify jobs use Simplify's own tags. Other jobs are read from the title.
+  - When you filter by a season, internships and co-ops that don't name a season are included.
+- **Scores fit and interest** (0–100).
+  - Fit is judged against your default resume. Interest is judged against "What I want to do" on the Profile page, and comes in the same request.
+  - A free skill-match estimate (shown as ~NN) ranks every job first.
+  - **Score jobs in this filter** scores only jobs matching your current filter, best estimate first. It never scores more than the cap (default 50) in total for that filter: if 20 already have scores, it scores at most 30 more.
+  - Jobs already scored with your current resume aren't scored again. Replacing or switching your resume, or editing "What I want to do", makes them scoreable again.
+  - Find jobs auto-scores new jobs in your last-used filter the same way.
 - **Resume feedback** for each job:
   - what to cut
   - what to replace, and with what
