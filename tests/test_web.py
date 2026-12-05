@@ -248,3 +248,30 @@ def test_drop_form_from_review(client, tmp_db, monkeypatch):
     r = client.post(f"/review/{jid}/drop", follow_redirects=False)
     assert r.headers["location"] == "/review" and runner.current().slot(jid).state == "dropped"
     assert client.post(f"/review/{jid}", data={}).status_code == 409
+
+
+def test_jobs_page_shows_onsite_counts(client, tmp_db):
+    with tmp_db.db() as c:
+        c.execute("INSERT INTO onsite_seen(site, external_id, job_id, already_known, seen_at) VALUES('linkedin','1',1,1,'t')")
+        c.execute("INSERT INTO onsite_seen(site, external_id, job_id, already_known, seen_at) VALUES('linkedin','2',2,0,'t')")
+    r = client.get("/")
+    assert "LinkedIn: 1 new, 1 already known" in r.text
+    assert "Open LinkedIn" in r.text
+
+
+def test_open_site_calls_session(client, monkeypatch):
+    from app import filler
+    seen = []
+
+    class Fake:
+        def open_site(self, url):
+            seen.append(url)
+    monkeypatch.setattr(filler, "session", lambda: Fake())
+    r = client.post("/browser/open?site=linkedin", follow_redirects=False)
+    assert r.status_code == 303 and seen == ["https://www.linkedin.com/jobs/"]
+    client.post("/browser/open?site=handshake", follow_redirects=False)
+    assert seen[-1] == "https://app.joinhandshake.com/stu/postings"
+
+
+def test_open_site_rejects_unknown(client):
+    assert client.post("/browser/open?site=evil", follow_redirects=False).status_code == 400

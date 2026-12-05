@@ -41,10 +41,16 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
   - Jobs that have to be filled by hand, or that failed to open, wait under **For later**, with a Try again button.
   - **Parallel Claude lookups** on the Profile page (1–5, default 3) limits how many Claude requests run at once, so you stay within your plan's limits.
 
-LinkedIn, Indeed, Handshake and Glassdoor don't allow automated tools, so the app never reads those sites:
-- To add one of their jobs, paste the title and description.
-- If their Apply button goes to the company's own site, paste that link too and the filler works as normal.
-- Otherwise the app opens the page for you and shows your saved answers so you can copy them in.
+**LinkedIn, Handshake, Indeed and Glassdoor** work through the app's own Chrome window, signed in as you:
+- Press **Open LinkedIn** or **Open Handshake** on the Jobs page and sign in there once. The window keeps you signed in. The app never sees or stores your password.
+- On those sites a small box appears at the bottom right with three buttons:
+  - **Fill this step**: after you click Easy Apply (or Apply), it fills the step you're on from your profile and saved answers. Fields outlined in yellow need you, including the resume (pick it yourself, so LinkedIn doesn't collect copies). It never types over what you or the site already entered.
+  - **Add this job**: saves the job you're looking at and tells you if the app already had it. The Jobs page counts how many were new, so you can tell whether these sites find jobs the app misses.
+  - **Save page**: saves the page's HTML under `data/page-samples/`, for fixing the filler when a form isn't filled well.
+- When you click Next, Review or Submit on a step the app filled, it remembers your answers with the usual rules.
+- The app only acts when you press one of its buttons. It never browses, searches, clicks Next or submits on these sites, and **Find jobs** and **Update postings** never read them.
+- **Warning:** LinkedIn's and Handshake's terms prohibit automated tools, even for signed-in users, and can lead to account restrictions. Keeping the app to button presses lowers that risk but doesn't remove it.
+- You can still paste one of their jobs, and paste the company's own apply link if there is one so the normal filler handles it.
 
 ## Setup (once)
 
