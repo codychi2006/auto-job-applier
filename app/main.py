@@ -1,4 +1,5 @@
 """Local dashboard: http://localhost:8000"""
+import json
 import threading
 from contextlib import asynccontextmanager
 import traceback
@@ -12,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, answers, db, filler, finder, prescore, runner
+from . import ai, answers, classify, db, filler, finder, prescore, runner
 from .resume import ResumeError, extract_text
 from .sources import ats, careers_page
 from .sources.base import PoliteClient, is_blocked, make_job
@@ -83,12 +84,31 @@ def _error(request, message, code=400):
 
 
 # ---- jobs ----
+def _last_filter() -> dict:
+    try:
+        f = json.loads(db.get_setting("last_filter", "{}") or "{}")
+    except ValueError:
+        f = {}
+    return {"terms": list(f.get("terms") or []), "categories": list(f.get("categories") or [])}
+
+
 @app.get("/", response_class=HTMLResponse)
-def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = ""):
+def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = "", sort: str = "fit"):
     ms = int(min_score) if min_score.isdigit() else None
-    return page(request, "jobs.html", jobs=db.list_jobs(status or None, q or None, ms), counts=db.status_counts(),
+    params = request.query_params
+    if not params:  # plain visit: reuse the last filter
+        flt = _last_filter()
+    else:
+        flt = {"terms": [t for t in params.getlist("term") if t],
+               "categories": [r for r in params.getlist("role") if r in classify.CATEGORIES]}
+        db.set_setting("last_filter", json.dumps(flt))
+    sort = sort if sort in ("fit", "interest") else "fit"
+    jobs = db.list_jobs(status or None, q or None, ms, terms=flt["terms"] or None,
+                        categories=flt["categories"] or None, sort=sort)
+    return page(request, "jobs.html", jobs=jobs, counts=db.status_counts(),
                 statuses=db.STATUSES, status=status, q=q, min_score=min_score, sources=db.list_source_status(),
-                has_resume=db.get_resume() is not None)
+                has_resume=db.get_resume() is not None, term_options=db.term_options(),
+                categories=classify.CATEGORIES, flt=flt, sort=sort)
 
 
 def _do_find():

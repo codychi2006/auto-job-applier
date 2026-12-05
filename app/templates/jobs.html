@@ -8,7 +8,13 @@
  <select name="status"><option value="">All ({{ counts.values()|sum }})</option>
  {% for s in statuses %}<option value="{{s}}" {{'selected' if s==status}}>{{s}} ({{ counts.get(s,0) }})</option>{% endfor %}</select>
  <input name="q" value="{{q}}" placeholder="Search title, company, location">
- <input name="min_score" value="{{min_score}}" placeholder="Min score" size="8">
+ <input name="min_score" value="{{min_score}}" placeholder="Min fit" size="7">
+ <details class="pick"><summary>Season{% if flt.terms %} ({{ flt.terms|join(', ') }}){% endif %}</summary>
+  {% for t in term_options %}<label><input type="checkbox" name="term" value="{{t}}" {{'checked' if t in flt.terms}}> {{t}}</label>{% else %}<small>No seasons found yet.</small>{% endfor %}
+  <small>Internships and co-ops that don't name a season are included.</small></details>
+ <details class="pick"><summary>Role{% if flt.categories %} ({{ flt.categories|join(', ') }}){% endif %}</summary>
+  {% for c in categories %}<label><input type="checkbox" name="role" value="{{c}}" {{'checked' if c in flt.categories}}> {{c}}</label>{% endfor %}</details>
+ <select name="sort"><option value="fit" {{'selected' if sort=='fit'}}>Sort by fit</option><option value="interest" {{'selected' if sort=='interest'}}>Sort by interest</option></select>
  <button>Filter</button>
 </form>
 <details><summary>Add a job by link</summary>
@@ -19,11 +25,12 @@
  <textarea name="description" placeholder="Job description" rows="5"></textarea>
  <input name="apply_url" placeholder="Company application link (optional)">
  <button>Add job</button></form></details>
-<table><tr><th>Score</th><th>Title</th><th>Company</th><th>Location</th><th>Source</th><th>Status</th></tr>
+<table><tr><th>Fit</th><th>Interest</th><th>Title</th><th>Company</th><th>Location</th><th>Source</th><th>Status</th></tr>
 {% for j in jobs %}<tr><td class="score">{% if j.fit_score is not none %}{{ j.fit_score }}{% elif j.pre_score is not none %}<span class="pre" title="Free estimate from skill overlap; not scored by Claude yet">~{{ j.pre_score }}</span>{% else %}–{% endif %}</td>
-<td><a href="/jobs/{{j.id}}">{{ j.title }}</a></td><td>{{ j.company }}</td><td>{{ j.location }}{% if j.remote %} · remote{% endif %}</td>
+<td class="score">{{ j.interest_score if j.interest_score is not none else '–' }}</td>
+<td><a href="/jobs/{{j.id}}">{{ j.title }}</a><br><small class="meta">{{ j.term or 'No season' }} · {{ j.category or 'Other' }} · {{ j.job_type or '' }}</small></td><td>{{ j.company }}</td><td>{{ j.location }}{% if j.remote %} · remote{% endif %}</td>
 <td><small>{{ j.source }}</small></td><td>{{ j.status }}</td></tr>
-{% else %}<tr><td colspan="6">No jobs yet. Set your filters on the Profile page, then click Find jobs.</td></tr>{% endfor %}
+{% else %}<tr><td colspan="7">No jobs yet. Set your filters on the Profile page, then click Find jobs.</td></tr>{% endfor %}
 </table>
 {% if sources %}<details><summary>Sources (last run)</summary><ul>{% for s in sources %}<li class="{{ '' if s.ok else 'bad' }}">{{ s.source }}: {{ s.message }} <small>{{ s.last_run }}</small></li>{% endfor %}</ul></details>{% endif %}
 {% endblock %}

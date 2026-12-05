@@ -185,7 +185,16 @@ def get_job(job_id: int):
         return c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
 
 
-def list_jobs(status=None, q=None, min_score=None, limit=500):
+def season_clause(terms) -> tuple[str, list]:
+    """Jobs in any of `terms`, plus internships/co-ops that list no season (they could be for it)."""
+    if not terms:
+        return "", []
+    parts = " OR ".join("(',' || REPLACE(COALESCE(term,''), ', ', ',') || ',') LIKE ?" for _ in terms)
+    sql = (f" AND (({parts}) OR (COALESCE(term,'') = '' AND job_type IN ('Internship','Co-op')))")
+    return sql, [f"%,{t},%" for t in terms]
+
+
+def list_jobs(status=None, q=None, min_score=None, limit=500, terms=None, categories=None, sort="fit"):
     sql, args = "SELECT * FROM jobs WHERE 1=1", []
     if status:
         sql += " AND status=?"
@@ -196,10 +205,33 @@ def list_jobs(status=None, q=None, min_score=None, limit=500):
     if min_score is not None:
         sql += " AND fit_score >= ?"
         args.append(min_score)
-    sql += " ORDER BY COALESCE(fit_score, -1) DESC, COALESCE(pre_score, -1) DESC, found_at DESC, id DESC LIMIT ?"
+    s_sql, s_args = season_clause(terms)
+    sql += s_sql
+    args += s_args
+    if categories:
+        sql += f" AND category IN ({', '.join('?' for _ in categories)})"
+        args += list(categories)
+    order = "COALESCE(fit_score, -1) DESC, COALESCE(pre_score, -1) DESC, found_at DESC, id DESC"
+    if sort == "interest":
+        order = "COALESCE(interest_score, -1) DESC, " + order
+    sql += f" ORDER BY {order} LIMIT ?"
     args.append(limit)
     with db() as c:
         return c.execute(sql, args).fetchall()
+
+
+_SEASON_ORDER = {"Fall": 0, "Summer": 1, "Spring": 2, "Winter": 3}  # newest first: Winter 2027 is January
+
+
+def term_options() -> list[str]:
+    with db() as c:
+        raw = [r[0] for r in c.execute("SELECT DISTINCT term FROM jobs WHERE COALESCE(term,'') <> ''")]
+    terms = {t.strip() for r in raw for t in r.split(",") if t.strip()}
+
+    def key(t):
+        season, _, year = t.partition(" ")
+        return (-int(year) if year.isdigit() else 0, _SEASON_ORDER.get(season, 9))
+    return sorted(terms, key=key)
 
 
 def update_job(job_id: int, **fields) -> None:
