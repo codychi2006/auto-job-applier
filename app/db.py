@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS onsite_seen (
 );
 CREATE TABLE IF NOT EXISTS profile (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS site_accounts (
+    host TEXT PRIMARY KEY, email TEXT, password TEXT, created_at TEXT, job_id INTEGER
+);
 CREATE TABLE IF NOT EXISTS experiences (
     id INTEGER PRIMARY KEY, kind TEXT DEFAULT 'work', title TEXT NOT NULL, org TEXT,
     start TEXT, end TEXT, bullets TEXT, skills TEXT, on_resume INTEGER DEFAULT 1, resume_id INTEGER
@@ -149,6 +152,30 @@ def get_profile() -> dict:
 
 def save_profile(values: dict) -> None:
     _set_kv("profile", values)
+
+
+# ---- job site accounts the app created (Workday etc.): shown to C on the Profile and Review pages ----
+def save_site_account(host: str, email: str, password: str, job_id=None) -> None:
+    with db() as c:
+        c.execute("INSERT OR REPLACE INTO site_accounts (host, email, password, created_at, job_id) VALUES (?,?,?,?,?)",
+                  (host, email, password, now(), job_id))
+
+
+def site_account(host: str) -> dict | None:
+    with db() as c:
+        r = c.execute("SELECT * FROM site_accounts WHERE host = ?", (host,)).fetchone()
+        return dict(r) if r else None
+
+
+def site_account_for_job(job_id: int) -> dict | None:
+    with db() as c:
+        r = c.execute("SELECT * FROM site_accounts WHERE job_id = ? ORDER BY created_at DESC", (job_id,)).fetchone()
+        return dict(r) if r else None
+
+
+def site_accounts() -> list[dict]:
+    with db() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM site_accounts ORDER BY created_at DESC")]
 
 
 # ---- jobs ----

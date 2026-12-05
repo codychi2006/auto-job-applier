@@ -1,0 +1,43 @@
+<html><head><style>.btn{position:relative;display:inline-block}.cf{position:absolute;inset:0}</style></head>
+<body><div id="v"></div>
+<script>
+// Like Workday's account page: "Create Account" first, buttons covered by a click_filter overlay that takes the click.
+const PW = (location.hash.match(/pw=([^&]*)/) || [])[1];
+const EXISTING = PW ? decodeURIComponent(PW) : null;
+const v = document.getElementById('v');
+function btn(id, text, fn) {
+  return `<span class="btn"><button data-automation-id="${id}">${text}</button>` +
+         `<div class="cf" data-automation-id="click_filter" aria-label="${text}" onclick="${fn}()"></div></span>`;
+}
+function createView() {
+  v.innerHTML = '<h2>Create Account</h2>' +
+    '<label for="e">Email Address</label><input id="e" data-automation-id="email" type="text">' +
+    '<label for="p">Password</label><input id="p" data-automation-id="password" type="password">' +
+    '<label for="p2">Verify New Password</label><input id="p2" data-automation-id="verifyPassword" type="password">' +
+    '<label><input id="ok" type="checkbox" data-automation-id="createAccountCheckbox"> I agree</label>' +
+    btn('createAccountSubmitButton', 'Create Account', 'doCreate') +
+    '<button data-automation-id="signInLink" onclick="signInView()">Sign In</button>';
+}
+function signInView() {
+  v.innerHTML = '<h2>Sign In</h2>' +
+    '<label for="e">Email Address</label><input id="e" data-automation-id="email" type="text">' +
+    '<label for="p">Password</label><input id="p" data-automation-id="password" type="password">' +
+    btn('signInSubmitButton', 'Sign In', 'doSignIn') + '<div id="err"></div>' +
+    '<button data-automation-id="createAccountLink" onclick="createView()">Create Account</button>';
+}
+function formView() {
+  setTimeout(() => { v.innerHTML = '<h2>My Information</h2><label for="g">Given Name(s)</label><input id="g">' +
+    '<label for="cv">Resume</label><input id="cv" type="file">'; }, 800);
+}
+function doSignIn() {
+  const e = document.getElementById('e').value, p = document.getElementById('p').value;
+  if (EXISTING && e && p === EXISTING) { window.SIGNED_IN = e; formView(); }
+  else document.getElementById('err').innerText = 'Wrong email address or password.';
+}
+function doCreate() {
+  const e = document.getElementById('e').value, p = document.getElementById('p').value;
+  if (!e || p !== document.getElementById('p2').value || !document.getElementById('ok').checked) return;
+  window.CREATED = [e, p]; formView();
+}
+setTimeout(createView, 1000);
+</script></body></html>
