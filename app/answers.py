@@ -1,0 +1,122 @@
+"""Answer memory for application questions.
+
+Short answers: saved, then pre-filled for confirmation; 3 confirmations in a row -> auto-fill.
+A change or cancel resets the streak. Writing answers are never auto-filled; every answer is logged.
+"""
+import re
+from dataclasses import dataclass
+
+from . import db
+
+AUTO_AFTER = 3
+
+
+@dataclass
+class Lookup:
+    question_id: int | None
+    kind: str
+    answer: str | None
+    auto: bool
+
+
+def normalize(text: str) -> str:
+    t = (text or "").lower()
+    t = re.sub(r"\(required\)|\(optional\)|\*", " ", t)
+    t = re.sub(r"\bunited states( of america)?\b|\bu\.s\.a?\.?|\busa\b", "us", t)
+    t = re.sub(r"[^a-z0-9 ]+", " ", t)
+    return " ".join(w for w in t.split() if w not in ("the", "a", "an"))
+
+
+def rule_kind(text: str, field_type: str) -> str:
+    from .ai import _WRITING
+    if field_type in ("select", "radio", "checkbox", "number", "date", "email", "tel", "url", "file"):
+        return "short"
+    return "writing" if (field_type == "textarea" or _WRITING.search(text)) else "short"
+
+
+def _default_matcher(text, cands):
+    from .ai import match_question
+    return match_question(text, cands)
+
+
+def _default_classifier(text, field_type):
+    from .ai import classify_question
+    return classify_question(text, field_type)
+
+
+def get(qid: int):
+    with db.db() as c:
+        return c.execute("SELECT * FROM questions WHERE id=?", (qid,)).fetchone()
+
+
+def lookup(text: str, field_type: str, matcher=_default_matcher, classifier=_default_classifier) -> Lookup:
+    norm = normalize(text)
+    with db.db() as c:
+        row = c.execute("SELECT * FROM questions WHERE norm_text=? ORDER BY id LIMIT 1", (norm,)).fetchone()
+    if row is None:
+        kind = classifier(text, field_type)
+        with db.db() as c:
+            cands = c.execute("SELECT id, text FROM questions WHERE kind=?", (kind,)).fetchall()
+        qid = matcher(text, [dict(r) for r in cands]) if cands else None
+        row = get(qid) if qid else None
+        if row is None:
+            return Lookup(None, kind, None, False)
+    return Lookup(row["id"], row["kind"], row["answer"], bool(row["auto"]) and row["kind"] == "short")
+
+
+def record(question_text: str, field_type: str, answer: str, action: str, job_id: int | None,
+           question_id: int | None = None, kind: str | None = None) -> int:
+    """action: new | confirmed | changed | cancelled | auto. Returns the question id."""
+    row = get(question_id) if question_id else None
+    with db.db() as c:
+        if row is None:
+            k = kind or rule_kind(question_text, field_type)
+            cur = c.execute("INSERT INTO questions(norm_text, text, kind, answer, confirm_streak, auto, updated_at) "
+                            "VALUES(?,?,?,?,0,0,?)", (normalize(question_text), question_text, k, answer, db.now()))
+            qid, action = cur.lastrowid, "new"
+        else:
+            qid = row["id"]
+            if action == "confirmed" and answer != row["answer"]:
+                action = "changed"
+            if action == "confirmed":
+                streak = row["confirm_streak"] + 1
+                auto = int(row["kind"] == "short" and streak >= AUTO_AFTER)
+                c.execute("UPDATE questions SET confirm_streak=?, auto=?, updated_at=? WHERE id=?",
+                          (streak, auto, db.now(), qid))
+            elif action == "changed":
+                c.execute("UPDATE questions SET answer=?, confirm_streak=0, auto=0, updated_at=? WHERE id=?",
+                          (answer, db.now(), qid))
+            elif action == "cancelled":
+                c.execute("UPDATE questions SET confirm_streak=0, auto=0, updated_at=? WHERE id=?", (db.now(), qid))
+        c.execute("INSERT INTO question_log(question_id, job_id, answer, action, at) VALUES(?,?,?,?,?)",
+                  (qid, job_id, answer, action, db.now()))
+    return qid
+
+
+def list_short():
+    with db.db() as c:
+        return c.execute("SELECT * FROM questions WHERE kind='short' ORDER BY updated_at DESC").fetchall()
+
+
+def writing_history() -> list[dict]:
+    with db.db() as c:
+        qs = c.execute("SELECT * FROM questions WHERE kind='writing' ORDER BY updated_at DESC").fetchall()
+        out = []
+        for q in qs:
+            logs = c.execute("SELECT answer, action, job_id, at FROM question_log WHERE question_id=? "
+                             "AND action IN ('new','changed') ORDER BY id", (q["id"],)).fetchall()
+            out.append({"id": q["id"], "question": q["text"], "current": q["answer"],
+                        "answers": [dict(l) for l in logs]})
+    return out
+
+
+def set_answer(qid: int, answer: str) -> None:
+    """Manual edit from the Questions page: counts as a change."""
+    row = get(qid)
+    if row:
+        record(row["text"], "", answer, "changed", None, question_id=qid)
+
+
+def delete(qid: int) -> None:
+    with db.db() as c:
+        c.execute("DELETE FROM questions WHERE id=?", (qid,))
