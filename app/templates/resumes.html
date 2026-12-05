@@ -2,8 +2,9 @@
 <h2>Resumes</h2>
 <form method="post" enctype="multipart/form-data" class="row card"><input type="file" name="file" accept=".pdf,.docx,.txt" required><button class="primary">Upload</button>
 <small>After an upload or replace, Claude drafts this resume's experience-library entries for you to review.</small></form>
+{% if just_replaced %}<div class="card"><strong>Replaced {{ just_replaced.replaced_from }} with {{ just_replaced.filename }}</strong> at {{ just_replaced.replaced_at|when }}. Claude is extracting its experiences now; review them on the <a href="/library">Library page</a> when the status bar says they're ready.</div>{% endif %}
 <table><tr><th>File</th><th>Uploaded</th><th>Default</th><th></th></tr>
-{% for r in resumes %}<tr><td>{{ r.filename }}</td><td>{{ r.uploaded_at }}</td><td>{{ 'yes' if r.is_default }}</td>
+{% for r in resumes %}<tr><td>{{ r.filename }}</td><td>{{ r.uploaded_at|when }}{% if r.replaced_at %}<br><small>Replaced {{ r.replaced_at|when }} (was {{ r.replaced_from }})</small>{% endif %}</td><td>{{ 'yes' if r.is_default }}</td>
 <td><div class="row">{% if not r.is_default %}<form method="post" action="/resumes/{{r.id}}/default"><button class="link">Make default</button></form>{% endif %}
 <form method="post" action="/resumes/{{r.id}}/extract"><button class="link">Extract experiences</button></form>
 <form method="post" action="/resumes/{{r.id}}/replace" enctype="multipart/form-data" class="row"><input type="file" name="file" accept=".pdf,.docx,.txt" required><button class="link">Replace file</button></form></div></td></tr>{% endfor %}</table>

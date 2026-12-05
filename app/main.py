@@ -30,6 +30,20 @@ app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
 
 
+def _when(iso: str | None) -> str:
+    """Stored UTC timestamp -> this computer's local time, e.g. 'Dec 5, 12:09 AM'."""
+    if not iso:
+        return ""
+    try:
+        t = datetime.fromisoformat(iso).astimezone()
+    except ValueError:
+        return iso
+    return f"{t:%b} {t.day}, {t.hour % 12 or 12}:{t:%M %p}"
+
+
+templates.env.filters["when"] = _when
+
+
 # ---- background work ----
 TASKS: dict[str, dict] = {}
 PLANS: dict[int, filler.FillPlan] = {}
@@ -383,8 +397,9 @@ async def library_import(request: Request):
 
 # ---- resumes ----
 @app.get("/resumes", response_class=HTMLResponse)
-def resumes_page(request: Request):
+def resumes_page(request: Request, replaced: int = 0):
     return page(request, "resumes.html", resumes=db.list_resumes(), drafts=LIBRARY_DRAFTS,
+                just_replaced=db.get_resume(replaced) if replaced else None,
                 general=db.latest_feedback("resume_feedback"), library={e["id"]: e for e in db.list_experiences()})
 
 
@@ -459,7 +474,7 @@ async def resume_replace(request: Request, rid: int, file: UploadFile = File(...
             Path(old).unlink(missing_ok=True)
         except OSError:  # e.g. still open in Word on Windows; the old copy is just left behind
             pass
-    return back("/resumes")
+    return back(f"/resumes?replaced={rid}")
 
 
 @app.post("/resumes/{rid}/default")

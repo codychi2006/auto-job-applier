@@ -232,3 +232,23 @@ def test_replace_survives_locked_old_file(web, tmp_db, monkeypatch):
 def test_active_experiences_with_no_resume(tmp_db):
     tmp_db.save_experience(_exp("Manual"))
     assert [e["title"] for e in tmp_db.active_experiences()] == ["Manual"]
+
+
+def test_replace_records_time_and_old_name(tmp_db):
+    a = tmp_db.add_resume("a.pdf", "/x/a", "old")
+    first = tmp_db.get_resume(a)
+    tmp_db.replace_resume_file(a, "a_fixed.pdf", "/x/a2", "new")
+    r = tmp_db.get_resume(a)
+    assert r["uploaded_at"] == first["uploaded_at"]  # original upload time kept
+    assert r["replaced_at"] and r["replaced_from"] == "a.pdf"
+
+
+def test_resumes_page_shows_replaced_note(web, tmp_db):
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    r = _upload(client, f"/resumes/{rid}/replace", "a_fixed.txt", b"fixed resume")
+    assert r.headers["location"] == f"/resumes?replaced={rid}"
+    page = client.get(r.headers["location"]).text
+    assert "Replaced a.txt with a_fixed.txt" in page  # one-time banner
+    assert "was a.txt" in page                        # lasting note in the table

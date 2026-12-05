@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS experiences (
 );
 CREATE TABLE IF NOT EXISTS resumes (
     id INTEGER PRIMARY KEY, filename TEXT, path TEXT, text TEXT, uploaded_at TEXT,
-    is_default INTEGER DEFAULT 0
+    is_default INTEGER DEFAULT 0, replaced_at TEXT, replaced_from TEXT
 );
 CREATE TABLE IF NOT EXISTS feedback (
     id INTEGER PRIMARY KEY, job_id INTEGER, resume_id INTEGER, kind TEXT,
@@ -84,7 +84,8 @@ def db():
 
 
 MIGRATIONS = [("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jobs", "pre_score", "INTEGER"),
-              ("experiences", "resume_id", "INTEGER")]
+              ("experiences", "resume_id", "INTEGER"), ("resumes", "replaced_at", "TEXT"),
+              ("resumes", "replaced_from", "TEXT")]
 INDEXES = """
 CREATE INDEX IF NOT EXISTS jobs_fp ON jobs(fingerprint);
 CREATE INDEX IF NOT EXISTS jobs_urlkey ON jobs(url_key);
@@ -289,9 +290,9 @@ def get_resume(resume_id: int | None = None):
 def replace_resume_file(resume_id: int, filename, path, text) -> str | None:
     """Swap a resume's file in place; jobs scored against it need re-scoring. Returns the old file path."""
     with db() as c:
-        old = c.execute("SELECT path FROM resumes WHERE id=?", (resume_id,)).fetchone()
-        c.execute("UPDATE resumes SET filename=?, path=?, text=?, uploaded_at=? WHERE id=?",
-                  (filename, path, text, now(), resume_id))
+        old = c.execute("SELECT path, filename FROM resumes WHERE id=?", (resume_id,)).fetchone()
+        c.execute("UPDATE resumes SET filename=?, path=?, text=?, replaced_at=?, replaced_from=? WHERE id=?",
+                  (filename, path, text, now(), old["filename"] if old else None, resume_id))
         c.execute("UPDATE jobs SET scored_resume_id=NULL WHERE scored_resume_id=?", (resume_id,))
     return old["path"] if old else None
 
