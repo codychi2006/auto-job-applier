@@ -16,11 +16,16 @@ _SIMPLIFY_CATS = {
     "quant": "Quant", "quantitative finance": "Quant",
 }
 
+_NOT_A_ROLE = r"\bdata cent(er|re)s?\b"  # removed before matching ("data center technician" isn't a data role)
+
 _TITLE_RULES = [  # checked in order; first match wins
-    ("Quant", r"\bquant\w*|\btrading\b|\btrader\b"),
+    ("Quant", r"\bquant(?!um)\w*|\btrading\b|\btrader\b"),
     ("AI/ML/Data", r"\bmachine learning\b|\bml\b|\bai\b|\bdata\b|\bresearch scientist\b|\bartificial intelligence\b"),
-    ("Hardware", r"\bhardware\b|\bembedded\b|\bfpga\b|\basic\b|\belectrical\b|\bfirmware\b"),
-    ("Product", r"\bproduct manag\w*|\bpm\b|\bproduct owner\b"),
+    ("Hardware", r"\bhardware\b|\bembedded\b|\bfpga\b|\basic\b|\belectrical\b|\bfirmware\b|\bmechanical\b|"
+                 r"\bquantum\b|\bsilicon\b|\bchip\b|\bvlsi\b|\brf\b"),
+    ("Product", r"\bproduct manag\w*|\bproduct owner\b|\bassociate product\b|\bproduct pm\b"),
+    ("Other", r"\b(sales|civil|chemical|manufacturing|process|structural|environmental|field|"
+              r"industrial|biomedical|petroleum|mining|nuclear|aerospace) engineer"),
     ("Software", r"\bsoftware\b|\bdeveloper\b|\bengineer\w*|\bswe\b|\bback[- ]?end\b|\bfront[- ]?end\b|"
                  r"\bfull[- ]?stack\b|\bmobile\b|\bdevops\b|\bprogrammer\b"),
 ]
@@ -78,7 +83,7 @@ def category_for(job) -> str:
         mapped = _SIMPLIFY_CATS.get(cat.lower())
         if mapped:
             return mapped
-    t = _get(job, "title").lower()
+    t = re.sub(_NOT_A_ROLE, " ", _get(job, "title").lower())
     for name, pat in _TITLE_RULES:
         if re.search(pat, t):
             return name

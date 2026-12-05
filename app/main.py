@@ -415,7 +415,7 @@ async def profile_save(request: Request):
         new = str(form.pop("interest")).strip()
         if new != (db.get_setting("interest", "") or ""):
             db.set_setting("interest", new)
-            db.clear_scored_marks()  # interest scores were judged against the old text
+            db.clear_scored_marks(interest_too=True)  # interest scores were judged against the old text
     par = str(form.pop("parallel_lookups", "")).strip()
     if par:
         if not par.isdigit() or not (1 <= int(par) <= 5):

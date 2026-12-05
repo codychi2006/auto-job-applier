@@ -142,3 +142,26 @@ def test_empty_interest_renders_dash(tmp_db):
     add(tmp_db, "1", "Intern", fit_score=50)
     r = TestClient(app).get("/?status=")
     assert '<td class="score">–</td>' in r.text
+
+
+def test_clearing_interest_clears_old_interest_scores(tmp_db, resume):
+    from app.main import app
+    c = TestClient(app)
+    tmp_db.set_setting("interest", "quant")
+    j = add(tmp_db, "1", "Intern", fit_score=50, interest_score=90, interest_summary="x", scored_resume_id=resume["id"])
+    c.post("/profile", data={"interest": ""})
+    row = tmp_db.get_job(j)
+    assert row["interest_score"] is None and row["interest_summary"] is None
+
+
+def test_allowance_counts_without_loading_rows(tmp_db, resume, monkeypatch):
+    add(tmp_db, "1", "Software Intern Winter 2027", fit_score=50, scored_resume_id=resume["id"])
+    add(tmp_db, "2", "Software Intern Winter 2027 b")
+    monkeypatch.setattr(tmp_db, "list_jobs", lambda *a, **k: (_ for _ in ()).throw(AssertionError("full fetch")))
+    assert ai.allowance(["Winter 2027"], ["Software"]) == (49, 1)
+
+
+def test_profile_cap_label_describes_filter_total(tmp_db):
+    from app.main import app
+    r = TestClient(app).get("/profile")
+    assert "per filter" in r.text and "per “Find jobs” click" not in r.text

@@ -241,9 +241,29 @@ def update_job(job_id: int, **fields) -> None:
                       (*fields.values(), job_id))
 
 
-def clear_scored_marks() -> None:
+def clear_scored_marks(interest_too: bool = False) -> None:
     with db() as c:
         c.execute("UPDATE jobs SET scored_resume_id=NULL")
+        if interest_too:  # judged against text the user replaced
+            c.execute("UPDATE jobs SET interest_score=NULL, interest_summary=NULL")
+
+
+def count_filtered(terms=None, categories=None, statuses=("new", "saved"), scored_resume_id=None) -> int:
+    sql, args = "SELECT COUNT(*) FROM jobs WHERE 1=1", []
+    if statuses:
+        sql += f" AND status IN ({', '.join('?' for _ in statuses)})"
+        args += list(statuses)
+    s_sql, s_args = season_clause(terms)
+    sql += s_sql
+    args += s_args
+    if categories:
+        sql += f" AND category IN ({', '.join('?' for _ in categories)})"
+        args += list(categories)
+    if scored_resume_id is not None:
+        sql += " AND scored_resume_id = ?"
+        args.append(scored_resume_id)
+    with db() as c:
+        return c.execute(sql, args).fetchone()[0]
 
 
 def status_counts() -> dict:

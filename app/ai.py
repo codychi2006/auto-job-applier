@@ -242,8 +242,9 @@ def matching_jobs(terms, categories, ids=None) -> list:
 def allowance(terms, categories) -> tuple[int, int]:
     """(how many more may be scored in this filter, how many already have a current score)."""
     resume = db.get_resume()
-    rid = resume["id"] if resume else None
-    n = sum(1 for j in matching_jobs(terms, categories) if rid is not None and j["scored_resume_id"] == rid)
+    if not resume:
+        return score_cap(), 0
+    n = db.count_filtered(terms or None, categories or None, scored_resume_id=resume["id"])
     return max(0, score_cap() - n), n
 
 

@@ -68,3 +68,12 @@ def test_backfill_existing_rows(tmp_path, monkeypatch):
     db.init_db()
     row = db.list_jobs()[0]
     assert (row["term"], row["category"], row["job_type"]) == ("Winter 2027", "Hardware", "Internship")
+
+
+def test_title_rules_avoid_common_misfiles():
+    cases = {"Mechanical Engineer": "Hardware", "Sales Engineer": "Other", "Quantum Hardware Engineer": "Hardware",
+             "Data Center Technician": "Other", "Autonomous Vehicle Operator - PM Shift": "Other",
+             "Civil Engineer Intern": "Other", "Software Engineer": "Software", "Product Manager Intern": "Product",
+             "Quant Developer": "Quant", "Data Engineer": "AI/ML/Data"}
+    for title, cat in cases.items():
+        assert classify.category_for(J(title)) == cat, title
