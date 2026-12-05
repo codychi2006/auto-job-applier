@@ -93,7 +93,8 @@ def _last_filter() -> dict:
 
 
 @app.get("/", response_class=HTMLResponse)
-def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = "", sort: str = "fit"):
+def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = "", sort: str = "fit",
+              show_closed: str = ""):
     ms = int(min_score) if min_score.isdigit() else None
     params = request.query_params
     if not params:  # plain visit: reuse the last filter
@@ -104,11 +105,11 @@ def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = 
         db.set_setting("last_filter", json.dumps(flt))
     sort = sort if sort in ("fit", "interest") else "fit"
     jobs = db.list_jobs(status or None, q or None, ms, terms=flt["terms"] or None,
-                        categories=flt["categories"] or None, sort=sort)
+                        categories=flt["categories"] or None, sort=sort, show_closed=bool(show_closed))
     return page(request, "jobs.html", jobs=jobs, counts=db.status_counts(),
                 statuses=db.STATUSES, status=status, q=q, min_score=min_score, sources=db.list_source_status(),
                 has_resume=db.get_resume() is not None, term_options=db.term_options(),
-                categories=classify.CATEGORIES, flt=flt, sort=sort,
+                categories=classify.CATEGORIES, flt=flt, sort=sort, show_closed=bool(show_closed),
                 remaining=ai.allowance(flt["terms"], flt["categories"])[0], cap=ai.score_cap())
 
 
@@ -130,6 +131,27 @@ def _do_find():
 @app.post("/find")
 def find():
     run_bg("find", _do_find)
+    return back("/")
+
+
+def _do_update():
+    notes = []
+
+    def scorer(ids):
+        flt = _last_filter()
+        try:
+            notes.append(ai.score_filtered(flt["terms"], flt["categories"], ids=ids))
+        except Exception as e:
+            notes.append(f"Scoring problem: {e}")
+    rep = finder.run_update(scorer=scorer)
+    failed = [k for k, v in rep["per_source"].items() if isinstance(v, str)]
+    msg = f"Updated {rep['updated']}, closed {rep['closed']}, reopened {rep['reopened']}, new {rep['new']}."
+    return " ".join([msg, *notes] + ([f"Failed: {', '.join(failed)}."] if failed else []))
+
+
+@app.post("/update")
+def update_postings():
+    run_bg("update", _do_update)
     return back("/")
 
 

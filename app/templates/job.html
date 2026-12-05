@@ -1,5 +1,6 @@
 {% extends "base.html" %}{% block body %}
 <h2>{{ job.title }} <small>· {{ job.company }} · {{ job.location }}</small></h2>
+{% if job.closed_at %}<p class="card bad">Posting closed: its source stopped listing it on {{ job.closed_at[:10] }}.</p>{% endif %}
 <p><a href="{{ job.url }}" target="_blank">Posting</a> · source {{ job.source }} · status <b>{{ job.status }}</b>
 {% if job.fit_score is not none %} · fit <b>{{ job.fit_score }}</b>{% endif %}</p>
 {% if job.fit_summary %}<p class="card">{{ job.fit_summary }}</p>{% endif %}

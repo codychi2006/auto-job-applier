@@ -29,10 +29,7 @@ def passes_filters(job: dict, profile: dict) -> bool:
     return True
 
 
-def run_find(client=None, scorer=None, list_fetcher=lists.fetch_all,
-             company_fetcher=careers_page.fetch) -> dict:
-    client = client or PoliteClient()
-    profile = db.get_profile()
+def _collect(client, list_fetcher, company_fetcher) -> dict:
     results: dict = {}
     for co in db.list_companies():
         try:
@@ -40,6 +37,15 @@ def run_find(client=None, scorer=None, list_fetcher=lists.fetch_all,
         except Exception as e:
             results[co["name"]] = e
     results.update(list_fetcher(client))
+    return results
+
+
+def run_find(client=None, scorer=None, list_fetcher=lists.fetch_all,
+             company_fetcher=careers_page.fetch, results=None) -> dict:
+    client = client or PoliteClient()
+    profile = db.get_profile()
+    if results is None:
+        results = _collect(client, list_fetcher, company_fetcher)
 
     report = {"new": 0, "per_source": {}}
     new_ids = []
@@ -62,3 +68,48 @@ def run_find(client=None, scorer=None, list_fetcher=lists.fetch_all,
     if scorer and new_ids:
         scorer(new_ids)
     return report
+
+
+UNCOVERED_LIMIT = 100
+
+
+def run_update(client=None, scorer=None, list_fetcher=lists.fetch_all, company_fetcher=careers_page.fetch,
+               page_fetcher=careers_page.fetch_one) -> dict:
+    """Refresh stored jobs from their sources, close ones no longer listed, then add new ones like Find."""
+    from .sources.base import is_blocked
+    client = client or PoliteClient()
+    results = _collect(client, list_fetcher, company_fetcher)
+    counts = {"updated": 0, "closed": 0, "reopened": 0}
+    covered: set[str] = set()
+    for name, jobs in results.items():
+        if isinstance(jobs, Exception) or not jobs:
+            continue  # a failed or empty feed proves nothing about what closed
+        by_source: dict[str, set] = {}
+        for job in jobs:
+            by_source.setdefault(job["source"], set()).add(str(job["external_id"]))
+            r = db.update_posting(job["source"], job["external_id"], job)
+            if r in ("updated", "reopened"):
+                counts[r] += 1
+        for source, keep in by_source.items():
+            covered.add(source)
+            counts["closed"] += db.close_jobs(source, keep)
+    checked = 0
+    for row in db.list_jobs(limit=100000):
+        if checked >= UNCOVERED_LIMIT:
+            break
+        if row["source"] in covered or row["closed_at"] or not row["url"] or is_blocked(row["url"]):
+            continue
+        checked += 1
+        try:
+            found = page_fetcher(row["url"], client)
+        except Exception as e:
+            if any(f"HTTP {code}" in str(e) for code in (404, 410)):
+                db.close_job(row["id"])
+                counts["closed"] += 1
+            continue
+        if found:
+            r = db.update_posting(row["source"], row["external_id"], {**found, "url": row["url"]})
+            if r in ("updated", "reopened"):
+                counts[r] += 1
+    report = run_find(client=client, scorer=scorer, results=results)
+    return {**counts, "new": report["new"], "per_source": report["per_source"]}

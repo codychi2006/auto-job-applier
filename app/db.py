@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     fingerprint TEXT, url_key TEXT,
     status TEXT DEFAULT 'new',
     fit_score INTEGER, fit_summary TEXT, scored_resume_id INTEGER, pre_score INTEGER, prep_error TEXT,
-    term TEXT, category TEXT, job_type TEXT, interest_score INTEGER, interest_summary TEXT,
+    term TEXT, category TEXT, job_type TEXT, interest_score INTEGER, interest_summary TEXT, closed_at TEXT,
     apply_mode TEXT DEFAULT 'auto',
     notes TEXT, applied_at TEXT,
     UNIQUE(source, external_id)
@@ -88,7 +88,8 @@ MIGRATIONS = [("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jo
               ("jobs", "prep_error", "TEXT"), ("experiences", "resume_id", "INTEGER"),
               ("resumes", "replaced_at", "TEXT"), ("resumes", "replaced_from", "TEXT"),
               ("jobs", "term", "TEXT"), ("jobs", "category", "TEXT"), ("jobs", "job_type", "TEXT"),
-              ("jobs", "interest_score", "INTEGER"), ("jobs", "interest_summary", "TEXT")]
+              ("jobs", "interest_score", "INTEGER"), ("jobs", "interest_summary", "TEXT"),
+              ("jobs", "closed_at", "TEXT")]
 INDEXES = """
 CREATE INDEX IF NOT EXISTS jobs_fp ON jobs(fingerprint);
 CREATE INDEX IF NOT EXISTS jobs_urlkey ON jobs(url_key);
@@ -194,8 +195,15 @@ def season_clause(terms) -> tuple[str, list]:
     return sql, [f"%,{t},%" for t in terms]
 
 
-def list_jobs(status=None, q=None, min_score=None, limit=500, terms=None, categories=None, sort="fit"):
+KEEP_VISIBLE = ("applied", "interviewing", "offer")  # never hidden, even when the posting closed
+
+
+def list_jobs(status=None, q=None, min_score=None, limit=500, terms=None, categories=None, sort="fit",
+              show_closed=False):
     sql, args = "SELECT * FROM jobs WHERE 1=1", []
+    if not show_closed:
+        sql += f" AND (closed_at IS NULL OR status IN ({', '.join('?' for _ in KEEP_VISIBLE)}))"
+        args += list(KEEP_VISIBLE)
     if status:
         sql += " AND status=?"
         args.append(status)
@@ -241,6 +249,48 @@ def update_job(job_id: int, **fields) -> None:
                       (*fields.values(), job_id))
 
 
+_POSTING_FIELDS = ("title", "location", "description", "url", "apply_url", "posted_at")
+
+
+def update_posting(source: str, external_id: str, job: dict) -> str | None:
+    """Refresh a stored job from its source. Returns 'updated', 'reopened', 'same', or None if not stored."""
+    from .classify import classify
+    with db() as c:
+        row = c.execute("SELECT * FROM jobs WHERE source=? AND external_id=?", (source, str(external_id))).fetchone()
+        if row is None:
+            return None
+        new = {k: job.get(k) for k in _POSTING_FIELDS if job.get(k) not in (None, "")}
+        new.update(classify({**dict(row), **new}))
+        changes = {k: v for k, v in new.items() if (row[k] or "") != (v or "")}
+        if "description" in changes:
+            changes["scored_resume_id"] = None  # requirements changed: score again
+        result = "updated" if changes else "same"
+        if row["closed_at"]:
+            changes["closed_at"] = None
+            result = "reopened"
+        if changes:
+            c.execute(f"UPDATE jobs SET {', '.join(k + '=?' for k in changes)} WHERE id=?",
+                      (*changes.values(), row["id"]))
+        return result
+
+
+def close_job(job_id: int) -> None:
+    with db() as c:
+        c.execute("UPDATE jobs SET closed_at=? WHERE id=? AND closed_at IS NULL", (now(), job_id))
+
+
+def close_jobs(source: str, keep_ids: set) -> int:
+    """Mark jobs of `source` that its feed no longer lists as closed."""
+    keep = {str(k) for k in keep_ids}
+    with db() as c:
+        rows = c.execute("SELECT id, external_id FROM jobs WHERE source=? AND closed_at IS NULL",
+                         (source,)).fetchall()
+        gone = [r["id"] for r in rows if str(r["external_id"]) not in keep]
+        for i in gone:
+            c.execute("UPDATE jobs SET closed_at=? WHERE id=?", (now(), i))
+    return len(gone)
+
+
 def clear_scored_marks(interest_too: bool = False) -> None:
     with db() as c:
         c.execute("UPDATE jobs SET scored_resume_id=NULL")
@@ -249,7 +299,7 @@ def clear_scored_marks(interest_too: bool = False) -> None:
 
 
 def count_filtered(terms=None, categories=None, statuses=("new", "saved"), scored_resume_id=None) -> int:
-    sql, args = "SELECT COUNT(*) FROM jobs WHERE 1=1", []
+    sql, args = "SELECT COUNT(*) FROM jobs WHERE closed_at IS NULL", []
     if statuses:
         sql += f" AND status IN ({', '.join('?' for _ in statuses)})"
         args += list(statuses)
