@@ -1,0 +1,99 @@
+"""Shared helpers for job sources: normalization, blocking rules and a polite HTTP client."""
+import hashlib
+import html
+import json
+import re
+import time
+from urllib.parse import urlparse
+
+import httpx
+from bs4 import BeautifulSoup
+
+from ..config import BLOCKED_DOMAINS, HOST_DELAY, HTTP_TIMEOUT, USER_AGENT
+
+# A Job is a plain dict with keys:
+# source, external_id, title, company, location, remote, url, apply_url, description, posted_at
+
+
+class SourceError(Exception):
+    pass
+
+
+class BlockedDomainError(SourceError):
+    pass
+
+
+_STOP = {"inc", "llc", "corp", "corporation", "ltd", "the", "co"}
+
+
+def _norm(s: str) -> str:
+    words = re.sub(r"[^a-z0-9 ]+", " ", (s or "").lower()).split()
+    return " ".join(w for w in words if w not in _STOP)
+
+
+def fingerprint(company: str, title: str, location: str) -> str:
+    key = "|".join(_norm(x) for x in (company, title, location))
+    return hashlib.sha1(key.encode()).hexdigest()
+
+
+def is_blocked(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return any(host == d or host.endswith("." + d) for d in BLOCKED_DOMAINS)
+
+
+def html_to_text(raw: str) -> str:
+    if not raw:
+        return ""
+    soup = BeautifulSoup(html.unescape(raw), "html.parser")
+    return re.sub(r"\n{3,}", "\n\n", soup.get_text("\n")).strip()
+
+
+def make_job(**kw) -> dict:
+    job = {"source": "", "external_id": "", "title": "", "company": "", "location": "",
+           "remote": False, "url": "", "apply_url": None, "description": "", "posted_at": None}
+    job.update(kw)
+    job["external_id"] = str(job["external_id"])
+    job["title"] = (job["title"] or "").strip()
+    job["location"] = (job["location"] or "").strip()
+    if not job["remote"] and "remote" in job["location"].lower():
+        job["remote"] = True
+    job["fingerprint"] = fingerprint(job["company"], job["title"], job["location"])
+    return job
+
+
+class PoliteClient:
+    """httpx wrapper: one host at a time, spaced by `delay` seconds, never touches blocked domains."""
+
+    def __init__(self, transport=None, delay: float = HOST_DELAY, sleep=time.sleep, clock=time.monotonic):
+        self._http = httpx.Client(timeout=HTTP_TIMEOUT, follow_redirects=True, transport=transport,
+                                  headers={"User-Agent": USER_AGENT})
+        self._delay, self._sleep, self._clock = delay, sleep, clock
+        self._last: dict[str, float] = {}
+
+    def _get(self, url: str) -> httpx.Response:
+        if is_blocked(url):
+            raise BlockedDomainError(f"Not fetching {urlparse(url).hostname}: that site forbids automated access")
+        host = urlparse(url).hostname or ""
+        if host in self._last:
+            wait = self._delay - (self._clock() - self._last[host])
+            if wait > 0:
+                self._sleep(wait)
+        try:
+            resp = self._http.get(url)
+        except httpx.HTTPError as e:
+            raise SourceError(f"{host}: {e.__class__.__name__}") from e
+        finally:
+            self._last[host] = self._clock()
+        if resp.status_code >= 400:
+            raise SourceError(f"{host}: HTTP {resp.status_code}")
+        return resp
+
+    def get_text(self, url: str) -> str:
+        return self._get(url).text
+
+    def get_json(self, url: str):
+        resp = self._get(url)
+        try:
+            return resp.json()
+        except (json.JSONDecodeError, ValueError) as e:
+            raise SourceError(f"{urlparse(url).hostname}: response was not JSON") from e
