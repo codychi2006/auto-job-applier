@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     fingerprint TEXT, url_key TEXT,
     status TEXT DEFAULT 'new',
     fit_score INTEGER, fit_summary TEXT, scored_resume_id INTEGER, pre_score INTEGER, prep_error TEXT,
+    term TEXT, category TEXT, job_type TEXT, interest_score INTEGER, interest_summary TEXT,
     apply_mode TEXT DEFAULT 'auto',
     notes TEXT, applied_at TEXT,
     UNIQUE(source, external_id)
@@ -85,7 +86,9 @@ def db():
 
 MIGRATIONS = [("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jobs", "pre_score", "INTEGER"),
               ("jobs", "prep_error", "TEXT"), ("experiences", "resume_id", "INTEGER"),
-              ("resumes", "replaced_at", "TEXT"), ("resumes", "replaced_from", "TEXT")]
+              ("resumes", "replaced_at", "TEXT"), ("resumes", "replaced_from", "TEXT"),
+              ("jobs", "term", "TEXT"), ("jobs", "category", "TEXT"), ("jobs", "job_type", "TEXT"),
+              ("jobs", "interest_score", "INTEGER"), ("jobs", "interest_summary", "TEXT")]
 INDEXES = """
 CREATE INDEX IF NOT EXISTS jobs_fp ON jobs(fingerprint);
 CREATE INDEX IF NOT EXISTS jobs_urlkey ON jobs(url_key);
@@ -100,6 +103,16 @@ def init_db() -> None:
             if col not in cols:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
         c.executescript(INDEXES)
+        _backfill_classification(c)
+
+
+def _backfill_classification(c) -> None:
+    """Fill season/role/type for rows saved before those columns existed (or by older versions)."""
+    from .classify import classify
+    for r in c.execute("SELECT * FROM jobs WHERE category IS NULL").fetchall():
+        f = classify(r)
+        c.execute("UPDATE jobs SET term=?, category=?, job_type=? WHERE id=?",
+                  (f["term"], f["category"], f["job_type"], r["id"]))
 
 
 # ---- key/value ----
@@ -135,7 +148,8 @@ def save_profile(values: dict) -> None:
 
 # ---- jobs ----
 JOB_COLS = ["source", "external_id", "title", "company", "location", "remote", "url",
-            "apply_url", "description", "posted_at", "fingerprint", "url_key", "apply_mode"]
+            "apply_url", "description", "posted_at", "fingerprint", "url_key", "apply_mode",
+            "term", "category", "job_type"]
 
 
 def upsert_job(job: dict) -> bool:
@@ -144,6 +158,8 @@ def upsert_job(job: dict) -> bool:
     row = {k: job.get(k) for k in JOB_COLS}
     row["remote"] = 1 if job.get("remote") else 0
     row["apply_mode"] = job.get("apply_mode") or "auto"
+    from .classify import classify
+    row.update(classify(row))
     with db() as c:
         if row["fingerprint"] and c.execute("SELECT 1 FROM jobs WHERE fingerprint=?",
                                             (row["fingerprint"],)).fetchone():
