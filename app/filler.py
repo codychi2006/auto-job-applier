@@ -349,6 +349,79 @@ def is_manual(job) -> bool:
     return bool(is_blocked(url) or (dict(job).get("apply_mode") == "manual"))
 
 
+# ---- toolbar on LinkedIn, Handshake, Indeed and Glassdoor pages (see app/onsite.py) ----
+_TOOLBAR_JS = r"""
+(() => {
+  if (window.top !== window || window.__ajaToolbar) return;
+  const hosts = __HOSTS__;
+  const h = location.hostname;
+  if (hosts && !hosts.some(d => h === d || h.endsWith('.' + d))) return;
+  window.__ajaToolbar = true;
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  window.__ajaStatus = t => { const m = document.getElementById('aja-msg'); if (m) m.textContent = t; };
+  const build = () => {
+    if (document.getElementById('aja-bar')) return;
+    const bar = document.createElement('div');
+    bar.id = 'aja-bar';
+    bar.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:2147483647;background:#fff;border:1px solid #888;' +
+      'border-radius:8px;padding:6px 8px;font:13px sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.25);max-width:320px';
+    const btn = (id, label, fn) => { const b = document.createElement('button'); b.id = id; b.type = 'button';
+      b.textContent = label; b.style.cssText = 'margin-right:4px;cursor:pointer';
+      b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); window.__ajaStatus('Working…'); fn(); }); bar.appendChild(b); };
+    btn('aja-fill', 'Fill this step', () => window.ajaFill());
+    btn('aja-add', 'Add this job', () => window.ajaAdd());
+    btn('aja-save', 'Save page', () => window.ajaSave());
+    const msg = document.createElement('div'); msg.id = 'aja-msg'; msg.style.marginTop = '4px'; bar.appendChild(msg);
+    document.body.appendChild(bar);
+  };
+  if (document.body) build(); else document.addEventListener('DOMContentLoaded', build);
+  // When C clicks Next / Review / Submit on a step the app filled, read that step's answers before it goes away.
+  const read = f => {
+    try {
+      if (f.type === 'radio') {
+        const c = document.querySelector(f.selector + ':checked');
+        return c ? clean((c.closest('label') || {}).innerText || c.value) : '';
+      }
+      const el = document.querySelector(f.selector);
+      if (!el) return null;
+      if (f.type === 'checkbox') return el.checked ? 'Yes' : '';
+      if (el.tagName === 'SELECT') return el.value === '' ? '' : clean(el.options[el.selectedIndex].text);
+      return el.value;
+    } catch (e) { return null; }
+  };
+  document.addEventListener('click', e => {
+    const fields = window.__ajaFields;
+    if (!fields || !e.target.closest) return;
+    const b = e.target.closest('button, [role=button], input[type=submit]');
+    if (!b || b.closest('#aja-bar')) return;
+    const text = clean(b.tagName === 'INPUT' ? b.value : (b.innerText || b.getAttribute('aria-label')));
+    if (!/^(next|continue|review|submit)\b/i.test(text)) return;
+    const root = document.querySelector('[data-aja-root]');
+    if (root && !root.contains(b)) return;
+    const values = {};
+    for (const f of fields) { const v = read(f); if (v !== null) values[f.selector] = v; }
+    window.__ajaFields = null;
+    window.ajaNext(values);
+  }, true);
+})();
+"""
+
+
+def toolbar_script(hosts: list[str] | None) -> str:
+    """The init script for the in-page toolbar. hosts=None shows it on every page (tests)."""
+    import json
+    return _TOOLBAR_JS.replace("__HOSTS__", json.dumps(hosts))
+
+
+def mark_for_review(page, selectors) -> None:
+    for sel in selectors:
+        try:
+            page.eval_on_selector(sel, "e => { e.style.outline = '3px solid #ffcc00'; "
+                                       "e.title = 'Check this before you continue'; }")
+        except Exception:
+            pass
+
+
 # ---- visible browser, owned by one worker thread (Playwright sync objects are thread-bound) ----
 def _default_launcher(p, profile_dir: str):
     try:
@@ -363,8 +436,13 @@ def _default_launcher(p, profile_dir: str):
 class BrowserSession:
     """Runs every browser action on one thread. Relaunches the browser if it was closed or failed to start."""
 
-    def __init__(self, launcher=_default_launcher):
+    def __init__(self, launcher=_default_launcher, assistant=None, hosts="default"):
         self._launcher = launcher
+        self._assistant = assistant  # onsite.OnsiteAssistant: handles the toolbar's buttons
+        if hosts == "default":
+            from .onsite import ONSITE_HOSTS
+            hosts = ONSITE_HOSTS
+        self._hosts = hosts
         self._q: queue.Queue = queue.Queue()
         self._pages: dict[int, object] = {}
         self._closed = True
@@ -381,7 +459,11 @@ class BrowserSession:
             with sync_playwright() as p:
                 ctx = None
                 while True:
-                    fn, fut = self._q.get()
+                    try:
+                        fn, fut = self._q.get(timeout=0.25)
+                    except queue.Empty:
+                        self._pump(ctx)
+                        continue
                     if fn is None:
                         break
                     try:
@@ -390,6 +472,7 @@ class BrowserSession:
                             ctx = self._launcher(p, str(data_dir() / "browser"))
                             self._closed = False
                             ctx.on("close", self._mark_closed)
+                            self._install(ctx)
                         fut.set_result(fn(ctx))
                     except Exception as e:
                         fut.set_exception(e)
@@ -401,6 +484,41 @@ class BrowserSession:
                 _, fut = self._q.get_nowait()
                 if fut:
                     fut.set_exception(e)
+
+    def _pump(self, ctx) -> None:
+        """Sync Playwright only delivers toolbar clicks while this thread is inside a Playwright call."""
+        if self._assistant is None or ctx is None or self._closed:
+            return
+        try:
+            pages = ctx.pages
+            if pages:
+                pages[0].wait_for_timeout(1)
+        except Exception:
+            pass
+
+    def _install(self, ctx) -> None:
+        a = self._assistant
+        if a is None:
+            return
+        script = toolbar_script(self._hosts)
+        ctx.expose_binding("ajaFill", lambda source: a.fill(source["page"]))
+        ctx.expose_binding("ajaAdd", lambda source: a.add(source["page"]))
+        ctx.expose_binding("ajaSave", lambda source: a.save(source["page"]))
+        ctx.expose_binding("ajaNext", lambda source, values: a.next(source["page"], values))
+        ctx.add_init_script(script)
+        for pg in ctx.pages:  # pages already open when the browser started
+            try:
+                pg.evaluate(script)
+            except Exception:
+                pass
+
+    def open_site(self, url: str) -> None:
+        """Open a page C asked for (LinkedIn or Handshake jobs) in a new tab."""
+        def go(ctx):
+            page = ctx.new_page()
+            page.goto(url, wait_until="domcontentloaded")
+            page.bring_to_front()
+        self.call(go)
 
     def alive(self) -> bool:
         return self._thread.is_alive() and self._fatal is None
@@ -477,5 +595,6 @@ _session: BrowserSession | None = None
 def session() -> BrowserSession:
     global _session
     if _session is None or not _session.alive():
-        _session = BrowserSession()
+        from .onsite import OnsiteAssistant
+        _session = BrowserSession(assistant=OnsiteAssistant(session_getter=session))
     return _session

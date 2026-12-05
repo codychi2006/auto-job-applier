@@ -2,8 +2,12 @@
 
 Nothing here fetches or browses those sites. It reads the page C is looking at when C presses a button.
 """
+import dataclasses
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 
 from bs4 import BeautifulSoup
@@ -194,3 +198,164 @@ def safe_lookup(lookup):
             except Exception:
                 return Lookup(None, rule_kind(label, ftype), None, False)
     return go
+
+
+def learn_step(state: StepState | None, values: dict) -> int:
+    """C clicked Next on a step the app filled: record what's in each field under the answer-memory rules."""
+    if state is None:
+        return 0
+    from . import answers
+    n = 0
+    for q in state.plan.questions:
+        sel = q.field.selector
+        if q.no_memory or sel not in values:
+            continue
+        v, lk = _norm(values[sel]), q.lookup
+        label, ftype = q.field.label, q.field.field_type
+        if lk is not None and lk.auto and lk.answer:
+            action = "auto" if v == _norm(lk.answer) else ("changed" if v else "cancelled")
+            answers.record(label, ftype, v or lk.answer, action, state.job_id, lk.question_id)
+        elif not v:
+            if lk is None or not lk.question_id or sel not in state.filled:
+                continue
+            answers.record(label, ftype, lk.answer or "", "cancelled", state.job_id, lk.question_id)
+        elif lk is None or lk.question_id is None:
+            answers.record(label, ftype, v, "new", state.job_id, None, kind=lk.kind if lk else None)
+        else:
+            action = "confirmed" if v == _norm(lk.answer) else "changed"
+            answers.record(label, ftype, v, action, state.job_id, lk.question_id)
+        n += 1
+    return n
+
+
+def _default_lookup(label, ftype):
+    from . import answers
+    return answers.lookup(label, ftype)
+
+
+class OnsiteAssistant:
+    """Handles the toolbar's buttons. Each handler is called on the browser thread, so it returns at once and
+    does its work on a worker thread; page access goes back through session.call()."""
+
+    def __init__(self, session_getter, lookup=_default_lookup, profile=None):
+        self._session = session_getter
+        self._lookup = safe_lookup(lookup)
+        self._profile = profile or db.get_profile
+        self._steps: dict[int, StepState] = {}
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _spawn(fn, *args):
+        threading.Thread(target=fn, args=args, daemon=True).start()
+
+    def _status(self, page, text: str) -> None:
+        try:
+            self._session().call(lambda ctx: page.evaluate("t => window.__ajaStatus && window.__ajaStatus(t)", text))
+        except Exception:
+            pass
+
+    def fill(self, page):
+        self._spawn(self._fill, page)
+
+    def add(self, page):
+        self._spawn(self._add, page)
+
+    def save(self, page):
+        self._spawn(self._save, page)
+
+    def next(self, page, values):
+        with self._lock:
+            state = self._steps.pop(id(page), None)
+        self._spawn(self._learn, page, state, dict(values or {}))
+
+    # ---- workers ----
+    def _fill(self, page):
+        from . import filler
+        try:
+            s = self._session()
+
+            def scan(ctx):
+                root = page.evaluate(filler.ROOT_JS)
+                return root, filler.scan_form(page, root), page.url, page.content()
+            root, fields, url, html = s.call(scan)
+            if not fields:
+                return self._status(page, "No form found on this page. Click Easy Apply (or Apply) first.")
+            job = extract_job(url, html)
+            job_id = add_job(job).job_id if job else None
+            plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None)
+            pending = [q for q in plan.questions if not q.no_memory]
+            if pending:
+                from . import ai
+                with ThreadPoolExecutor(max_workers=ai.parallel_limit()) as pool:
+                    for q, lk in zip(pending, pool.map(lambda q: self._lookup(q.field.label, q.field.field_type),
+                                                       pending)):
+                        q.lookup = lk
+            with self._lock:
+                prev = self._steps.get(id(page))
+            if prev is not None and prev.plan is not None:
+                same = {q.field.selector for q in prev.plan.questions} | set(prev.plan.known)
+                if not same & ({q.field.selector for q in plan.questions} | set(plan.known)):
+                    prev = None  # a different step
+            marks = highlight_selectors(plan)
+            ask = [{"selector": q.field.selector, "type": q.field.field_type}
+                   for q in plan.questions if not q.no_memory]
+
+            def put(ctx):
+                current = filler.read_values(page, [f for f in fields])
+                values = step_values(plan, current, prev)
+                # fill() also types plan.known; only the chosen values may be typed here
+                filler.fill(page, dataclasses.replace(plan, known={}), values)
+                filler.mark_for_review(page, marks)
+                page.evaluate("f => { window.__ajaFields = f; }", ask)
+                return values
+            values = s.call(put)
+            with self._lock:
+                filled = dict(prev.filled) if prev else {}
+                filled.update(values)
+                self._steps[id(page)] = StepState(job_id, plan, filled)
+            if job_id:
+                row = db.get_job(job_id)
+                if row and row["status"] in ("new", "saved"):
+                    db.update_job(job_id, status="ready")
+            need = len(marks)
+            self._status(page, f"Filled {len(values)}." + (f" {need} need you (yellow)." if need else "")
+                         + " Click Next yourself; your answers are remembered.")
+        except Exception as e:
+            self._status(page, f"Couldn't fill this step: {e}")
+
+    def _add(self, page):
+        try:
+            url, html = self._session().call(lambda ctx: (page.url, page.content()))
+            job = extract_job(url, html)
+            if job is None:
+                return self._status(page, "Couldn't read a job on this page.")
+            r = add_job(job)
+            if r.already_known:
+                msg = f"Already had this job (from {r.known_source})."
+            elif r.created:
+                msg = f"Added: {job['title']} at {job['company'] or 'unknown company'}."
+            else:
+                msg = "Already saved."
+            self._status(page, msg)
+        except Exception as e:
+            self._status(page, f"Couldn't add this job: {e}")
+
+    def _save(self, page):
+        try:
+            url, html = self._session().call(lambda ctx: (page.url, page.content()))
+            from .config import data_dir
+            d = data_dir() / "page-samples"
+            d.mkdir(parents=True, exist_ok=True)
+            path = d / f"{site_for(url) or 'page'}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.html"
+            path.write_text(html, encoding="utf-8")
+            self._status(page, f"Saved to {path}")
+        except Exception as e:
+            self._status(page, f"Couldn't save the page: {e}")
+
+    def _learn(self, page, state, values):
+        try:
+            n = learn_step(state, values)
+            if n:
+                self._status(page, f"Remembered {n} answer{'s' if n != 1 else ''}.")
+        except Exception as e:
+            self._status(page, f"Couldn't save your answers: {e}")

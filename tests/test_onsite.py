@@ -153,3 +153,78 @@ def test_scan_scoped_to_dialog():
         assert "Search jobs" not in labels and "First name" in labels and len(labels) == 5
         assert "Search jobs" in [f.label for f in filler.scan_form(page)]
         b.close()
+
+
+# ---- learning on Next ----
+def _q(tmp_db, text, answer, streak=0, auto=0, kind="short"):
+    from app import answers
+    with tmp_db.db() as c:
+        cur = c.execute("INSERT INTO questions(norm_text, text, kind, answer, confirm_streak, auto, updated_at) "
+                        "VALUES(?,?,?,?,?,?,?)", (answers.normalize(text), text, kind, answer, streak, auto, tmp_db.now()))
+        return cur.lastrowid
+
+
+def _row(tmp_db, qid):
+    with tmp_db.db() as c:
+        return c.execute("SELECT * FROM questions WHERE id=?", (qid,)).fetchone()
+
+
+def _actions(tmp_db):
+    with tmp_db.db() as c:
+        return [r["action"] for r in c.execute("SELECT action FROM question_log ORDER BY id")]
+
+
+def _state(fields, lookups, filled=None):
+    from app import onsite
+    return onsite.StepState(1, _plan(fields, lookups, profile={}), filled or {})
+
+
+def test_learn_confirm_and_change(tmp_db):
+    from app import onsite
+    a = _q(tmp_db, "Authorized?", "Yes", streak=1)
+    b = _q(tmp_db, "Pronouns", "he/him", streak=2)
+    st = _state([F("#a", "Authorized?", "select", options=["Yes", "No"]), F("#b", "Pronouns", "text")],
+                {"Authorized?": Lookup(a, "short", "Yes", False), "Pronouns": Lookup(b, "short", "he/him", False)},
+                {"#a": "Yes", "#b": "he/him"})
+    assert onsite.learn_step(st, {"#a": "Yes", "#b": "they/them"}) == 2
+    assert _row(tmp_db, a)["confirm_streak"] == 2
+    assert _row(tmp_db, b)["confirm_streak"] == 0 and _row(tmp_db, b)["answer"] == "they/them"
+
+
+def test_learn_new_question(tmp_db):
+    from app import onsite
+    st = _state([F("#w", "Why us?", "textarea")], {"Why us?": Lookup(None, "writing", None, False)})
+    assert onsite.learn_step(st, {"#w": "Because"}) == 1
+    with tmp_db.db() as c:
+        r = c.execute("SELECT * FROM questions").fetchone()
+    assert (r["text"], r["answer"], r["kind"]) == ("Why us?", "Because", "writing")
+
+
+def test_learn_cleared_saved_answer_is_cancelled(tmp_db):
+    from app import onsite
+    a = _q(tmp_db, "Pronouns", "he/him", streak=2)
+    st = _state([F("#b", "Pronouns", "text")], {"Pronouns": Lookup(a, "short", "he/him", False)}, {"#b": "he/him"})
+    onsite.learn_step(st, {"#b": ""})
+    assert _actions(tmp_db) == ["cancelled"] and _row(tmp_db, a)["confirm_streak"] == 0
+
+
+def test_learn_empty_new_question_skipped_and_none_state(tmp_db):
+    from app import onsite
+    st = _state([F("#w", "Why us?", "textarea")], {})
+    assert onsite.learn_step(st, {"#w": ""}) == 0
+    assert onsite.learn_step(None, {"#w": "x"}) == 0
+    assert _actions(tmp_db) == []
+
+
+def test_learn_never_records_unlabelled(tmp_db):
+    from app import onsite
+    st = _state([F('input[name="x1"]', "x1", "text", labelled=False)], {})
+    assert onsite.learn_step(st, {'input[name="x1"]': "hello"}) == 0
+
+
+def test_learn_auto_answer(tmp_db):
+    from app import onsite
+    a = _q(tmp_db, "Sponsorship?", "No", streak=3, auto=1)
+    st = _state([F("#s", "Sponsorship?", "text")], {"Sponsorship?": Lookup(a, "short", "No", True)}, {"#s": "No"})
+    onsite.learn_step(st, {"#s": "No"})
+    assert _actions(tmp_db) == ["auto"]
