@@ -419,3 +419,32 @@ def questions_edit(qid: int, answer: str = Form(...)):
 def questions_delete(qid: int):
     answers.delete(qid)
     return back("/questions")
+
+
+# ---- quick lane ----
+def quick_queue(min_score: int) -> list:
+    jobs = db.list_jobs(min_score=min_score, limit=5000)
+    return [j for j in jobs if j["status"] in ("new", "saved") and not filler.is_manual(j)]
+
+
+@app.get("/quick", response_class=HTMLResponse)
+def quick_page(request: Request, min_score: str = ""):
+    ms = int(min_score) if min_score.isdigit() else int(db.get_setting("quick_min_score", "70"))
+    batch = db.get_setting("quick_batch", "5")
+    return page(request, "quick.html", queue=quick_queue(ms), min_score=ms, batch=batch)
+
+
+@app.post("/quick/next", response_class=HTMLResponse)
+def quick_next(request: Request, min_score: str = Form("70"), batch: str = Form("5")):
+    ms = int(min_score) if min_score.isdigit() else 70
+    n = max(1, min(int(batch) if batch.isdigit() else 5, 10))
+    db.set_setting("quick_min_score", str(ms))
+    db.set_setting("quick_batch", str(n))
+    profile, opened = db.get_profile(), []
+    for job in quick_queue(ms)[:n]:
+        plan = filler.session().open_job(job, profile, _lookup)
+        PLANS[job["id"]] = plan
+        opened.append((job, plan))
+    if not opened:
+        return _error(request, "No jobs in the queue at that score. Lower the minimum or find more jobs.")
+    return page(request, "questions_before.html", jobs=opened, cover=None)
