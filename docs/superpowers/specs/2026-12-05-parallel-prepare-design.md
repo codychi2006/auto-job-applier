@@ -8,7 +8,7 @@ Today the quick lane opens up to 10 jobs strictly in sequence. For each job it l
 
 ## Goals
 
-- One pipeline prepares a batch of 1–10 jobs in the background. It opens each job as a tab in the one browser. The Claude lookups for unfamiliar questions run in parallel, up to a concurrency limit.
+- One pipeline keeps n jobs (1–10) preparing or waiting for review in the background, pulling more from the quick queue as C finishes reviews (see call 2). It opens each job as a tab in the one browser. The Claude lookups for unfamiliar questions run in parallel, up to a concurrency limit.
 - As soon as a form's lookups finish, the app types everything it can into that form. That covers:
   - profile fields;
   - auto answers (confirmed 3 times or more);
@@ -65,7 +65,7 @@ Two other states can end a job:
 - **manual**: a blocked site or a redirect to one. The tab is opened for C and nothing is typed.
 - **error**: carries the reason, for example "page didn't load" or "the tab was closed".
 
-The batch holds its jobs in order, each with a state, a FillPlan and an error message. There is one active batch at a time (see call 2).
+The batch holds its jobs in order, each with a state, a FillPlan and an error message. There is one active run at a time (see call 2).
 
 ### Entry points
 
@@ -117,10 +117,16 @@ Saving a review then works as follows:
 ## Calls made after the builder check (mine, for C to check)
 
 1. **Select, radio and checkbox "confirm" answers are not typed in ahead of time.** These fields usually can't be cleared back to blank, so a value typed in early could get submitted unseen. Instead they are pre-selected on the review page and typed in only when the review is saved. Text fields and text areas are prefilled as described above.
-2. **Batch lifecycle.**
-   - A new batch is refused until every job in the current one is done, manual or error.
-   - The Review page has a "Close batch" button that drops whatever is left. The tabs stay open, and you can prepare those jobs again later.
-   - Jobs in the active batch are left out of the quick lane's queue, so "Open next N" never picks them twice.
+2. **Rolling queue instead of fixed batches (C's call).** "Always be working on n applications as long as there are more than n."
+   - Starting the quick lane starts a run with a size n (1–10, the existing batch setting) and the quick lane's minimum score.
+   - The run keeps n applications in progress at once. A slot frees when C saves that form's review: the form is filled and waits in its tab for C to submit. The next job from the quick queue then starts preparing in that slot.
+   - A job that turns out to be manual or fails to open doesn't use a slot. It goes to a "For later" list, and the next job takes its place.
+     - Manual jobs keep `apply_mode = manual`.
+     - Errors are stored with their reason in a new `prep_error` column, so the list survives a restart.
+     - The quick queue skips jobs with a `prep_error` until C clicks "Try again" on the For later list.
+   - The run ends when the queue is empty, or when C clicks "Stop". Stop prepares nothing new, but forms already ready stay reviewable.
+   - Jobs in the run are left out of the quick queue, so no job is picked twice.
+   - The job page's single Prepare joins the run if one is active. Otherwise it starts a run of size 1 that ends after that job.
 3. **Answers carry forward within a batch.**
    - After C saves a form's review, the app re-checks every form not yet reviewed against answer memory. This uses no Claude calls.
    - Anything that is now known gets typed into those forms. This includes changes C just made. Text fields get the new value, and the rule in call 1 still holds.
