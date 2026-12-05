@@ -28,13 +28,22 @@ def site_for(url: str) -> str | None:
     return None
 
 
-def external_id_for(site: str, url: str) -> str:
+def job_id_in_url(url: str) -> str | None:
+    """The site's own job id, when the URL clearly names one (not an apply step's URL)."""
     p = urlparse(url)
     q = parse_qs(p.query)
-    for key in ("currentJobId", "jk", "jobListingId"):
+    for key in ("currentJobId", "jk", "jobListingId", "jl"):
         if q.get(key):
             return q[key][0]
-    m = re.search(r"/jobs?/(?:view/)?(\d+)", p.path) or re.search(r"(\d{4,})", p.path)
+    m = re.search(r"/jobs?/(?:view/)?(\d+)", p.path)
+    return m.group(1) if m else None
+
+
+def external_id_for(site: str, url: str) -> str:
+    found = job_id_in_url(url)
+    if found:
+        return found
+    m = re.search(r"(\d{4,})", urlparse(url).path)
     return m.group(1) if m else (url_key(url) or url)
 
 
@@ -71,8 +80,10 @@ def _from_page(site: str, soup) -> dict:
     return {"title": title, "company": company, "location": loc, "description": desc}
 
 
-def extract_job(url: str, html: str) -> dict | None:
-    """The job on the page C has open, as a make_job dict, or None if it can't be read."""
+def extract_job(url: str, html: str, strict: bool = False) -> dict | None:
+    """The job on the page C has open, as a make_job dict, or None if it can't be read.
+    strict: only when the URL names a job id or the page has JobPosting data (so an apply step's page,
+    such as Indeed's smartapply, isn't mistaken for a job)."""
     site = site_for(url)
     if not site:
         return None
@@ -84,6 +95,8 @@ def extract_job(url: str, html: str) -> dict | None:
         found = []
     data = {"title": found[0]["title"], "company": found[0]["company"], "location": found[0]["location"],
             "description": found[0]["description"], "remote": found[0]["remote"]} if found else {}
+    if strict and not found and not job_id_in_url(url):
+        return None
     page = _from_page(site, soup)
     for k, v in page.items():
         if not data.get(k):
@@ -149,6 +162,7 @@ class StepState:
     job_id: int
     plan: object          # filler.FillPlan
     filled: dict          # selector -> value the app typed in
+    recorded: dict = dataclasses.field(default_factory=dict)  # selector -> value already saved to memory
 
 
 def _norm(v) -> str:
@@ -168,10 +182,6 @@ def step_values(plan, current: dict, prev: StepState | None) -> dict:
     before = prev.filled if prev else {}
     out = {}
     for sel, value in wanted.items():
-        if types.get(sel) in ("radio", "checkbox"):  # their state isn't read back: set them once only
-            if sel not in before:
-                out[sel] = value
-            continue
         now = _norm(current.get(sel))
         if not now or (sel in before and now == _norm(before[sel])):
             out[sel] = value
@@ -201,7 +211,8 @@ def safe_lookup(lookup):
 
 
 def learn_step(state: StepState | None, values: dict) -> int:
-    """C clicked Next on a step the app filled: record what's in each field under the answer-memory rules."""
+    """C clicked Next on a step the app filled: record what's in each field under the answer-memory rules.
+    C may click Next again after the site rejects the step: only values that changed since are recorded."""
     if state is None:
         return 0
     from . import answers
@@ -211,8 +222,12 @@ def learn_step(state: StepState | None, values: dict) -> int:
         if q.no_memory or sel not in values:
             continue
         v, lk = _norm(values[sel]), q.lookup
+        if sel in state.recorded and state.recorded[sel] == v:
+            continue
         label, ftype = q.field.label, q.field.field_type
         if lk is not None and lk.auto and lk.answer:
+            if not v and sel not in state.filled:
+                continue  # the app couldn't set it; C did nothing
             action = "auto" if v == _norm(lk.answer) else ("changed" if v else "cancelled")
             answers.record(label, ftype, v or lk.answer, action, state.job_id, lk.question_id)
         elif not v:
@@ -224,6 +239,7 @@ def learn_step(state: StepState | None, values: dict) -> int:
         else:
             action = "confirmed" if v == _norm(lk.answer) else "changed"
             answers.record(label, ftype, v, action, state.job_id, lk.question_id)
+        state.recorded[sel] = v
         n += 1
     return n
 
@@ -242,6 +258,7 @@ class OnsiteAssistant:
         self._lookup = safe_lookup(lookup)
         self._profile = profile or db.get_profile
         self._steps: dict[int, StepState] = {}
+        self._jobs: dict[int, int] = {}  # page -> job, so later apply steps don't look like new jobs
         self._lock = threading.Lock()
 
     @staticmethod
@@ -264,9 +281,7 @@ class OnsiteAssistant:
         self._spawn(self._save, page)
 
     def next(self, page, values):
-        with self._lock:
-            state = self._steps.pop(id(page), None)
-        self._spawn(self._learn, page, state, dict(values or {}))
+        self._spawn(self._learn, page, dict(values or {}))
 
     # ---- workers ----
     def _fill(self, page):
@@ -280,8 +295,12 @@ class OnsiteAssistant:
             root, fields, url, html = s.call(scan)
             if not fields:
                 return self._status(page, "No form found on this page. Click Easy Apply (or Apply) first.")
-            job = extract_job(url, html)
-            job_id = add_job(job).job_id if job else None
+            job = extract_job(url, html, strict=True)
+            if job:
+                job_id = add_job(job).job_id
+                self._jobs[id(page)] = job_id
+            else:
+                job_id = self._jobs.get(id(page))
             plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None)
             pending = [q for q in plan.questions if not q.no_memory]
             if pending:
@@ -301,7 +320,7 @@ class OnsiteAssistant:
                    for q in plan.questions if not q.no_memory]
 
             def put(ctx):
-                current = filler.read_values(page, [f for f in fields])
+                current = filler.read_current(page, fields)
                 values = step_values(plan, current, prev)
                 # fill() also types plan.known; only the chosen values may be typed here
                 filler.fill(page, dataclasses.replace(plan, known={}), values)
@@ -312,7 +331,7 @@ class OnsiteAssistant:
             with self._lock:
                 filled = dict(prev.filled) if prev else {}
                 filled.update(values)
-                self._steps[id(page)] = StepState(job_id, plan, filled)
+                self._steps[id(page)] = StepState(job_id, plan, filled, dict(prev.recorded) if prev else {})
             if job_id:
                 row = db.get_job(job_id)
                 if row and row["status"] in ("new", "saved"):
@@ -352,9 +371,10 @@ class OnsiteAssistant:
         except Exception as e:
             self._status(page, f"Couldn't save the page: {e}")
 
-    def _learn(self, page, state, values):
+    def _learn(self, page, values):
         try:
-            n = learn_step(state, values)
+            with self._lock:  # two quick Next clicks must not record the same answer twice
+                n = learn_step(self._steps.get(id(page)), values)
             if n:
                 self._status(page, f"Remembered {n} answer{'s' if n != 1 else ''}.")
         except Exception as e:

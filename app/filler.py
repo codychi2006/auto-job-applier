@@ -376,19 +376,8 @@ _TOOLBAR_JS = r"""
   };
   if (document.body) build(); else document.addEventListener('DOMContentLoaded', build);
   // When C clicks Next / Review / Submit on a step the app filled, read that step's answers before it goes away.
-  const read = f => {
-    try {
-      if (f.type === 'radio') {
-        const c = document.querySelector(f.selector + ':checked');
-        return c ? clean((c.closest('label') || {}).innerText || c.value) : '';
-      }
-      const el = document.querySelector(f.selector);
-      if (!el) return null;
-      if (f.type === 'checkbox') return el.checked ? 'Yes' : '';
-      if (el.tagName === 'SELECT') return el.value === '' ? '' : clean(el.options[el.selectedIndex].text);
-      return el.value;
-    } catch (e) { return null; }
-  };
+  const read = __READ__;
+  window.__ajaRead = fs => { const o = {}; for (const f of fs) { const v = read(f); if (v !== null) o[f.selector] = v; } return o; };
   document.addEventListener('click', e => {
     const fields = window.__ajaFields;
     if (!fields || !e.target.closest) return;
@@ -398,19 +387,49 @@ _TOOLBAR_JS = r"""
     if (!/^(next|continue|review|submit)\b/i.test(text)) return;
     const root = document.querySelector('[data-aja-root]');
     if (root && !root.contains(b)) return;
-    const values = {};
-    for (const f of fields) { const v = read(f); if (v !== null) values[f.selector] = v; }
-    window.__ajaFields = null;
-    window.ajaNext(values);
+    // __ajaFields stays set: if the site rejects the step, C fixes it and clicks Next again.
+    window.ajaNext(window.__ajaRead(fields));
   }, true);
 })();
+"""
+
+
+# One field's current value as C would answer it ({selector, type} -> text), or null if it isn't on the page.
+# Radios give the checked option's label, checkboxes "Yes" or "", selects the chosen option's text.
+READ_JS = r"""
+(f) => {
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  try {
+    if (f.type === 'radio') {
+      if (!document.querySelector(f.selector)) return null;
+      const c = document.querySelector(f.selector + ':checked');
+      return c ? clean((c.closest('label') || {}).innerText || c.value) : '';
+    }
+    const el = document.querySelector(f.selector);
+    if (!el) return null;
+    if (f.type === 'checkbox') return el.checked ? 'Yes' : '';
+    if (el.tagName === 'SELECT') {
+      const o = el.options[el.selectedIndex];
+      if (!o || el.value === '' || (el.selectedIndex === 0 && /^(select|choose|--|please)/i.test(clean(o.text)))) return '';
+      return clean(o.text);
+    }
+    return el.value;
+  } catch (e) { return null; }
+}
 """
 
 
 def toolbar_script(hosts: list[str] | None) -> str:
     """The init script for the in-page toolbar. hosts=None shows it on every page (tests)."""
     import json
-    return _TOOLBAR_JS.replace("__HOSTS__", json.dumps(hosts))
+    return _TOOLBAR_JS.replace("__HOSTS__", json.dumps(hosts)).replace("__READ__", READ_JS.strip())
+
+
+def read_current(page, fields) -> dict:
+    """What each field holds now, choice fields included (see READ_JS)."""
+    spec = [{"selector": f.selector, "type": f.field_type} for f in fields if f.field_type != "file"]
+    vals = page.evaluate("fs => fs.map(f => [f.selector, (" + READ_JS.strip() + ")(f)])", spec)
+    return {sel: v for sel, v in vals if v is not None}
 
 
 def mark_for_review(page, selectors) -> None:

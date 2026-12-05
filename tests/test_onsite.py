@@ -150,7 +150,7 @@ def test_scan_scoped_to_dialog():
         page.goto((FIX / "easy_apply_step.html").as_uri())
         root = page.evaluate(filler.ROOT_JS)
         labels = [f.label for f in filler.scan_form(page, root)]
-        assert "Search jobs" not in labels and "First name" in labels and len(labels) == 5
+        assert "Search jobs" not in labels and "First name" in labels and len(labels) == 6
         assert "Search jobs" in [f.label for f in filler.scan_form(page)]
         b.close()
 
@@ -228,3 +228,32 @@ def test_learn_auto_answer(tmp_db):
     st = _state([F("#s", "Sponsorship?", "text")], {"Sponsorship?": Lookup(a, "short", "No", True)}, {"#s": "No"})
     onsite.learn_step(st, {"#s": "No"})
     assert _actions(tmp_db) == ["auto"]
+
+
+def test_learn_again_after_rejected_next_records_only_changes(tmp_db):
+    from app import onsite
+    a = _q(tmp_db, "Authorized?", "Yes", streak=0)
+    st = _state([F("#a", "Authorized?", "select", options=["Yes", "No"]), F("#w", "Why us?", "textarea")],
+                {"Authorized?": Lookup(a, "short", "Yes", False), "Why us?": Lookup(None, "writing", None, False)},
+                {"#a": "Yes"})
+    assert onsite.learn_step(st, {"#a": "Yes", "#w": ""}) == 1        # site rejects: Why us? empty
+    assert onsite.learn_step(st, {"#a": "Yes", "#w": "Because"}) == 1  # C fixes it, clicks Next again
+    assert _actions(tmp_db) == ["confirmed", "new"]
+    assert _row(tmp_db, a)["confirm_streak"] == 1
+
+
+def test_learn_auto_answer_app_could_not_set_is_ignored(tmp_db):
+    from app import onsite
+    a = _q(tmp_db, "Sponsorship?", "No", streak=3, auto=1)
+    st = _state([F("#s", "Sponsorship?", "select", options=["Y"])], {"Sponsorship?": Lookup(a, "short", "No", True)})
+    assert onsite.learn_step(st, {"#s": ""}) == 0
+    assert _row(tmp_db, a)["auto"] == 1
+
+
+def test_strict_extract_skips_apply_step_pages():
+    from app import onsite
+    html = "<html><body><h1>Contact information</h1></body></html>"
+    url = "https://smartapply.indeed.com/beta/indeedapply/form/contact-info"
+    assert onsite.extract_job(url, html, strict=True) is None
+    assert onsite.extract_job(LI_URL, _html("linkedin_job.html"), strict=True)["external_id"] == "123"
+    assert onsite.external_id_for("glassdoor", "https://www.glassdoor.com/job-listing/x.htm?jl=777") == "777"

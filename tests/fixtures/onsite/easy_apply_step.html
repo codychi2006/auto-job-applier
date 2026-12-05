@@ -12,8 +12,12 @@
     <select id="auth"><option value="">Select an option</option><option>Yes</option><option>No</option></select>
     <label for="why">Why do you want to work at Acme?</label><textarea id="why"></textarea>
     <label for="cv">Upload resume</label><input type="file" id="cv">
+    <fieldset><legend>Willing to relocate?</legend>
+      <label><input type="radio" name="reloc" value="y" checked> Yes</label>
+      <label><input type="radio" name="reloc" value="n"> No</label></fieldset>
   </div>
   <button id="next" type="button" aria-label="Continue to next step"
-    onclick="document.getElementById('step').innerHTML = '<label for=gpa>GPA</label><input id=gpa>'">Next</button>
+    onclick="if (!document.getElementById('why').value) { document.getElementById('err').textContent = 'Please enter a valid answer'; return; } document.getElementById('step').innerHTML = '<label for=gpa>GPA</label><input id=gpa>'">Next</button>
+  <div id="err"></div>
 </div>
 </body></html>

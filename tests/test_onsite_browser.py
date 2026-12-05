@@ -86,11 +86,13 @@ def test_next_records_answers(s, tmp_db):
         with tmp_db.db() as c:
             return c.execute("SELECT q.text, l.action FROM question_log l JOIN questions q ON q.id=l.question_id "
                              "ORDER BY l.id").fetchall()
-    rows = wait(lambda: len(log()) >= 2 and log())
+    rows = wait(lambda: len(log()) >= 3 and log())
     got = {r["text"]: r["action"] for r in rows}
     assert got["Are you legally authorized to work in the United States?"] == "confirmed"
     assert got["Why do you want to work at Acme?"] == "new"
-    assert len(rows) == 2
+    assert got["Willing to relocate?"] == "new"  # the radio's choice as C submitted it
+    time.sleep(0.5)
+    assert len(log()) == 3
 
 
 def test_fill_twice_keeps_typed_text(s):
@@ -116,3 +118,29 @@ def test_relaunch_reinstalls_toolbar(s):
     s.call(lambda ctx: ctx.close())
     s.open_site(URL)
     assert ev(s, "() => !!document.getElementById('aja-fill')")
+
+
+def test_rejected_next_then_fixed_records_answer(s, tmp_db):
+    click(s, "#aja-fill")
+    wait(lambda: "Filled" in (ev(s, "() => document.getElementById('aja-msg').textContent") or ""))
+    click(s, "#next")  # Why? is empty: the site refuses
+    wait(lambda: ev(s, "() => document.getElementById('err').textContent"))
+    pg = page_of(s)
+    s.call(lambda ctx: pg.fill("#why", "Because"))
+    click(s, "#next")
+
+    def log():
+        with tmp_db.db() as c:
+            return [(r["text"], r["action"]) for r in c.execute(
+                "SELECT q.text, l.action FROM question_log l JOIN questions q ON q.id=l.question_id ORDER BY l.id")]
+    wait(lambda: ("Why do you want to work at Acme?", "new") in log())
+    assert sum(1 for t, a in log() if a == "confirmed") == 1
+
+
+def test_fill_keeps_preselected_radio(s, tmp_db):
+    with tmp_db.db() as c:
+        c.execute("INSERT INTO questions(norm_text, text, kind, answer, confirm_streak, auto, updated_at) "
+                  "VALUES('willing to relocate','Willing to relocate?','short','No',3,1,'t')")
+    click(s, "#aja-fill")
+    wait(lambda: "Filled" in (ev(s, "() => document.getElementById('aja-msg').textContent") or ""))
+    assert ev(s, "() => document.querySelector('input[name=reloc]:checked').value") == "y"
