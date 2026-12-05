@@ -1,6 +1,6 @@
 # Auto Job Applier — Design
 
-Date: 2026-12-04 · Owner: C · Status: ready for C's approval
+Date: 2026-12-04 · Owner: C · Status: approved by C (2026-12-04)
 
 ## Intent and why
 
@@ -92,7 +92,7 @@ SQLite tables: `companies`, `jobs`, `profile` (key/value), `experiences`, `resum
 
 ## Builder's calls (C to check)
 
-- **Pasted links from LinkedIn, Indeed, Handshake, Glassdoor:** the tool stores the link plus a description C pastes in; it does not load those pages, and "Fill application" only opens the link for C (no Easy Apply automation). Links to any other site are loaded once to read the job details.
+- **Pasted links from LinkedIn, Indeed, Handshake, Glassdoor:** the tool stores the link plus a description C pastes in; it does not load those pages, and "Fill application" only opens the link for C (no Easy Apply automation). Links to any other site are loaded once to read the job details. For those jobs, scoring, feedback, cover letters and tracking work normally. If their Apply button leads to a company site, C pastes that link too and the filler + answer memory work fully; for on-site apply (Easy Apply, Indeed Apply, Handshake) the tool opens the page and the dashboard shows saved answers beside it for C to copy. (Confirmed by C.)
 - **Uploading a resume fills the experience library:** the AI extracts each role, project and skill into draft library entries marked "on resume"; C reviews and edits them before they're saved.
 - **Repo:** new private repo `auto-job-applier` under C's GitHub account.
 
