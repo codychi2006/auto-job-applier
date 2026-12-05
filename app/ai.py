@@ -1,7 +1,7 @@
 """All Claude calls. Each returns a validated Pydantic object or raises AIRefused/AIError."""
 import re
 
-from . import db
+from . import db, resumeskills
 from .ai_models import (BatchScores, ConnectionCheck, ResumeSummary, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
                         QuestionMatch, ResumeFeedback)
 from .config import MODEL
@@ -61,10 +61,12 @@ def writing_model() -> str:
 
 
 def _call(output_format, instructions: str, user: str, context: str = "", client=None, max_tokens=16000,
-          model: str | None = None):
+          model: str | None = None, guidance: str = ""):
     client = client or get_client()
     model = model or writing_model()
     system = [{"type": "text", "text": instructions}]
+    if guidance:  # static playbook text: cached before the per-resume context so it stays a stable prefix
+        system.append({"type": "text", "text": guidance, "cache_control": {"type": "ephemeral"}})
     if context:
         system.append({"type": "text", "text": context, "cache_control": {"type": "ephemeral"}})
     extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if model in _FALLBACK_MODELS else {}
@@ -193,6 +195,8 @@ def score_new_jobs(job_ids: list[int], client=None) -> int:
 
 
 # ---- resume feedback ----
+PLAYBOOKS = ("Apply the ResumeSkills playbooks provided below; when a bullet would be stronger with a metric the "
+             "resume doesn't give, say so in the reason instead of writing a number.")
 FEEDBACK_INSTRUCTIONS = (
     "You are a blunt, practical resume coach. Compare the resume to the target job (or, with no job, to strong "
     "resumes in the candidate's field) and return:\n"
@@ -202,23 +206,27 @@ FEEDBACK_INSTRUCTIONS = (
     "say which section.\n"
     "- grow: concrete things the candidate could go do to close real gaps for this job (a project to build, a "
     "certification, a course, a tool to learn), with effort.\n"
-    "- summary: two sentences on the biggest change to make.\n" + HONESTY +
+    "- summary: two sentences on the biggest change to make.\n" + PLAYBOOKS + " " + HONESTY +
     " Anything the candidate hasn't done belongs only in grow.")
 
 
 def resume_feedback(job, resume_text: str, library, client=None) -> ResumeFeedback:
     target = _job_text(job) if job else "No specific job: give general feedback."
     user = f"Target:\n{target}\n\nExperience library:\n{_library_text(library)}"
-    return _call(ResumeFeedback, FEEDBACK_INSTRUCTIONS, user, f"Current resume:\n{resume_text}", client=client)
+    skills = resumeskills.guidance(resumeskills.JOB if job else resumeskills.GENERAL)
+    return _call(ResumeFeedback, FEEDBACK_INSTRUCTIONS, user, f"Current resume:\n{resume_text}", client=client,
+                 guidance=skills)
 
 
 # ---- cover letter ----
 def cover_letter(job, resume_text: str, library, profile: dict, client=None) -> CoverLetter:
     name = f"{profile.get('first_name', '')} {profile.get('last_name', '')}".strip()
     instr = ("Write a concise cover letter (250-350 words) in a warm, specific, non-generic voice. Connect 2-3 of the "
-             "candidate's real experiences to the job's needs. No placeholders except the date line. " + HONESTY)
+             "candidate's real experiences to the job's needs. No placeholders except the date line. " + PLAYBOOKS + " "
+             + HONESTY)
     user = f"Job:\n{_job_text(job)}\n\nCandidate name: {name}\n\nExperience library:\n{_library_text(library)}"
-    return _call(CoverLetter, instr, user, f"Resume:\n{resume_text}", client=client)
+    return _call(CoverLetter, instr, user, f"Resume:\n{resume_text}", client=client,
+                 guidance=resumeskills.guidance(resumeskills.COVER))
 
 
 # ---- experience library extraction ----
