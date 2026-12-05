@@ -18,13 +18,11 @@ CREATE TABLE IF NOT EXISTS jobs (
     url TEXT, apply_url TEXT, description TEXT, posted_at TEXT, found_at TEXT,
     fingerprint TEXT, url_key TEXT,
     status TEXT DEFAULT 'new',
-    fit_score INTEGER, fit_summary TEXT, scored_resume_id INTEGER,
+    fit_score INTEGER, fit_summary TEXT, scored_resume_id INTEGER, pre_score INTEGER,
     apply_mode TEXT DEFAULT 'auto',
     notes TEXT, applied_at TEXT,
     UNIQUE(source, external_id)
 );
-CREATE INDEX IF NOT EXISTS jobs_fp ON jobs(fingerprint);
-CREATE INDEX IF NOT EXISTS jobs_urlkey ON jobs(url_key);
 CREATE TABLE IF NOT EXISTS profile (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS experiences (
@@ -85,9 +83,21 @@ def db():
         conn.close()
 
 
+MIGRATIONS = [("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jobs", "pre_score", "INTEGER")]
+INDEXES = """
+CREATE INDEX IF NOT EXISTS jobs_fp ON jobs(fingerprint);
+CREATE INDEX IF NOT EXISTS jobs_urlkey ON jobs(url_key);
+"""
+
+
 def init_db() -> None:
     with db() as c:
         c.executescript(SCHEMA)
+        for table, col, typ in MIGRATIONS:  # add columns to databases created by older versions
+            cols = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+            if col not in cols:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        c.executescript(INDEXES)
 
 
 # ---- key/value ----
@@ -168,7 +178,7 @@ def list_jobs(status=None, q=None, min_score=None, limit=500):
     if min_score is not None:
         sql += " AND fit_score >= ?"
         args.append(min_score)
-    sql += " ORDER BY COALESCE(fit_score, -1) DESC, found_at DESC, id DESC LIMIT ?"
+    sql += " ORDER BY COALESCE(fit_score, -1) DESC, COALESCE(pre_score, -1) DESC, found_at DESC, id DESC LIMIT ?"
     args.append(limit)
     with db() as c:
         return c.execute(sql, args).fetchall()

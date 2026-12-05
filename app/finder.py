@@ -1,5 +1,5 @@
 """Collect jobs from every source, filter by C's profile, dedup and store."""
-from . import db
+from . import db, prescore
 from .sources import careers_page, lists
 from .sources.base import PoliteClient
 
@@ -57,6 +57,8 @@ def run_find(client=None, scorer=None, list_fetcher=lists.fetch_all,
         report["per_source"][name] = added
         report["new"] += added
         db.set_source_status(name, True, f"{len(jobs)} listed, {added} new")
+    if new_ids:
+        prescore.rescore_all()
     if scorer and new_ids:
         scorer(new_ids)
     return report
