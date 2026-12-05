@@ -307,6 +307,7 @@ def draft(job_id: int, question: str = Form(...)):
 def profile_page(request: Request):
     return page(request, "profile.html", profile=db.get_profile(), fields=db.PROFILE_FIELDS,
                 filters=db.FILTER_FIELDS, score_cap=db.get_setting("score_cap", "50"),
+                parallel_lookups=ai.parallel_limit(),
                 connection=db.get_setting("claude_connection", "auto"), connections=ai.CONNECTIONS,
                 models=ai.ALLOWED_MODELS, score_model=ai.score_model(), writing_model=ai.writing_model(),
                 backend=ai.backend_name())
@@ -333,6 +334,11 @@ async def profile_save(request: Request):
         if not cap.isdigit() or not (0 <= int(cap) <= 1000):
             return _error(request, "Scoring cap must be a whole number from 0 to 1000.")
         db.set_setting("score_cap", cap)
+    par = str(form.pop("parallel_lookups", "")).strip()
+    if par:
+        if not par.isdigit() or not (1 <= int(par) <= 5):
+            return _error(request, "Parallel Claude lookups must be a whole number from 1 to 5.")
+        db.set_setting("parallel_lookups", par)
     keys = {k for k, _ in db.PROFILE_FIELDS + db.FILTER_FIELDS}
     db.save_profile({k: str(v).strip() for k, v in form.items() if k in keys})
     return back("/profile")

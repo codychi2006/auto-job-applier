@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     url TEXT, apply_url TEXT, description TEXT, posted_at TEXT, found_at TEXT,
     fingerprint TEXT, url_key TEXT,
     status TEXT DEFAULT 'new',
-    fit_score INTEGER, fit_summary TEXT, scored_resume_id INTEGER, pre_score INTEGER,
+    fit_score INTEGER, fit_summary TEXT, scored_resume_id INTEGER, pre_score INTEGER, prep_error TEXT,
     apply_mode TEXT DEFAULT 'auto',
     notes TEXT, applied_at TEXT,
     UNIQUE(source, external_id)
@@ -74,7 +74,7 @@ def now() -> str:
 
 @contextmanager
 def db():
-    conn = sqlite3.connect(db_path())
+    conn = sqlite3.connect(db_path(), timeout=30)
     conn.row_factory = sqlite3.Row
     try:
         yield conn
@@ -83,7 +83,8 @@ def db():
         conn.close()
 
 
-MIGRATIONS = [("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jobs", "pre_score", "INTEGER")]
+MIGRATIONS = [("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jobs", "pre_score", "INTEGER"),
+              ("jobs", "prep_error", "TEXT")]
 INDEXES = """
 CREATE INDEX IF NOT EXISTS jobs_fp ON jobs(fingerprint);
 CREATE INDEX IF NOT EXISTS jobs_urlkey ON jobs(url_key);

@@ -152,3 +152,11 @@ def test_render_job_with_feedback(client, tmp_db):
 def test_render_other_pages(client):
     for path in ("/profile", "/library", "/resumes", "/companies", "/questions"):
         assert client.get(path).status_code == 200, path
+
+
+def test_profile_saves_parallel_lookups(client, tmp_db):
+    client.post("/profile", data={"parallel_lookups": "4"})
+    assert tmp_db.get_setting("parallel_lookups", "3") == "4"
+    for bad in ("x", "0", "6"):
+        r = client.post("/profile", data={"parallel_lookups": bad})
+        assert r.status_code == 400 and tmp_db.get_setting("parallel_lookups", "3") == "4"

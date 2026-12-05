@@ -1,5 +1,6 @@
 """All Claude calls. Each returns a validated Pydantic object or raises AIRefused/AIError."""
 import re
+import threading
 
 from . import db
 from .ai_models import (BatchScores, ConnectionCheck, ResumeSummary, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
@@ -60,6 +61,24 @@ def writing_model() -> str:
     return db.get_setting("writing_model", MODEL)
 
 
+_gate_lock = threading.Lock()
+_gate_state = {"size": None, "sem": None}
+
+
+def parallel_limit() -> int:
+    v = str(db.get_setting("parallel_lookups", "3") or "3").strip()
+    return max(1, min(int(v), 5)) if v.isdigit() else 3
+
+
+def _gate() -> threading.BoundedSemaphore:
+    """One semaphore for every Claude call in the app, sized by the Parallel Claude lookups setting."""
+    size = parallel_limit()
+    with _gate_lock:
+        if _gate_state["size"] != size:
+            _gate_state.update(size=size, sem=threading.BoundedSemaphore(size))
+        return _gate_state["sem"]
+
+
 def _call(output_format, instructions: str, user: str, context: str = "", client=None, max_tokens=16000,
           model: str | None = None):
     client = client or get_client()
@@ -68,12 +87,13 @@ def _call(output_format, instructions: str, user: str, context: str = "", client
     if context:
         system.append({"type": "text", "text": context, "cache_control": {"type": "ephemeral"}})
     extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if model in _FALLBACK_MODELS else {}
-    resp = client.beta.messages.parse(
-        model=model, max_tokens=max_tokens,
-        thinking={"type": "adaptive"},
-        system=system, messages=[{"role": "user", "content": user}],
-        output_format=output_format, **extra,
-    )
+    with _gate():
+        resp = client.beta.messages.parse(
+            model=model, max_tokens=max_tokens,
+            thinking={"type": "adaptive"},
+            system=system, messages=[{"role": "user", "content": user}],
+            output_format=output_format, **extra,
+        )
     if resp.stop_reason == "refusal":
         d = getattr(resp, "stop_details", None)
         raise AIRefused(f"Claude declined this request ({getattr(d, 'category', None) or 'policy'}).")
