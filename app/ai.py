@@ -248,19 +248,27 @@ def allowance(terms, categories) -> tuple[int, int]:
     return max(0, score_cap() - n), n
 
 
-def score_filtered(terms, categories, client=None, ids=None) -> str:
-    """Score jobs in the filter, never past score_cap current scores in total for that filter."""
+def score_filtered(terms, categories, client=None, ids=None, extra=False) -> str:
+    """Score jobs in the filter, never past score_cap current scores in total for that filter.
+    extra=True ("Score another N"): score the next score_cap unscored jobs regardless of that total."""
     resume = db.get_resume()
     if not resume:
         return "Upload a resume to get fit scores."
     remaining, n = allowance(terms, categories)
-    if remaining == 0:
-        return f"Already scored {n} jobs in this filter. Raise the cap on Profile to score more."
+    if extra:
+        remaining = score_cap()
+        if remaining == 0:
+            return "The scoring cap is 0 on the Profile page, so nothing was scored."
+    elif remaining == 0:
+        return (f"Already scored {n} jobs in this filter. Click Score another to score more." if score_cap()
+                else "The scoring cap is 0 on the Profile page, so nothing was scored.")
     todo = [j["id"] for j in matching_jobs(terms, categories, ids) if j["scored_resume_id"] != resume["id"]]
     if not todo:
-        return f"Nothing new to score in this filter ({n} already scored)."
+        return (f"Nothing left to score in this filter ({n} already scored)." if extra
+                else f"Nothing new to score in this filter ({n} already scored).")
     done = score_new_jobs(todo, client=client, cap=remaining)
-    return f"Scored {done} jobs ({n} already scored in this filter)."
+    return (f"Scored {done} more jobs ({n} already scored in this filter)." if extra
+            else f"Scored {done} jobs ({n} already scored in this filter).")
 
 
 # ---- resume feedback ----

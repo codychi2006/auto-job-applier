@@ -109,7 +109,7 @@ def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = 
                 statuses=db.STATUSES, status=status, q=q, min_score=min_score, sources=db.list_source_status(),
                 has_resume=db.get_resume() is not None, term_options=db.term_options(),
                 categories=classify.CATEGORIES, flt=flt, sort=sort,
-                remaining=ai.allowance(flt["terms"], flt["categories"])[0])
+                remaining=ai.allowance(flt["terms"], flt["categories"])[0], cap=ai.score_cap())
 
 
 def _do_find():
@@ -139,6 +139,15 @@ async def score_all(request: Request):
     terms = [t for t in form.getlist("term") if t]
     cats = [r for r in form.getlist("role") if r in classify.CATEGORIES]
     run_bg("score", lambda: ai.score_filtered(terms, cats))
+    return back("/")
+
+
+@app.post("/score-more")
+async def score_more(request: Request):
+    form = await request.form()
+    terms = [t for t in form.getlist("term") if t]
+    cats = [r for r in form.getlist("role") if r in classify.CATEGORIES]
+    run_bg("score", lambda: ai.score_filtered(terms, cats, extra=True))
     return back("/")
 
 

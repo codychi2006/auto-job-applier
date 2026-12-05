@@ -3,6 +3,8 @@
  <form method="post" action="/find"><button class="primary">Find jobs</button></form>
  <form method="post" action="/score-all">{% for t in flt.terms %}<input type="hidden" name="term" value="{{t}}">{% endfor %}{% for c in flt.categories %}<input type="hidden" name="role" value="{{c}}">{% endfor %}
   <button title="Only jobs matching the filter below. Already-scored jobs (with your current resume) aren't scored again." {{ 'disabled' if remaining == 0 }}>Score jobs in this filter (up to {{ remaining }} more)</button></form>
+ <form method="post" action="/score-more">{% for t in flt.terms %}<input type="hidden" name="term" value="{{t}}">{% endfor %}{% for c in flt.categories %}<input type="hidden" name="role" value="{{c}}">{% endfor %}
+  <button title="Scores the next {{ cap }} unscored jobs in this filter, even past the cap. Uses about {{ (cap + 9) // 10 }} Claude requests." {{ 'disabled' if cap == 0 }}>Score another {{ cap }}</button></form>
  {% if not has_resume %}<span class="warn">Upload a resume to get fit scores.</span>{% endif %}
 </div>
 <form class="row" method="get">
