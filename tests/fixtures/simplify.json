@@ -1,0 +1,74 @@
+[
+ {
+  "source": "Simplify",
+  "category": "AI/ML/Data",
+  "company_name": "Applied Materials",
+  "id": "1ef13ad3-5d4b-4911-8d51-49546d1b1efa",
+  "title": "Product Line Management Intern",
+  "active": true,
+  "terms": [
+   "Summer 2027"
+  ],
+  "date_updated": 1796436378,
+  "date_posted": 1796342400,
+  "url": "https://amat.wd1.myworkdayjobs.com/External/job/Santa-ClaraCA/Summer-2027-Product-Line-Management-Intern--Bachelor-s--Santa-Clara--CA-_R2632872",
+  "locations": [
+   "Santa Clara, CA"
+  ],
+  "company_url": "https://simplify.jobs/c/Applied-Materials",
+  "is_visible": true,
+  "sponsorship": "Other",
+  "degrees": [
+   "Bachelor's"
+  ]
+ },
+ {
+  "source": "Simplify",
+  "category": "Software",
+  "company_name": "NVIDIA",
+  "id": "47254cbe-8e4e-4823-9498-2c31032a6739",
+  "title": "Agentic AI Engineer Intern - Summer 2027",
+  "active": true,
+  "terms": [
+   "Summer 2027"
+  ],
+  "date_updated": 1796439423,
+  "date_posted": 1796342400,
+  "url": "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite/job/US-CA-Santa-Clara/Agentic-AI-Engineer-Intern---Summer-2027_JR2028524",
+  "locations": [
+   "Canada",
+   "Santa Clara, CA",
+   "United States"
+  ],
+  "company_url": "https://simplify.jobs/c/NVIDIA",
+  "is_visible": true,
+  "sponsorship": "Other",
+  "degrees": [
+   "Master's",
+   "PhD"
+  ]
+ },
+ {
+  "source": "Simplify",
+  "category": "AI/ML/Data",
+  "company_name": "Trane Technologies",
+  "id": "4e27b302-b661-4e1d-ac6d-1b4931f4114d",
+  "title": "Analytics & Data Science Intern",
+  "active": false,
+  "terms": [
+   "Summer 2026"
+  ],
+  "date_updated": 1775716824,
+  "date_posted": 1775714921,
+  "url": "https://careers.tranetechnologies.com/global/en/job/92502564",
+  "locations": [
+   "Minneapolis, MN"
+  ],
+  "company_url": "https://simplify.jobs/c/Trane-Technologies",
+  "is_visible": true,
+  "sponsorship": "Other",
+  "degrees": [
+   "Bachelor's"
+  ]
+ }
+]

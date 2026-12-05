@@ -1,0 +1,17 @@
+{
+ "name": "Acme",
+ "jobs": [
+  {
+   "title": "QA Engineer",
+   "shortcode": "ABC123",
+   "city": "Austin",
+   "state": "Texas",
+   "country": "United States",
+   "telecommuting": false,
+   "url": "https://apply.workable.com/j/ABC123",
+   "application_url": "https://apply.workable.com/j/ABC123/apply",
+   "published_on": "2026-11-27",
+   "description": "<p>Test stuff.</p>"
+  }
+ ]
+}

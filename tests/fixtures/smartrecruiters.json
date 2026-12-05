@@ -1,0 +1,23 @@
+{
+ "offset": 0,
+ "limit": 100,
+ "totalFound": 1,
+ "content": [
+  {
+   "id": "7440001",
+   "name": "IT Intern",
+   "releasedDate": "2026-11-26T00:00:00.000Z",
+   "location": {
+    "city": "Foster City",
+    "region": "CA",
+    "country": "us",
+    "remote": false
+   },
+   "company": {
+    "identifier": "Acme",
+    "name": "Acme Corp"
+   },
+   "ref": "https://api.smartrecruiters.com/v1/companies/Acme/postings/7440001"
+  }
+ ]
+}
