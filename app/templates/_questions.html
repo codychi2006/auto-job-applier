@@ -2,9 +2,9 @@
 <p><small>Filled from your profile: {{ plan.known_fields|map(attribute='label')|join(', ') or 'nothing' }}.
 Resume upload: {{ 'yes' if plan.resume_selector else 'no file field found' }}.</small></p>
 {% if plan.cover_selector %}<label><input type="checkbox" name="cover_{{jid}}" {{ 'checked' if cover }}> Attach cover letter{% if not cover %} (write one first on the job page){% endif %}</label>{% endif %}
-{% for q in plan.questions %}{% set key = jid ~ '_' ~ loop.index0 %}{% set lk = q.lookup %}
+{% macro question(q, i) %}{% set key = jid ~ '_' ~ i %}{% set lk = q.lookup %}
 <div class="q {{ lk.kind }}">
- <label><b>{{ q.field.label }}</b>{% if q.field.required %} *{% endif %}
+ <label><b>{{ q.field.label }}</b>{% if q.field.required %} <span class="req">*</span>{% endif %}
  {% if not lk.auto and lk.answer and q.field.selector in prefilled %}<span class="badge">confirm · already typed into the form</span>{% endif %}</label>
  {% if lk.auto %}<div class="auto">Auto: {{ lk.answer }}</div>
  {% elif lk.kind == 'writing' %}
@@ -18,8 +18,14 @@ Resume upload: {{ 'yes' if plan.resume_selector else 'no file field found' }}.</
  {% else %}
    <input name="a_{{key}}" value="{{ lk.answer or '' }}">{% if lk.answer %}<small>Saved answer.</small>{% endif %}
  {% endif %}
- {% if not lk.auto %}<label class="skip"><input type="checkbox" name="skip_{{key}}"> Skip (I'll answer in the form)</label>{% endif %}
-</div>{% endfor %}
+ {% if not lk.auto %}<label class="skip"><input type="checkbox" name="skip_{{key}}"> Skip (I'll answer in the form)</label>{% if not q.field.required %}<small> Optional: leave it blank and nothing is filled.</small>{% endif %}{% endif %}
+</div>{% endmacro %}
+{% set n_req = plan.questions|selectattr('field.required')|list|length %}
+{% set n_opt = plan.questions|length - n_req %}
+{% if n_req %}<h3>Required <small>({{ n_req }})</small></h3>
+{% for i in range(plan.questions|length) %}{% if plan.questions[i].field.required %}{{ question(plan.questions[i], i) }}{% endif %}{% endfor %}{% endif %}
+{% if n_opt %}<details class="optional" {{ 'open' if not n_req }}><summary><b>Optional</b> ({{ n_opt }}): the site doesn't require these. Leave any blank and it stays empty.</summary>
+{% for i in range(plan.questions|length) %}{% if not plan.questions[i].field.required %}{{ question(plan.questions[i], i) }}{% endif %}{% endfor %}</details>{% endif %}
 <script>
 async function draftIt(jid, key, q){ const b=new FormData(); b.append('question', q);
  const r=await fetch(`/jobs/${jid}/draft`,{method:'POST',body:b}); const j=await r.json();

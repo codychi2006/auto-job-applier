@@ -1,0 +1,93 @@
+"""Multi-page applications: fill each page, move on with Next, stop at the submit page. Required vs optional."""
+import shutil
+from pathlib import Path
+
+import pytest
+
+from app import filler, runner
+from app.filler import Field
+from tests.test_runner import COLOR, WHY, FakeSession, make_run, seed, states, wait_for
+
+FORMS = Path(__file__).parent / "fixtures" / "forms"
+EXE = shutil.which("google-chrome") or shutil.which("chromium")
+
+
+@pytest.fixture
+def session(tmp_path, monkeypatch):
+    monkeypatch.setattr(filler, "account_email", lambda: "")
+
+    def launch(p, profile_dir):
+        kw = {"executable_path": EXE} if EXE else {}
+        return p.chromium.launch_persistent_context(str(tmp_path / "prof"), headless=True, **kw)
+    s = filler.BrowserSession(launcher=launch)
+    yield s
+    s.close()
+    s._thread.join(timeout=15)
+
+
+def _job(frag=""):
+    return {"id": 1, "url": (FORMS / "multipage.html").as_uri() + frag, "apply_url": None, "apply_mode": "auto"}
+
+
+def test_walks_pages_and_stops_before_submit(session):
+    fields = session.open_job(_job())
+    req = {f.label: f.required for f in fields}
+    assert req == {"Given Name(s)": True, "Middle name": False, "How did you hear about us?": True}
+    outcome, fields = session.next_page(1)
+    assert outcome == "next" and [f.label for f in fields] == ["Why do you want to work here?"]
+    outcome, fields = session.next_page(1)
+    assert outcome == "final" and fields == []
+    assert session.call(lambda ctx: session._pages[1].evaluate("() => window.SUBMITTED || 0")) == 0
+
+
+def test_stuck_when_site_rejects_page(session):
+    session.open_job(_job("#stuck"))
+    assert session.next_page(1)[0] == "stuck"
+
+
+def test_one_page_form_with_submit_is_final(session):
+    session.open_job({"id": 1, "url": (FORMS / "greenhouse.html").as_uri(), "apply_url": None, "apply_mode": "auto"})
+    assert session.next_page(1)[0] in ("final", "none")
+
+
+class Pages(FakeSession):
+    def __init__(self, steps, **kw):
+        super().__init__(**kw)
+        self.steps = list(steps)
+
+    def next_page(self, job_id):
+        return self.steps.pop(0)
+
+
+def test_runner_prepares_each_page_then_finishes(tmp_db):
+    ids = seed(tmp_db, 1)
+    fake = Pages([("next", [Field("#n", "Notice period", "text")]), ("final", [])], fields=[COLOR])
+    run = make_run(tmp_db, ids, 1, fake)
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    run.save_review(ids[0], {f"a_{ids[0]}_0": "blue"})
+    wait_for(lambda: states(run).get(ids[0]) == "ready" and run.slot(ids[0]).page == 2)
+    assert [q.field.label for q in run.slot(ids[0]).plan.questions] == ["Notice period"]
+    run.save_review(ids[0], {f"a_{ids[0]}_0": "2 weeks"})
+    wait_for(lambda: states(run).get(ids[0]) == "done")
+    assert run.slot(ids[0]).note == runner.FINAL_PAGE
+
+
+def test_runner_stuck_page_goes_to_later(tmp_db):
+    ids = seed(tmp_db, 1)
+    run = make_run(tmp_db, ids, 1, Pages([("stuck", [])], fields=[COLOR]))
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    run.save_review(ids[0], {f"a_{ids[0]}_0": "blue"})
+    wait_for(lambda: tmp_db.get_job(ids[0])["prep_error"] == runner.NEXT_STUCK)
+
+
+def test_review_separates_required_and_optional(tmp_db, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from tests.test_web import wait_review
+    req = Field("#r", "Are you authorized to work in the US?", "text", required=True)
+    opt = Field("#o", "Pronouns", "text", required=False)
+    ids = seed(tmp_db, 1)
+    make_run(tmp_db, ids, 1, FakeSession(fields=[req, opt]))
+    html = wait_review(TestClient(app), ids[0]).text
+    assert html.index("Required") < html.index("authorized") < html.index("Optional") < html.index("Pronouns")
+    assert f'name="a_{ids[0]}_1"' in html  # keys keep the original question order

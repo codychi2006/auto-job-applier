@@ -16,3 +16,4 @@ a.button { display: inline-block; padding: 4px 10px; border-radius: 4px; text-de
 a.button.primary { background: #2b6cb0; color: #fff; }
 .state.ready { color: #2b6cb0; font-weight: bold; } .state.done { color: #2f855a; }
 details.pick { display: inline-block; } details.pick label { display: block; } small.meta { color: #666; }
+.req{color:#c0392b;font-weight:700}details.optional{border:1px dashed #bbb;border-radius:6px;padding:6px 10px;margin:8px 0}details.optional .q{opacity:.9}

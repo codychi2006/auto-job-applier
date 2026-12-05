@@ -1,0 +1,22 @@
+<html><head><style>.btn{position:relative;display:inline-block}.cf{position:absolute;inset:0}</style></head>
+<body><div id="v"></div>
+<script>
+// A Workday-like multi-page application drawn by script; footer button under a click_filter overlay.
+const STUCK = location.hash === '#stuck';
+function footer(text, fn) {
+  return `<span class="btn"><button data-automation-id="pageFooterNextButton">${text}</button>` +
+         `<div class="cf" data-automation-id="click_filter" onclick="${fn}()"></div></span>`;
+}
+function p1() { v.innerHTML = '<h2>My Information</h2><label for="g">Given Name(s) *</label><input id="g">' +
+  '<label for="m">Middle name</label><input id="m">' +
+  '<label for="h">How did you hear about us?</label><input id="h" aria-required="true">' + footer('Save and Continue', 'go2') +
+  '<div id="err"></div>'; }
+function go2() {
+  if (STUCK) { document.getElementById('err').innerText = 'Errors found'; return; }
+  setTimeout(() => { v.innerHTML = '<h2>Application Questions</h2><label for="w">Why do you want to work here?</label>' +
+    '<textarea id="w"></textarea>' + footer('Next', 'go3') + '<button>Back</button>'; }, 700);
+}
+function go3() { setTimeout(() => { v.innerHTML = '<h2>Review</h2><p>Check your answers.</p>' +
+  '<button onclick="window.SUBMITTED=1">Submit</button><button>Back</button>'; }, 700); }
+const v = document.getElementById('v'); setTimeout(p1, 500);
+</script></body></html>
