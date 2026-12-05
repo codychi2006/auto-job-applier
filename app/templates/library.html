@@ -1,8 +1,9 @@
 {% extends "base.html" %}{% block body %}
 <h2>Experience library</h2>
-<p>Everything you've done, on your resume or not. Resume feedback pulls from here.</p>
+<p>Everything you've done, on your resume or not. Claude uses entries you added by hand plus the ones from your default resume.</p>
 {% for rid, items in drafts.items() %}<form method="post" action="/library/import" class="card stack">
-<h3>Review drafts from your resume</h3><input type="hidden" name="resume_id" value="{{rid}}">
+{% set src = resumes.get(rid) %}<h3>Review drafts from {{ src.filename if src else 'your resume' }}</h3><input type="hidden" name="resume_id" value="{{rid}}">
+<p><small>Saving replaces every entry linked to this resume, including ones you edited. Entries you added by hand stay.</small></p>
 {% for d in items %}{% set i = loop.index0 %}<div class="q"><label><input type="checkbox" name="keep_{{i}}" checked> Keep</label>
 <select name="kind_{{i}}">{% for k in ['work','project','education','leadership','skill'] %}<option {{'selected' if k==d.kind}}>{{k}}</option>{% endfor %}</select>
 <input name="title_{{i}}" value="{{d.title}}"><input name="org_{{i}}" value="{{d.org}}"><input name="start_{{i}}" value="{{d.start}}" size="8"><input name="end_{{i}}" value="{{d.end}}" size="8">
@@ -18,7 +19,7 @@
 <input name="skills" placeholder="Skills, comma separated" value="{{ editing.skills if editing else '' }}">
 <label><input type="checkbox" name="on_resume" {{ 'checked' if editing and editing.on_resume }}> On my current resume</label>
 <button class="primary">Save</button></form>
-<table><tr><th>Kind</th><th>Title</th><th>Org</th><th>Dates</th><th>On resume</th><th></th></tr>
-{% for e in exps %}<tr><td>{{e.kind}}</td><td><a href="/library?edit={{e.id}}">{{e.title}}</a></td><td>{{e.org}}</td><td>{{e.start}}–{{e.end}}</td><td>{{ 'yes' if e.on_resume else 'no' }}</td>
+<table><tr><th>Kind</th><th>Title</th><th>Org</th><th>Dates</th><th>On resume</th><th>From</th><th></th></tr>
+{% for e in exps %}<tr><td>{{e.kind}}</td><td><a href="/library?edit={{e.id}}">{{e.title}}</a></td><td>{{e.org}}</td><td>{{e.start}}–{{e.end}}</td><td>{{ 'yes' if e.on_resume else 'no' }}</td><td>{{ e.resume_filename or 'added by hand' }}</td>
 <td><form method="post" action="/library/{{e.id}}/delete"><button class="link">Delete</button></form></td></tr>{% endfor %}</table>
 {% endblock %}

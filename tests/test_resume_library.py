@@ -1,0 +1,234 @@
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+
+from tests.conftest import make_job
+
+
+def _exp(title, **kw):
+    return {"kind": "work", "title": title, "org": "", "start": "", "end": "", "bullets": "", "skills": "",
+            "on_resume": 1, **kw}
+
+
+def test_migration_adds_resume_id(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOBAPP_DATA_DIR", str(tmp_path))
+    from app import db
+    conn = sqlite3.connect(db.db_path())
+    conn.execute("CREATE TABLE experiences (id INTEGER PRIMARY KEY, kind TEXT DEFAULT 'work', title TEXT NOT NULL,"
+                 " org TEXT, start TEXT, end TEXT, bullets TEXT, skills TEXT, on_resume INTEGER DEFAULT 1)")
+    conn.execute("INSERT INTO experiences(title) VALUES('Old')")
+    conn.commit()
+    conn.close()
+    db.init_db()
+    rows = db.list_experiences()
+    assert rows[0]["title"] == "Old" and rows[0]["resume_id"] is None
+
+
+def test_edit_keeps_resume_link(tmp_db):
+    rid = tmp_db.add_resume("a.pdf", "/x/a.pdf", "text")
+    eid = tmp_db.save_experience(_exp("Intern", resume_id=rid))
+    tmp_db.save_experience(_exp("Intern edited"), eid)
+    row = tmp_db.list_experiences()[0]
+    assert row["title"] == "Intern edited" and row["resume_id"] == rid and row["resume_filename"] == "a.pdf"
+
+
+def test_replace_resume_experiences_keeps_hand_added_and_other_resume(tmp_db):
+    a = tmp_db.add_resume("a.pdf", "/x/a", "t")
+    b = tmp_db.add_resume("b.pdf", "/x/b", "t")
+    tmp_db.save_experience(_exp("Manual"))
+    tmp_db.save_experience(_exp("A old", resume_id=a))
+    tmp_db.save_experience(_exp("B entry", resume_id=b))
+    assert tmp_db.replace_resume_experiences(a, [_exp("A new 1"), _exp("A new 2")]) == 2
+    titles = sorted(e["title"] for e in tmp_db.list_experiences())
+    assert titles == ["A new 1", "A new 2", "B entry", "Manual"]
+    assert {e["resume_id"] for e in tmp_db.list_experiences() if e["title"].startswith("A new")} == {a}
+
+
+def test_active_experiences_default_plus_manual(tmp_db):
+    a = tmp_db.add_resume("a.pdf", "/x/a", "t")  # first upload becomes default
+    b = tmp_db.add_resume("b.pdf", "/x/b", "t")
+    tmp_db.save_experience(_exp("Manual"))
+    tmp_db.save_experience(_exp("From A", resume_id=a))
+    tmp_db.save_experience(_exp("From B", resume_id=b))
+    assert sorted(e["title"] for e in tmp_db.active_experiences()) == ["From A", "Manual"]
+    tmp_db.set_default_resume(b)
+    assert sorted(e["title"] for e in tmp_db.active_experiences()) == ["From B", "Manual"]
+
+
+def test_replace_resume_file_clears_only_its_scores(tmp_db):
+    a = tmp_db.add_resume("a.pdf", "/x/a", "old text")
+    b = tmp_db.add_resume("b.pdf", "/x/b", "t")
+    tmp_db.upsert_job(make_job(external_id="1", url="u1"))
+    tmp_db.upsert_job(make_job(external_id="2", url="u2", title="Other role"))
+    j1, j2 = (tmp_db.job_id_for("greenhouse:acme", x) for x in ("1", "2"))
+    tmp_db.update_job(j1, scored_resume_id=a, fit_score=80)
+    tmp_db.update_job(j2, scored_resume_id=b, fit_score=70)
+    old = tmp_db.replace_resume_file(a, "a2.pdf", "/x/a2", "new text")
+    assert old == "/x/a"
+    r = tmp_db.get_resume(a)
+    assert (r["filename"], r["path"], r["text"]) == ("a2.pdf", "/x/a2", "new text")
+    assert tmp_db.get_job(j1)["scored_resume_id"] is None
+    assert tmp_db.get_job(j2)["scored_resume_id"] == b
+
+
+def test_prescore_ignores_non_default_resume_entries(tmp_db):
+    from app import prescore
+    a = tmp_db.add_resume("a.pdf", "/x/a", "")
+    b = tmp_db.add_resume("b.pdf", "/x/b", "")
+    tmp_db.save_experience(_exp("A", skills="zigzaglang", resume_id=a))
+    tmp_db.save_experience(_exp("B", skills="fortranx", resume_id=b))
+    tmp_db.upsert_job(make_job(title="Dev", description="Requires fortranx"))
+    prescore.rescore_all()
+    jid = tmp_db.list_jobs()[0]["id"]
+    low = tmp_db.get_job(jid)["pre_score"]
+    tmp_db.set_default_resume(b)
+    prescore.rescore_all()
+    assert tmp_db.get_job(jid)["pre_score"] > low
+
+
+# ---- routes ----
+@pytest.fixture
+def web(tmp_db, monkeypatch):
+    from app import ai, main
+    from app.ai_models import ExperienceDraft, ExtractedLibrary
+    calls = []
+
+    def fake_extract(text, client=None):
+        calls.append(text)
+        return ExtractedLibrary(items=[ExperienceDraft(kind="work", title=f"Role from {text}", org="Acme",
+                                                       start="2024", end="2025", bullets=["Did x"], skills=["Go"])])
+    monkeypatch.setattr(ai, "extract_library", fake_extract)
+    monkeypatch.setattr("app.resume.MIN_CHARS", 5)
+    monkeypatch.setattr(main, "run_bg", lambda name, fn, *a: fn(*a))
+    main.LIBRARY_DRAFTS.clear()
+    return TestClient(main.app), main, calls
+
+
+def _upload(client, url, name, body):
+    return client.post(url, files={"file": (name, body, "text/plain")}, follow_redirects=False)
+
+
+def test_extract_route_queues_drafts(web, tmp_db):
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    main.LIBRARY_DRAFTS.clear()
+    r = client.post(f"/resumes/{rid}/extract", follow_redirects=False)
+    assert r.status_code == 303 and main.LIBRARY_DRAFTS[rid][0]["title"] == "Role from first resume"
+    assert "a.txt" in client.get("/library").text
+    assert client.post("/resumes/999/extract").status_code == 404
+
+
+def test_replace_route_swaps_file_and_text(web, tmp_db):
+    from pathlib import Path
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    old = tmp_db.list_resumes()[0]
+    r = _upload(client, f"/resumes/{old['id']}/replace", "a_fixed.txt", b"fixed resume")
+    assert r.status_code == 303
+    new = tmp_db.get_resume(old["id"])
+    assert (new["filename"], new["text"]) == ("a_fixed.txt", "fixed resume")
+    assert Path(new["path"]).exists() and not Path(old["path"]).exists()
+    assert len(tmp_db.list_resumes()) == 1
+    assert main.LIBRARY_DRAFTS[old["id"]][0]["title"] == "Role from fixed resume"
+
+
+def test_replace_bad_file_leaves_resume(web, tmp_db):
+    from pathlib import Path
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    old = tmp_db.list_resumes()[0]
+    before = set(Path(old["path"]).parent.iterdir())
+    r = _upload(client, f"/resumes/{old['id']}/replace", "bad.xyz", b"???")
+    assert r.status_code == 400
+    assert dict(tmp_db.get_resume(old["id"])) == dict(old)
+    assert set(Path(old["path"]).parent.iterdir()) == before
+    assert _upload(client, "/resumes/999/replace", "a.txt", b"x").status_code == 404
+
+
+def test_import_rewrites_linked_entries(web, tmp_db):
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    tmp_db.save_experience(_exp("Manual"))
+    tmp_db.save_experience(_exp("Stale", resume_id=rid))
+    client.post("/library/import", data={"resume_id": rid, "keep_0": "on", "title_0": "Edited title",
+                                         "bullets_0": "Did x", "skills_0": "Go"})
+    rows = {e["title"]: e for e in tmp_db.list_experiences()}
+    assert set(rows) == {"Manual", "Edited title"}
+    assert rows["Edited title"]["resume_id"] == rid and rows["Manual"]["resume_id"] is None
+    assert rid not in main.LIBRARY_DRAFTS
+
+
+def test_import_none_kept_clears_linked(web, tmp_db):
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    tmp_db.save_experience(_exp("Stale", resume_id=rid))
+    client.post("/library/import", data={"resume_id": rid})
+    assert tmp_db.list_experiences() == []
+
+
+def test_import_without_pending_drafts_keeps_entries(web, tmp_db):
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    form = {"resume_id": rid, "keep_0": "on", "title_0": "Saved"}
+    client.post("/library/import", data=form)
+    client.post("/library/import", data=form)  # double-click / re-POST / server restarted
+    assert [e["title"] for e in tmp_db.list_experiences()] == ["Saved"]
+
+
+def test_replace_drops_stale_drafts_when_extraction_fails(web, tmp_db, monkeypatch):
+    from app import ai
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    assert rid in main.LIBRARY_DRAFTS
+
+    def boom(text, client=None):
+        raise ai.AIError("no key")
+    monkeypatch.setattr(ai, "extract_library", boom)
+    monkeypatch.setattr(main, "run_bg", lambda name, fn, *a: None)  # extraction never finishes
+    _upload(client, f"/resumes/{rid}/replace", "a2.txt", b"fixed resume")
+    assert rid not in main.LIBRARY_DRAFTS
+
+
+def test_extraction_redoes_if_file_replaced_mid_run(web, tmp_db, monkeypatch):
+    from app import ai
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    real = ai.extract_library
+    swapped = []
+
+    def slow(text, client=None):
+        if not swapped:  # the person replaces the file while Claude is still reading the old one
+            swapped.append(1)
+            tmp_db.replace_resume_file(rid, "a2.txt", "/x/a2", "fixed resume")
+        return real(text)
+    monkeypatch.setattr(ai, "extract_library", slow)
+    client.post(f"/resumes/{rid}/extract")
+    assert main.LIBRARY_DRAFTS[rid][0]["title"] == "Role from fixed resume"
+
+
+def test_replace_survives_locked_old_file(web, tmp_db, monkeypatch):
+    from pathlib import Path
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    real_unlink = Path.unlink
+
+    def locked(self, missing_ok=False):
+        if self.name.endswith("_a.txt"):
+            raise PermissionError("open in Word")
+        return real_unlink(self, missing_ok=missing_ok)
+    monkeypatch.setattr(Path, "unlink", locked)
+    r = _upload(client, f"/resumes/{rid}/replace", "a2.txt", b"fixed resume")
+    assert r.status_code == 303 and main.LIBRARY_DRAFTS[rid][0]["title"] == "Role from fixed resume"
+
+
+def test_active_experiences_with_no_resume(tmp_db):
+    tmp_db.save_experience(_exp("Manual"))
+    assert [e["title"] for e in tmp_db.active_experiences()] == ["Manual"]
