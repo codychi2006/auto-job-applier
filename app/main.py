@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, answers, db, filler, finder, prescore
+from . import ai, answers, db, filler, finder, prescore, runner
 from .resume import ResumeError, extract_text
 from .sources import ats, careers_page
 from .sources.base import PoliteClient, is_blocked, make_job
@@ -475,7 +475,10 @@ def questions_delete(qid: int):
 # ---- quick lane ----
 def quick_queue(min_score: int) -> list:
     jobs = db.list_jobs(min_score=min_score, limit=5000)
-    return [j for j in jobs if j["status"] in ("new", "saved") and not filler.is_manual(j)]
+    run = runner.current()
+    in_run = run.job_ids() if run else set()
+    return [j for j in jobs if j["status"] in ("new", "saved") and not filler.is_manual(j)
+            and not j["prep_error"] and j["id"] not in in_run]
 
 
 @app.get("/quick", response_class=HTMLResponse)
