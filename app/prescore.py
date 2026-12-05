@@ -55,7 +55,7 @@ def pre_score(job, terms: set[str], keywords: list[str]) -> int:
 
 def rescore_all() -> int:
     resume = db.get_resume()
-    terms = skill_terms(resume["text"] if resume else "", db.list_experiences())
+    terms = skill_terms(resume["text"] if resume else "", db.active_experiences())
     keywords = (db.get_profile().get("keywords") or "").split(",")
     n = 0
     with db.db() as c:

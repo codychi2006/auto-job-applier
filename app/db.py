@@ -27,11 +27,11 @@ CREATE TABLE IF NOT EXISTS profile (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS experiences (
     id INTEGER PRIMARY KEY, kind TEXT DEFAULT 'work', title TEXT NOT NULL, org TEXT,
-    start TEXT, end TEXT, bullets TEXT, skills TEXT, on_resume INTEGER DEFAULT 1
+    start TEXT, end TEXT, bullets TEXT, skills TEXT, on_resume INTEGER DEFAULT 1, resume_id INTEGER
 );
 CREATE TABLE IF NOT EXISTS resumes (
     id INTEGER PRIMARY KEY, filename TEXT, path TEXT, text TEXT, uploaded_at TEXT,
-    is_default INTEGER DEFAULT 0
+    is_default INTEGER DEFAULT 0, replaced_at TEXT, replaced_from TEXT
 );
 CREATE TABLE IF NOT EXISTS feedback (
     id INTEGER PRIMARY KEY, job_id INTEGER, resume_id INTEGER, kind TEXT,
@@ -84,7 +84,8 @@ def db():
 
 
 MIGRATIONS = [("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jobs", "pre_score", "INTEGER"),
-              ("jobs", "prep_error", "TEXT")]
+              ("jobs", "prep_error", "TEXT"), ("experiences", "resume_id", "INTEGER"),
+              ("resumes", "replaced_at", "TEXT"), ("resumes", "replaced_from", "TEXT")]
 INDEXES = """
 CREATE INDEX IF NOT EXISTS jobs_fp ON jobs(fingerprint);
 CREATE INDEX IF NOT EXISTS jobs_urlkey ON jobs(url_key);
@@ -216,22 +217,48 @@ def delete_company(cid: int) -> None:
 
 # ---- experiences ----
 EXP_COLS = ["kind", "title", "org", "start", "end", "bullets", "skills", "on_resume"]
+_EXP_ORDER = " ORDER BY e.kind, COALESCE(e.end, '9999') DESC"
 
 
 def list_experiences():
+    """Every entry, with the filename of the resume it came from (None = added by hand)."""
     with db() as c:
-        return c.execute("SELECT * FROM experiences ORDER BY kind, COALESCE(end, '9999') DESC").fetchall()
+        return c.execute("SELECT e.*, r.filename AS resume_filename FROM experiences e "
+                         "LEFT JOIN resumes r ON r.id = e.resume_id" + _EXP_ORDER).fetchall()
+
+
+def active_experiences():
+    """What Claude and the pre-score see: hand-added entries plus the default resume's."""
+    with db() as c:
+        default = c.execute("SELECT id FROM resumes ORDER BY is_default DESC, id DESC LIMIT 1").fetchone()
+        return c.execute("SELECT e.* FROM experiences e WHERE e.resume_id IS NULL OR e.resume_id = ?" + _EXP_ORDER,
+                         (default["id"] if default else None,)).fetchall()
+
+
+def _insert_experience(c, data: dict, resume_id=None) -> int:
+    cols = EXP_COLS + ["resume_id"]
+    vals = [data.get(k) for k in EXP_COLS] + [resume_id]
+    return c.execute(f"INSERT INTO experiences({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})",
+                     vals).lastrowid
 
 
 def save_experience(data: dict, exp_id: int | None = None) -> int:
-    vals = [data.get(k) for k in EXP_COLS]
+    """Insert (linked to data['resume_id'] if given) or update; an update never changes the resume link."""
     with db() as c:
         if exp_id:
-            c.execute(f"UPDATE experiences SET {', '.join(k + '=?' for k in EXP_COLS)} WHERE id=?", (*vals, exp_id))
+            c.execute(f"UPDATE experiences SET {', '.join(k + '=?' for k in EXP_COLS)} WHERE id=?",
+                      (*[data.get(k) for k in EXP_COLS], exp_id))
             return exp_id
-        cur = c.execute(f"INSERT INTO experiences({', '.join(EXP_COLS)}) VALUES({', '.join('?' * len(EXP_COLS))})",
-                        vals)
-        return cur.lastrowid
+        return _insert_experience(c, data, data.get("resume_id"))
+
+
+def replace_resume_experiences(resume_id: int, items: list[dict]) -> int:
+    """Rewrite every entry linked to this resume. Hand-added and other resumes' entries are untouched."""
+    with db() as c:
+        c.execute("DELETE FROM experiences WHERE resume_id=?", (resume_id,))
+        for it in items:
+            _insert_experience(c, it, resume_id)
+    return len(items)
 
 
 def delete_experience(exp_id: int) -> None:
@@ -258,6 +285,16 @@ def get_resume(resume_id: int | None = None):
         if resume_id:
             return c.execute("SELECT * FROM resumes WHERE id=?", (resume_id,)).fetchone()
         return c.execute("SELECT * FROM resumes ORDER BY is_default DESC, id DESC LIMIT 1").fetchone()
+
+
+def replace_resume_file(resume_id: int, filename, path, text) -> str | None:
+    """Swap a resume's file in place; jobs scored against it need re-scoring. Returns the old file path."""
+    with db() as c:
+        old = c.execute("SELECT path, filename FROM resumes WHERE id=?", (resume_id,)).fetchone()
+        c.execute("UPDATE resumes SET filename=?, path=?, text=?, replaced_at=?, replaced_from=? WHERE id=?",
+                  (filename, path, text, now(), old["filename"] if old else None, resume_id))
+        c.execute("UPDATE jobs SET scored_resume_id=NULL WHERE scored_resume_id=?", (resume_id,))
+    return old["path"] if old else None
 
 
 def set_default_resume(resume_id: int) -> None:

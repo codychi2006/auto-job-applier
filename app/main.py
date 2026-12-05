@@ -31,6 +31,20 @@ app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
 
 
+def _when(iso: str | None) -> str:
+    """Stored UTC timestamp -> this computer's local time, e.g. 'Dec 5, 12:09 AM'."""
+    if not iso:
+        return ""
+    try:
+        t = datetime.fromisoformat(iso).astimezone()
+    except ValueError:
+        return iso
+    return f"{t:%b} {t.day}, {t.hour % 12 or 12}:{t:%M %p}"
+
+
+templates.env.filters["when"] = _when
+
+
 # ---- background work ----
 TASKS: dict[str, dict] = {}
 LIBRARY_DRAFTS: dict[int, list] = {}
@@ -152,7 +166,7 @@ def job_feedback(job_id: int):
     r = _require_resume()
 
     def go():
-        fb = ai.resume_feedback(db.get_job(job_id), r["text"], db.list_experiences())
+        fb = ai.resume_feedback(db.get_job(job_id), r["text"], db.active_experiences())
         db.save_feedback("resume_feedback", fb.model_dump(), job_id=job_id, resume_id=r["id"])
         return "Resume feedback ready."
     run_bg(f"job{job_id}", go)
@@ -164,7 +178,7 @@ def job_cover(job_id: int):
     r = _require_resume()
 
     def go():
-        cl = ai.cover_letter(db.get_job(job_id), r["text"], db.list_experiences(), db.get_profile())
+        cl = ai.cover_letter(db.get_job(job_id), r["text"], db.active_experiences(), db.get_profile())
         db.save_feedback("cover_letter", cl.model_dump(), job_id=job_id, resume_id=r["id"])
         return "Cover letter ready."
     run_bg(f"job{job_id}", go)
@@ -335,7 +349,7 @@ async def review_save(request: Request, job_id: int):
 def draft(job_id: int, question: str = Form(...)):
     r = _require_resume()
     try:
-        out = ai.draft_answer(question, db.get_job(job_id), r["text"], db.list_experiences())
+        out = ai.draft_answer(question, db.get_job(job_id), r["text"], db.active_experiences())
     except ai.AIError as e:
         return JSONResponse({"error": str(e)}, status_code=502)
     return JSONResponse({"text": out.text})
@@ -388,7 +402,7 @@ async def profile_save(request: Request):
 def library_page(request: Request, edit: int = 0):
     exps = db.list_experiences()
     return page(request, "library.html", exps=exps, editing=next((e for e in exps if e["id"] == edit), None),
-                drafts=LIBRARY_DRAFTS)
+                drafts=LIBRARY_DRAFTS, resumes={r["id"]: r for r in db.list_resumes()})
 
 
 @app.post("/library")
@@ -409,45 +423,103 @@ def library_delete(exp_id: int):
 
 @app.post("/library/import")
 async def library_import(request: Request):
+    """Save reviewed drafts as this resume's entries, replacing whatever was linked to it before."""
     form = await request.form()
     rid = int(form.get("resume_id", 0))
-    drafts = LIBRARY_DRAFTS.pop(rid, [])
-    for i, d in enumerate(drafts):
-        if form.get(f"keep_{i}"):
-            db.save_experience({"kind": form.get(f"kind_{i}", d["kind"]), "title": form.get(f"title_{i}", d["title"]),
-                                "org": form.get(f"org_{i}", d["org"]), "start": form.get(f"start_{i}", d["start"]),
-                                "end": form.get(f"end_{i}", d["end"]), "bullets": form.get(f"bullets_{i}", ""),
-                                "skills": form.get(f"skills_{i}", ""), "on_resume": 1})
+    if rid not in LIBRARY_DRAFTS:  # already saved (double-click, re-POST) or lost on restart: never wipe entries
+        return back("/library")
+    drafts = LIBRARY_DRAFTS.pop(rid)
+    kept = [{"kind": form.get(f"kind_{i}", d["kind"]), "title": form.get(f"title_{i}", d["title"]),
+             "org": form.get(f"org_{i}", d["org"]), "start": form.get(f"start_{i}", d["start"]),
+             "end": form.get(f"end_{i}", d["end"]), "bullets": form.get(f"bullets_{i}", ""),
+             "skills": form.get(f"skills_{i}", ""), "on_resume": 1}
+            for i, d in enumerate(drafts) if form.get(f"keep_{i}")]
+    if rid and db.get_resume(rid):
+        db.replace_resume_experiences(rid, kept)
     prescore.rescore_all()
     return back("/library")
 
 
 # ---- resumes ----
 @app.get("/resumes", response_class=HTMLResponse)
-def resumes_page(request: Request):
+def resumes_page(request: Request, replaced: int = 0):
     return page(request, "resumes.html", resumes=db.list_resumes(), drafts=LIBRARY_DRAFTS,
+                just_replaced=db.get_resume(replaced) if replaced else None,
                 general=db.latest_feedback("resume_feedback"), library={e["id"]: e for e in db.list_experiences()})
+
+
+async def _store_upload(file: UploadFile) -> tuple[str, Path, str]:
+    """Save an uploaded resume and read its text. Raises ResumeError (file removed) if unreadable."""
+    from .config import upload_dir
+    name = Path(file.filename or "resume").name
+    dest = upload_dir() / f"{datetime.now():%Y%m%d%H%M%S%f}_{name}"
+    dest.write_bytes(await file.read())
+    try:
+        return name, dest, extract_text(dest)
+    except ResumeError:
+        dest.unlink(missing_ok=True)
+        raise
+
+
+def _start_extract(rid: int, text: str, filename: str):
+    def drafts():
+        nonlocal text, filename
+        while True:
+            items = [d.model_dump() for d in ai.extract_library(text).items]
+            current = db.get_resume(rid)
+            if not current:
+                return "Resume was removed; drafts discarded."
+            if current["text"] == text:
+                break
+            text, filename = current["text"], current["filename"]  # file replaced mid-run: read the new one
+        LIBRARY_DRAFTS[rid] = items
+        return f"{len(items)} experience drafts from {filename} ready to review on the Library page."
+    run_bg(f"library #{rid}", drafts)  # per resume, so a second resume isn't silently skipped
+
+
+def _resume_or_404(rid: int):
+    r = db.get_resume(rid)
+    if not r:
+        raise HTTPException(404, "No such resume.")
+    return r
 
 
 @app.post("/resumes")
 async def resume_upload(request: Request, file: UploadFile = File(...)):
-    from .config import upload_dir
-    name = Path(file.filename or "resume").name
-    dest = upload_dir() / f"{datetime.now():%Y%m%d%H%M%S}_{name}"
-    dest.write_bytes(await file.read())
     try:
-        text = extract_text(dest)
+        name, dest, text = await _store_upload(file)
     except ResumeError as e:
-        dest.unlink(missing_ok=True)
         return _error(request, str(e))
     rid = db.add_resume(name, str(dest), text)
     prescore.rescore_all()
-
-    def drafts():
-        LIBRARY_DRAFTS[rid] = [d.model_dump() for d in ai.extract_library(text).items]
-        return f"{len(LIBRARY_DRAFTS[rid])} experience drafts ready to review on the Library page."
-    run_bg("library", drafts)
+    _start_extract(rid, text, name)
     return back("/resumes")
+
+
+@app.post("/resumes/{rid}/extract")
+def resume_extract(rid: int):
+    r = _resume_or_404(rid)
+    _start_extract(rid, r["text"], r["filename"])
+    return back("/resumes")
+
+
+@app.post("/resumes/{rid}/replace")
+async def resume_replace(request: Request, rid: int, file: UploadFile = File(...)):
+    _resume_or_404(rid)
+    try:
+        name, dest, text = await _store_upload(file)
+    except ResumeError as e:
+        return _error(request, str(e))
+    old = db.replace_resume_file(rid, name, str(dest), text)
+    LIBRARY_DRAFTS.pop(rid, None)  # drafts from the old file must not be saved over the new one
+    prescore.rescore_all()
+    _start_extract(rid, text, name)
+    if old and Path(old) != dest:
+        try:
+            Path(old).unlink(missing_ok=True)
+        except OSError:  # e.g. still open in Word on Windows; the old copy is just left behind
+            pass
+    return back(f"/resumes?replaced={rid}")
 
 
 @app.post("/resumes/{rid}/default")
@@ -462,7 +534,7 @@ def resume_general_feedback():
     r = _require_resume()
 
     def go():
-        fb = ai.resume_feedback(None, r["text"], db.list_experiences())
+        fb = ai.resume_feedback(None, r["text"], db.active_experiences())
         db.save_feedback("resume_feedback", fb.model_dump(), resume_id=r["id"])
         return "General resume feedback ready."
     run_bg("feedback", go)
