@@ -64,9 +64,17 @@ SCAN_JS = r"""
   };
   // Label for custom widgets: label[for], the surrounding form field's label (Workday), aria-labelledby, aria-label.
   const strip = t => clean((t || '').replace(/select one|required|please select/ig, ''));
+  // Required: an asterisk in the text, a "required" class, or an asterisk the stylesheet draws (Ashby).
+  const star = t => /\*/.test(t || '');
+  const reqLabel = l => !!l && (star(l.innerText) || /(^|[\s_-])required/i.test(typeof l.className === 'string' ? l.className : '') ||
+    ['::after', '::before'].some(p => /\*/.test(getComputedStyle(l, p).content || '')));
+  // The block holding one question: Workday's formField, common class names, Ashby's field entry.
+  const fieldBox = el => el.closest('[data-automation-id^="formField"], .field, .form-group, .application-question, [data-field-path], [class*="field-entry"], [class*="fieldEntry"]');
+  // A group's question title when it has no legend: a label in it that isn't one of its options' labels.
+  const titleOf = g => g && ([...g.querySelectorAll('label')].find(l => !(l.control && g.contains(l.control)) && !l.querySelector('input')) || null);
   const fieldLabel = el => {
-    const box = el.closest('[data-automation-id^="formField"], .field, .form-group, .application-question');
-    const l = box && box.querySelector('label, legend');
+    const box = fieldBox(el);
+    const l = box && (box.querySelector('legend') || titleOf(box) || box.querySelector('label'));
     return l ? strip(l.innerText) : '';
   };
   const dropLabel = el => {
@@ -77,14 +85,13 @@ SCAN_JS = r"""
     return strip(el.getAttribute('aria-label'));
   };
   const dropReq = el => /required/i.test(el.getAttribute('aria-label') || '') || (() => {
-    const box = el.closest('[data-automation-id^="formField"], .field, .form-group, .application-question');
-    const l = box && box.querySelector('label, legend'); return !!(l && /\*/.test(l.innerText));
+    const box = fieldBox(el);
+    return reqLabel(box && (box.querySelector('legend') || titleOf(box) || box.querySelector('label')));
   })();
-  // Required: the HTML attribute, aria-required (Workday), or an asterisk in the label text.
-  const star = t => /\*/.test(t || '');
+  // Required: the HTML attribute, aria-required (Workday), or a required mark on its label (see reqLabel).
   const marked = el => {
     if (el.required || el.getAttribute('aria-required') === 'true') return true;
-    if (el.id) { const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (l && star(l.innerText)) return true; }
+    if (el.id) { const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (reqLabel(l)) return true; }
     const wrap = el.closest('label'); if (wrap && star(wrap.innerText)) return true;
     const lb = el.getAttribute('aria-labelledby');
     if (lb && lb.split(' ').some(id => { const x = document.getElementById(id); return x && star(x.innerText); })) return true;
@@ -116,6 +123,7 @@ SCAN_JS = r"""
     const lg = g.querySelector('legend'); if (lg) return clean(lg.innerText);
     const lb = g.getAttribute('aria-labelledby');
     if (lb) { const t = lb.split(' ').map(id => document.getElementById(id)).filter(Boolean).map(x => x.innerText).join(' '); if (clean(t)) return clean(t); }
+    const t = titleOf(g); if (t && clean(t.innerText)) return clean(t.innerText);
     return clean(g.getAttribute('aria-label'));
   };
   const groups = Array.from(base.querySelectorAll('fieldset, [role=group]')).reverse();  // innermost first
@@ -128,7 +136,7 @@ SCAN_JS = r"""
     if (!head || !shown(g)) continue;
     boxes.forEach(c => grouped.add(c));
     out.push({selector: sel(g), label: head, field_type: 'checkbox_group', labelled: true, section: sec(boxes[0]),
-              required: g.getAttribute('aria-required') === 'true' || star(g.querySelector('legend') && g.querySelector('legend').innerText) || boxes.some(marked),
+              required: g.getAttribute('aria-required') === 'true' || reqLabel(g.querySelector('legend') || titleOf(g)) || boxes.some(marked),
               options: boxes.map(boxLabel), value: boxes.filter(c => c.checked).map(boxLabel).join('; ')});
   }
   // Workday's date box: separate Day / Month / Year sections (in the site's order) make one date question.
@@ -155,9 +163,13 @@ SCAN_JS = r"""
     if (type === 'radio') {
       if (seenRadio.has(el.name)) continue; seenRadio.add(el.name);
       const group = Array.from(document.querySelectorAll(`input[type=radio][name="${el.name}"]`));
-      const fs = el.closest('fieldset'); const legend = fs && fs.querySelector('legend');
-      out.push({selector: `input[type=radio][name="${el.name}"]`, label: clean(legend ? legend.innerText : el.name),
-                field_type: 'radio', required: group.some(marked) || !!(legend && star(legend.innerText)), labelled: !!legend, section: sec(el),
+      const fs = el.closest('fieldset, [role=radiogroup]');
+      const head = (fs && (fs.querySelector('legend') || titleOf(fs))) || titleOf(fieldBox(el));
+      const lb = fs && fs.getAttribute('aria-labelledby');
+      const named = lb ? clean(lb.split(' ').map(id => document.getElementById(id)).filter(Boolean).map(x => x.innerText).join(' ')) : '';
+      const title = (head && clean(head.innerText)) || named || clean(fs && fs.getAttribute('aria-label'));
+      out.push({selector: `input[type=radio][name="${el.name}"]`, label: title || el.name,
+                field_type: 'radio', required: group.some(marked) || reqLabel(head) || (!!fs && fs.getAttribute('aria-required') === 'true'), labelled: !!title, section: sec(el),
                 value: (() => { const c = group.find(r => r.checked); return c ? clean((c.closest('label') || {}).innerText || c.value) : ''; })(),
                 options: group.map(r => clean((r.closest('label') || (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)) || {}).innerText || r.value))});
       continue;
@@ -196,7 +208,28 @@ SCAN_JS = r"""
     out.push({selector: sel(el), label: human || 'Choose one', field_type: 'listbox', required: marked(el) || dropReq(el),
               options: [], labelled: !!human, section: sec(el), value: blank.test(clean(el.innerText)) ? '' : clean(el.innerText)});
   }
-  return out;
+  // Choice buttons (Ashby's Yes / No): 2-6 short toggle buttons side by side make one question, titled by their
+  // field's label. Filled by clicking the button with the answer's text (field type "buttons").
+  const seenPair = new Set();
+  for (const b of base.querySelectorAll('button[aria-pressed], [role=button][aria-pressed]')) {
+    const box = b.parentElement;
+    if (!box || seenPair.has(box)) continue; seenPair.add(box);
+    const opts = [...box.children].filter(x => x.matches('button[aria-pressed], [role=button][aria-pressed]') && shown(x));
+    const texts = opts.map(x => clean(x.innerText || x.getAttribute('aria-label')));
+    if (opts.length < 2 || opts.length > 6 || texts.some(t => !t || t.length > 40 || /submit|apply|send/i.test(t))) continue;
+    const fb = fieldBox(box);
+    const head = fb && (fb.querySelector('legend') || titleOf(fb));
+    const human = head ? strip(head.innerText) : '';
+    if (!human) continue;  // a toolbar or a toggle that isn't a question
+    const pressed = opts.find(x => x.getAttribute('aria-pressed') === 'true');
+    out.push({selector: sel(box), label: human, field_type: 'buttons', required: reqLabel(head), labelled: true,
+              section: sec(box), options: texts, value: pressed ? clean(pressed.innerText) : '', context: human});
+  }
+  // The buttons' own state box (a checkbox beside them) is the same question, not a second one.
+  const owned = f => { if (f.field_type === 'buttons') return false;
+    try { const e = document.querySelector(f.selector); return !!e && [...seenPair].some(b => out.some(o => o.field_type === 'buttons' && o.selector === sel(b)) && b.contains(e)); }
+    catch (e) { return false; } };
+  return out.filter(f => !owned(f));
 }
 """
 
@@ -1702,6 +1735,7 @@ READ_JS = r"""
     const el = document.querySelector(f.selector);
     if (!el) return null;
     if (f.type === 'checkbox') return el.checked ? 'Yes' : '';
+    if (f.type === 'buttons') { const b = el.querySelector('[aria-pressed=true]'); return b ? clean(b.innerText) : ''; }
     if (f.type === 'checkbox_group') return Array.from(el.querySelectorAll('input[type=checkbox]')).filter(c => c.checked)
       .map(c => clean(((c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || c.closest('label') || {}).innerText || c.value)).join('; ');
     if (f.type === 'date_parts') {
@@ -2073,7 +2107,7 @@ class BrowserSession:
         """The job's tab's fields as they are now, dropdown choices included."""
         def go(ctx):
             page = self._page(job_id)
-            return enrich_options(page, scan_form_anywhere(page))
+            return enrich_options(page, self._remembered(page, scan_form_anywhere(page)))
         return self.call(go, timeout=300)
 
     def read_job(self, job_id: int, fields: list) -> dict:
