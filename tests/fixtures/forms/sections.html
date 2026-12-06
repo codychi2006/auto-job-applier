@@ -46,5 +46,18 @@ function degList(n) {
 document.addEventListener('keydown', e => { if (e.key === 'Escape') document.getElementById('pop').innerHTML = ''; });
 if (location.hash === '#prefilled') addWork('Software Eng. Intern', 'Acme');
 if (location.hash === '#barista') addWork('Barista', 'Cafe');
+// Workday's search-box School / Field of Study: the chosen value is a chip, the text box stays empty.
+function addChipEdu(school, degree, field) {
+  addEdu();
+  const chip = (aid, v) => `<div data-automation-id="formField-${aid}"><label>${aid}</label><div data-automation-id="multiSelectContainer">` +
+    `<ul data-automation-id="selectedItemList" role="listbox"><li><div data-automation-id="selectedItem" role="option">${v}</div></li></ul>` +
+    `<input data-automation-id="searchBox" id="${aid}-chip-${ne}" placeholder="Search" oninput="window.TYPED=(window.TYPED||0)+1"></div></div>`;
+  const b = document.querySelector('[data-automation-id="education-' + ne + '"]');
+  b.querySelector('[data-automation-id=school]').outerHTML = chip('school', school);
+  b.querySelector('[data-automation-id=fieldOfStudy]').outerHTML = chip('fieldOfStudy', field);
+  b.querySelector('label[for="sc-' + ne + '"]').remove(); b.querySelector('label[for="fs-' + ne + '"]').remove();
+  document.getElementById('dg-' + ne).innerText = degree;
+}
+if (location.hash === '#chips') addChipEdu('Massachusetts Institute of Technology', "Bachelor's Degree", 'Computer Science');
 window.ADDS = 0;
 </script></body></html>

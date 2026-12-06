@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
 from . import ai, answers, db, filler
+from .sections import entries_for
 
 NO_FORM = ("Couldn't find the application form on the job page. Its tab is still open in the app's browser: "
            "get to the form there (or fill it in by hand), then press Continue.")
@@ -39,6 +40,9 @@ def _norm(v) -> str:
     return (v or "").replace("\r\n", "\n").strip()
 
 
+_EXTRAS: dict[int, set] = {}  # job id -> ticked extras, for as long as the app runs
+
+
 @dataclass
 class Slot:
     job_id: int
@@ -52,6 +56,31 @@ class Slot:
     note: str | None = None   # shown when done, e.g. "last page before Submit"
     problems: list = dfield(default_factory=list)  # fields the app couldn't fill on this page
     auto_pages: list = dfield(default_factory=list)  # pages saved and continued without a Review stop
+    sections: object = None   # SectionReport for this page's Education / Work Experience, or None
+    extras: set = dfield(default_factory=set)  # library project/leadership ids C ticked to add as jobs
+
+    def __post_init__(self):
+        self.extras = _EXTRAS.setdefault(self.job_id, self.extras)  # kept across Continue / Try again
+
+
+def _takes(fn, param: str) -> bool:
+    import inspect
+    try:
+        return param in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _call(fn, *args, sections=None):
+    """Call a session's prefill_job/fill_job, passing sections when it takes them. -> (problems, report|None)."""
+    if sections is not None and _takes(fn, "sections"):
+        out = fn(*args, sections=sections)
+    else:
+        out = fn(*args)
+    if isinstance(out, tuple) and len(out) == 2:
+        problems, report = out
+        return list(problems or []), report
+    return list(out or []), None
 
 
 def _clamp(size) -> int:
@@ -212,7 +241,11 @@ class Run:
 
     def _open(self, slot: Slot, job):
         try:
-            fields = self._session().open_job(job)
+            opener = self._session().open_job
+            if self._resume_path() and _takes(opener, "prefer_autofill"):  # Workday: let the resume fill the form
+                fields = opener(job, prefer_autofill=True)
+            else:
+                fields = opener(job)
         except Exception as e:
             return self._fail(slot, f"Couldn't open the application: {e}")
         if fields is None:
@@ -312,15 +345,25 @@ class Run:
         self._refresh(slot.plan)
         values = filler.prefill_values(slot.plan)
         try:
-            problems = self._session().prefill_job(job_id, slot.plan, values, self._resume_path())
-            slot.problems = list(problems or [])
+            edu, work, _ = entries_for(db.active_experiences(), slot.extras)
+            problems, report = _call(self._session().prefill_job, job_id, slot.plan, values, self._resume_path(),
+                                     sections=(edu, work))
+            slot.sections = report if report is not None and report.any() else None
+            slot.problems = problems + (report.problems if report is not None else [])
         except Exception as e:
             return self._fail(slot, str(e))
+        plan = slot.plan
+        resume_only = (plan.resume_selector and not plan.questions and not plan.known and not slot.problems
+                       and slot.sections is None)
         with self._cond:
             slot.prefilled = values
-            slot.state = "ready"
+            if resume_only:  # Workday's "Autofill with Resume" upload page: nothing to review, go on
+                slot.state = "next page"
+                self._to_next.append(job_id)
+            else:
+                slot.state = "ready"
             self._cond.notify_all()
-        if self._can_continue(slot):
+        if not resume_only and self._can_continue(slot):
             slot.auto_pages.append(slot.page)
             try:
                 self.save_review(job_id, {})  # clears unconfirmed guesses, fills, then clicks Next
@@ -332,8 +375,8 @@ class Run:
         """Move on without a Review stop only when every required question has a trusted answer (profile, or a
         saved answer confirmed 3 times) and nothing failed to fill."""
         plan = slot.plan
-        if plan is None or plan.manual or slot.problems:
-            return False
+        if plan is None or plan.manual or slot.problems or slot.sections is not None:
+            return False  # Education / Work Experience entries wait for C (they may tick extras to add)
         return all(not q.no_memory and q.lookup is not None and q.lookup.auto and q.lookup.answer
                    for q in plan.questions if q.field.required)
 
@@ -402,12 +445,24 @@ class Run:
             if untouched:
                 session.clear_job(job_id, untouched)
         to_fill = {s: v for s, v in filled.items() if _norm(slot.prefilled.get(s)) != _norm(v)}
-        problems = session.fill_job(job_id, dataclasses.replace(plan, known={}, known_fields=list(plan.known_fields)),
-                         to_fill, None, cover_path, drafted)
+        ticked = {int(k[6:]) for k, v in form.items() if k.startswith("extra_") and k[6:].isdigit() and v}
+        new = ticked - slot.extras
+        sections = None
+        if new:  # only the newly ticked extras: the resume's own entries were filled at prefill
+            _, work, _ = entries_for(db.active_experiences(), new)
+            sections = ([], [e for e in work if e.id in new])
+        problems, report = _call(session.fill_job, job_id,
+                                 dataclasses.replace(plan, known={}, known_fields=list(plan.known_fields)),
+                                 to_fill, None, cover_path, drafted, sections=sections)
+        slot.extras |= new
+        if report is not None:
+            problems += report.problems
+            if report.any():
+                slot.sections = report
         for label, ftype, value, action, jid, qid, kind in records:  # only once the form really got filled
             answers.record(label, ftype, value, action, jid, qid, kind=kind)
         db.update_job(job_id, status="ready", prep_error=None)
-        return list(problems or [])
+        return problems
 
     def _carry_forward(self, exclude: int) -> None:
         """Re-check other ready forms against answer memory (no Claude) and type in what is now known."""

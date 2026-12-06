@@ -89,3 +89,20 @@ def test_review_page_lists_auto_pages(tmp_db):
     wait_for(lambda: states(run).get(ids[0]) == "ready" and run.slot(ids[0]).page == 3)
     text = TestClient(app).get(f"/review/{ids[0]}").text
     assert "Pages 1 and 2 were filled and saved automatically" in text
+
+
+class WithSections(Pages):
+    def prefill_job(self, job_id, plan, values, resume_path, sections=None):
+        from app.sections import SectionReport
+        super().prefill_job(job_id, plan, values, resume_path)
+        return [], SectionReport(kinds=["education"], filled=["Stony Brook University"])
+
+
+def test_education_and_work_page_waits_for_review(tmp_db):
+    trust(NAME.label)
+    ids = seed(tmp_db, 1)
+    fake = WithSections([("final", [])], fields=[NAME])
+    run = make_run(tmp_db, ids, 1, fake)
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    import time; time.sleep(0.2)
+    assert states(run)[ids[0]] == "ready" and run.slot(ids[0]).auto_pages == []

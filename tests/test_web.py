@@ -275,3 +275,32 @@ def test_open_site_calls_session(client, monkeypatch):
 
 def test_open_site_rejects_unknown(client):
     assert client.post("/browser/open?site=evil", follow_redirects=False).status_code == 400
+
+
+def test_review_shows_sections_and_extras(client, tmp_db):
+    from app.sections import SectionReport
+    from tests.test_runner import COLOR, FakeSession, make_run, seed, states, wait_for
+    pid = tmp_db.save_experience({"kind": "project", "title": "Job bot", "org": "", "start": "", "end": "",
+                                  "bullets": "", "skills": "", "on_resume": 1})
+    ids = seed(tmp_db, 1)
+    run = make_run(tmp_db, ids, 1, FakeSession(fields=[COLOR]))
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    run.slot(ids[0]).sections = SectionReport(kinds=["education", "work"], filled=["B.S. Computer Science, SBU"],
+                                              fixed=["Software Eng. Intern, Acme"], unmatched=["Barista, Cafe"])
+    html = wait_review(client, ids[0]).text
+    assert "Education" in html and "B.S. Computer Science, SBU" in html
+    assert "Software Eng. Intern, Acme" in html and "fixed" in html.lower()
+    assert "On the form but not in your library" in html and "Barista, Cafe" in html
+    assert f'name="extra_{pid}"' in html and "Job bot" in html
+    box = html[html.index(f'name="extra_{pid}"') - 80: html.index(f'name="extra_{pid}"') + 80]
+    assert "checked" not in box
+
+
+def test_review_hides_sections_when_page_has_none(client, tmp_db):
+    from tests.test_runner import COLOR, FakeSession, make_run, seed, states, wait_for
+    tmp_db.save_experience({"kind": "project", "title": "Job bot", "org": "", "start": "", "end": "",
+                            "bullets": "", "skills": "", "on_resume": 1})
+    ids = seed(tmp_db, 1)
+    run = make_run(tmp_db, ids, 1, FakeSession(fields=[COLOR]))
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    assert "extra_" not in wait_review(client, ids[0]).text

@@ -468,9 +468,13 @@ def review_form(request: Request, job_id: int):
     slot = run.slot(job_id) if run else None
     if not job or slot is None:
         return _error(request, "This application isn't being prepared. Press Prepare on its job page.", 404)
+    extras_offer = []
+    if slot.sections is not None and "work" in slot.sections.kinds:
+        from .sections import entries_for
+        extras_offer = entries_for(db.active_experiences(), set())[2]
     return page(request, "review_form.html", job=job, slot=slot, plan=slot.plan, prefilled=slot.prefilled,
                 cover=db.latest_feedback("cover_letter", job_id), notice=run.notice,
-                account=db.site_account_for_job(job_id))
+                account=db.site_account_for_job(job_id), extras_offer=extras_offer)
 
 
 @app.post("/review/{job_id}")

@@ -231,3 +231,15 @@ def test_try_again_prepares_the_job_again(tmp_db, monkeypatch):
     assert r.headers["location"] == f"/review/{jid}"
     wait_for(lambda: seen == [None])
     runner.close()
+
+
+def test_autofill_chosen_when_resume(session):
+    fields = session.open_job(_job("workday_autofill.html"), prefer_autofill=True)
+    assert [(f.label, f.field_type) for f in fields] == [("Upload Resume", "file")]
+    assert session.call(lambda ctx: session._pages[1].evaluate("() => window.PATH")) == "autofill"
+
+
+def test_no_resume_keeps_apply_manually(session):
+    fields = session.open_job(_job("workday_autofill.html"))
+    assert [f.label for f in fields] == ["Given Name(s)"]
+    assert session.call(lambda ctx: session._pages[1].evaluate("() => window.PATH")) == "manual"

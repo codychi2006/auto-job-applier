@@ -92,6 +92,7 @@ SCAN_JS = r"""
     if (grp && grp.getAttribute('aria-required') === 'true') return true;
     return false;
   };
+  const sec = el => (el.closest('[data-aja-section]') || {dataset: {}}).dataset.ajaSection || '';  // inside Education / Work Experience
   const out = []; const seenRadio = new Set();
   for (const el of base.querySelectorAll('input, select, textarea')) {
     const type = el.tagName === 'INPUT' ? (el.type || 'text').toLowerCase() : el.tagName.toLowerCase();
@@ -101,7 +102,7 @@ SCAN_JS = r"""
       const group = Array.from(document.querySelectorAll(`input[type=radio][name="${el.name}"]`));
       const fs = el.closest('fieldset'); const legend = fs && fs.querySelector('legend');
       out.push({selector: `input[type=radio][name="${el.name}"]`, label: clean(legend ? legend.innerText : el.name),
-                field_type: 'radio', required: group.some(marked) || !!(legend && star(legend.innerText)), labelled: !!legend,
+                field_type: 'radio', required: group.some(marked) || !!(legend && star(legend.innerText)), labelled: !!legend, section: sec(el),
                 options: group.map(r => clean((r.closest('label') || (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)) || {}).innerText || r.value))});
       continue;
     }
@@ -112,11 +113,11 @@ SCAN_JS = r"""
     if (type !== 'select' && (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete') === 'list' || searchy)) {
       const box = el.closest('[data-automation-id^="formField"], [data-automation-id="multiSelectContainer"]');
       if (searchy && box && box.querySelector('[data-automation-id=selectedItem]')) continue;  // already answered (Workday chip): never retype
-      out.push({selector: sel(el), label, field_type: 'combobox', required: marked(el) || dropReq(el), options: [], labelled: !!human});
+      out.push({selector: sel(el), label, field_type: 'combobox', required: marked(el) || dropReq(el), options: [], labelled: !!human, section: sec(el)});
       continue;  // type-to-search box (react-select, Workday prompts): options show up once it's opened
     }
     const options = type === 'select' ? Array.from(el.options).filter(o => o.value !== '' && !/^(--|select)/i.test(o.text.trim())).map(o => clean(o.text)) : [];
-    out.push({selector: sel(el), label, field_type: type, required: marked(el), options, labelled: !!human});
+    out.push({selector: sel(el), label, field_type: type, required: marked(el), options, labelled: !!human, section: sec(el)});
   }
   // Custom dropdowns: a button that opens a listbox (Workday's "Select One"), or a non-input combobox.
   for (const el of base.querySelectorAll('button[aria-haspopup=listbox], [role=combobox]:not(input)')) {
@@ -124,7 +125,7 @@ SCAN_JS = r"""
     if (el.querySelector('input')) continue;  // the input inside was scanned above
     const human = dropLabel(el);
     out.push({selector: sel(el), label: human || 'Choose one', field_type: 'listbox', required: marked(el) || dropReq(el),
-              options: [], labelled: !!human});
+              options: [], labelled: !!human, section: sec(el)});
   }
   return out;
 }
@@ -139,6 +140,7 @@ class Field:
     required: bool = False
     options: list[str] = dfield(default_factory=list)
     labelled: bool = True   # False when the only "label" is the HTML name attribute
+    section: str = ""       # "education" / "work": filled from the library by sections.py, never asked
 
 
 @dataclass
@@ -398,6 +400,8 @@ def _choose(page, f: Field, value: str) -> None:
 
 
 def scan_form(page, root: str | None = None) -> list[Field]:
+    from .sections import tag_sections
+    tag_sections(page)
     return [Field(**f) for f in page.evaluate(SCAN_JS, root)]
 
 
@@ -429,7 +433,8 @@ APPLY_JS = r"""
   const out = [];
   for (const el of document.querySelectorAll('a, button, [role=button], input[type=button], input[type=submit]')) {
     const text = clean(el.tagName === 'INPUT' ? el.value : (el.innerText || el.getAttribute('aria-label')));
-    if (!text || text.length > 40 || !good.test(text) || bad.test(text) || !visible(el) || el.disabled) continue;
+    const autofill = /^autofill with (my )?r[eé]sum[eé]$/i.test(text);  // Workday: upload the resume, it fills the form
+    if (!text || text.length > 40 || !(autofill || (good.test(text) && !bad.test(text))) || !visible(el) || el.disabled) continue;
     const form = el.closest('form');
     const isSubmit = (el.tagName === 'BUTTON' && (el.type || 'submit') === 'submit') || el.type === 'submit';
     if (form && isSubmit && form.querySelector('input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select')) continue;
@@ -453,16 +458,22 @@ def needs_sign_in(fields: list[Field]) -> bool:
     return any(f.field_type == "password" for f in fields)
 
 
-def _apply_candidates(page, tried: set) -> list[dict]:
-    """Untried Apply links/buttons, best first: "Apply Manually" (Workday), then ones in a dialog, then the rest."""
+def _apply_candidates(page, tried: set, prefer_autofill: bool = False) -> list[dict]:
+    """Untried Apply links/buttons, best first: "Autofill with Resume" when there is a resume (else never), then
+    "Apply Manually" (Workday), then ones in a dialog, then the rest."""
     try:
         cands = page.evaluate(APPLY_JS)
     except Exception:
         return []
     for i, c in enumerate(cands):
         c["i"] = i
-    cands = [c for c in cands if c["text"].lower() not in tried]
-    return sorted(cands, key=lambda c: (0 if "manual" in c["text"].lower() else 1, 0 if c.get("dialog") else 1, c["i"]))
+    cands = [c for c in cands if c["text"].lower() not in tried
+             and (prefer_autofill or not c["text"].lower().startswith("autofill"))]  # no resume: never autofill
+
+    def rank(c):
+        t = c["text"].lower()
+        return 0 if t.startswith("autofill") else 1 if "manual" in t else 2
+    return sorted(cands, key=lambda c: (rank(c), 0 if c.get("dialog") else 1, c["i"]))
 
 
 def _click_apply(page, cands: list[dict], tried: set):
@@ -506,7 +517,7 @@ def wait_until_stable(page, fields: list, max_ms: int = 6000) -> list:
     return fields
 
 
-def _settle(page, tried: set, wait_ms: int):
+def _settle(page, tried: set, wait_ms: int, prefer_autofill: bool = False):
     """Sites like Workday draw their buttons and forms well after the page loads: poll until there is a form,
     a sign-in page, or an Apply button not tried yet. Returns (fields, candidates)."""
     waited = 0
@@ -514,20 +525,20 @@ def _settle(page, tried: set, wait_ms: int):
         fields = scan_form_anywhere(page)
         if looks_like_application(fields) or needs_sign_in(fields):
             return wait_until_stable(page, fields), []
-        cands = _apply_candidates(page, tried)
+        cands = _apply_candidates(page, tried, prefer_autofill)
         if cands or waited >= wait_ms:
             return fields, cands
         page.wait_for_timeout(500)
         waited += 500
 
 
-def reach_form(page, tries: int = 4, wait_ms: int = 10000):
+def reach_form(page, tries: int = 4, wait_ms: int = 10000, prefer_autofill: bool = False):
     """Scan for the form; when the page is only the job posting, click through its "Apply" buttons and scan again
     (Workday: Apply, then "Apply Manually" in the box that pops up).
 
     Returns (page, fields): the page may be a new tab the Apply button opened."""
     tried: set = set()
-    fields, cands = _settle(page, tried, wait_ms)
+    fields, cands = _settle(page, tried, wait_ms, prefer_autofill)
     for _ in range(tries):
         if not cands:
             break
@@ -535,7 +546,7 @@ def reach_form(page, tries: int = 4, wait_ms: int = 10000):
         if nxt is None:
             break
         page = nxt
-        fields, cands = _settle(page, tried, wait_ms)
+        fields, cands = _settle(page, tried, wait_ms, prefer_autofill)
     return page, fields
 
 
@@ -853,6 +864,8 @@ def plan_fill(fields: list[Field], profile: dict, lookup) -> FillPlan:
     """Pure: decide what is known from the profile and what must be asked. lookup(label, field_type) -> Lookup."""
     plan = FillPlan()
     for f in fields:
+        if f.section:  # Education / Work Experience entry: filled from the library, not asked
+            continue
         if f.field_type == "file":
             if _COVER.search(f.label) and not plan.cover_selector:
                 plan.cover_selector = f.selector
@@ -1077,6 +1090,17 @@ def _default_launcher(p, profile_dir: str):
         return p.chromium.launch_persistent_context(profile_dir, headless=False)
 
 
+def _with_sections(page, problems, sections):
+    if sections is None:
+        return problems
+    from .sections import SectionReport, fill_sections
+    try:
+        return problems, fill_sections(page, *sections)
+    except Exception as e:  # never lose the rest of the page's fill over the sections
+        return problems, SectionReport(problems=[f"Couldn't fill Education / Work Experience ({e.__class__.__name__}). "
+                                                 "Fill them in the tab yourself."])
+
+
 class BrowserSession:
     """Runs every browser action on one thread. Relaunches the browser if it was closed or failed to start."""
 
@@ -1177,7 +1201,7 @@ class BrowserSession:
     def close(self):
         self._q.put((None, None))
 
-    def open_job(self, job) -> list[Field] | None:
+    def open_job(self, job, prefer_autofill: bool = False) -> list[Field] | None:
         """Open the application; return its fields, or None when C must fill it by hand.
 
         A job marked "_continue" (the Continue button) picks up from its tab as C left it, e.g. after fixing an
@@ -1195,7 +1219,7 @@ class BrowserSession:
                 return None
             if cont and page is not None and not page.is_closed() and not is_blocked(page.url):
                 page.bring_to_front()
-                page, fields = self._advance(page, job, wait_ms=3000)
+                page, fields = self._advance(page, job, wait_ms=3000, prefer_autofill=prefer_autofill)
                 if looks_like_application(fields) or needs_sign_in(fields):
                     return fields
             if page is None or page.is_closed():
@@ -1204,7 +1228,7 @@ class BrowserSession:
             if is_blocked(page.url):  # redirected to a site that forbids automation
                 return None
             page.wait_for_timeout(1500)
-            page, fields = self._advance(page, job)
+            page, fields = self._advance(page, job, prefer_autofill=prefer_autofill)
             if is_blocked(page.url):
                 return None
             return fields
@@ -1216,9 +1240,9 @@ class BrowserSession:
             return fields
         return self.call(go_and_read_choices, timeout=300)
 
-    def _advance(self, page, job, wait_ms: int = 10000):
+    def _advance(self, page, job, wait_ms: int = 10000, prefer_autofill: bool = False):
         """From where the tab is: click through to the form and sign in when asked. Keeps self._pages current."""
-        page, fields = reach_form(page, wait_ms=wait_ms)
+        page, fields = reach_form(page, wait_ms=wait_ms, prefer_autofill=prefer_autofill)
         email = account_email() if needs_sign_in(fields) else ""
         if email:
             host = site_host(page.url)
@@ -1234,13 +1258,14 @@ class BrowserSession:
         return page, fields
 
     def fill_job(self, job_id: int, plan: FillPlan, answers: dict, resume_path, cover_letter_path=None,
-                 drafted=None) -> None:
+                 drafted=None, sections=None):
+        """Returns problems, or (problems, SectionReport) when sections=(education, work) is given."""
         def go(ctx):
             page = self._pages.get(job_id)
             if page is None or page.is_closed():
                 raise RuntimeError(TAB_CLOSED)
             page.bring_to_front()
-            return fill(page, plan, answers, resume_path, cover_letter_path, drafted)
+            return _with_sections(page, fill(page, plan, answers, resume_path, cover_letter_path, drafted), sections)
         return self.call(go, timeout=300)
 
     def _page(self, job_id):
@@ -1249,10 +1274,12 @@ class BrowserSession:
             raise RuntimeError(TAB_CLOSED)
         return page
 
-    def prefill_job(self, job_id: int, plan: FillPlan, values: dict, resume_path) -> None:
-        """Type in what is already known (see prefill_values) and upload the resume. Never submits."""
+    def prefill_job(self, job_id: int, plan: FillPlan, values: dict, resume_path, sections=None):
+        """Type in what is already known (see prefill_values) and upload the resume. Never submits.
+        With sections=(education, work), also fills those entries and returns (problems, SectionReport)."""
         def go(ctx):
-            return fill(self._page(job_id), plan, values, resume_path)
+            page = self._page(job_id)
+            return _with_sections(page, fill(page, plan, values, resume_path), sections)
         return self.call(go, timeout=300)
 
     def next_page(self, job_id: int):
