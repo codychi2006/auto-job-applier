@@ -71,18 +71,22 @@ class Reading:
     answer_type: str   # yes_no | choice | search | date | number | text | writing | "" (unknown)
 
 
-def read_field(label: str, field_type: str, options=(), context: str = "", interpreter=None) -> Reading:
+def read_field(label: str, field_type: str, options=(), context: str = "", interpreter=None,
+               force: bool = False) -> Reading:
     """What a form field asks: a remembered reading, the label when it's already a saved question, else Claude's
-    reading (interpreter(label, field_type, options, context) -> FieldMeaning, or (question, kind)), remembered."""
+    reading (interpreter(label, field_type, options, context) -> FieldMeaning, or (question, kind)), remembered.
+    force (with an interpreter): ask Claude again and replace what was remembered."""
     raw = label.strip() or (context or "").strip()[:200]
     key = normalize(raw)
     if not key:
         return Reading(raw, True, "")
     with db.db() as c:
         row = c.execute("SELECT plain, is_question, answer_type FROM question_aliases WHERE norm_raw=?", (key,)).fetchone()
-        if row:
+        if force and interpreter is not None:
+            row = None
+        elif row:
             return Reading(row["plain"], row["is_question"] != 0, row["answer_type"] or "")
-        if label.strip() and c.execute("SELECT 1 FROM questions WHERE norm_text=?", (key,)).fetchone():
+        elif label.strip() and c.execute("SELECT 1 FROM questions WHERE norm_text=?", (key,)).fetchone():
             return Reading(raw, True, "")
     if interpreter is None:
         return Reading(raw, True, "")

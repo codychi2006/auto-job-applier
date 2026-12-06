@@ -166,6 +166,24 @@ class Run:
                     found = Slot(job["id"], job["title"], job["company"], state="queued")
             return found
 
+    def recheck(self, job_id) -> None:
+        """Review's "Check this page again": scan the tab again and have Claude re-read every field, replacing the
+        saved readings, so a fixed reading is used on its own next time. The form comes back to Review when done."""
+        if self._no_ai or self._interpret is None:
+            raise NotReady("Claude isn't available right now, so the page can't be checked again.")
+        with self._cond:
+            slot = next((s for s in self._slots if s.job_id == job_id), None)
+            if slot is None or slot.state != "ready":
+                raise NotReady("This form isn't waiting for review.")
+            slot.state = "looking up"
+        try:
+            fields = self._session().rescan(job_id)
+        except Exception as e:
+            with self._cond:
+                slot.state = "ready"
+            raise NotReady(f"Couldn't read the tab again: {e}")
+        self._plan(slot, fields, force=True)
+
     def drop(self, job_id) -> None:
         """Let go of a ready form without recording anything; its tab stays open."""
         with self._cond:
@@ -345,7 +363,7 @@ class Run:
             db.save_page_pattern(host, fp, kind, action, button, note)
         return outcome, fields, None, True
 
-    def _plan(self, slot: Slot, fields):
+    def _plan(self, slot: Slot, fields, force: bool = False):
         plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None)
         slot.plan = plan
         pending = [q for q in plan.questions if not q.no_memory]
@@ -358,7 +376,7 @@ class Run:
 
         def run_one(q):
             try:
-                reading = self._read(q.field)
+                reading = self._read(q.field, force)
                 q.ask = reading.question if reading.question and reading.question != q.field.label else ""
                 q.answer_type = reading.answer_type
                 if not reading.is_question:  # placeholder/helper text: never asked, saved or filled
@@ -382,7 +400,7 @@ class Run:
         if not self.notice:
             self.notice = f"{e} Continuing without Claude: only exact matches from your saved answers are used."
 
-    def _read(self, f) -> "answers.Reading":
+    def _read(self, f, force: bool = False) -> "answers.Reading":
         """What the field asks (remembered per wording): plain question, whether it's a question, answer type."""
         def interpret(*a):
             try:
@@ -393,7 +411,7 @@ class Run:
         use = None if (self._no_ai or self._interpret is None) else interpret
         try:
             return answers.read_field(f.label if f.labelled else "", f.field_type, f.options, f.context,
-                                      interpreter=use)
+                                      interpreter=use, force=force)
         except Exception:
             return answers.Reading(f.label, True, "")
 

@@ -1815,6 +1815,13 @@ class BrowserSession:
             return path
         return self.call(go)
 
+    def rescan(self, job_id: int) -> list:
+        """The job's tab's fields as they are now, dropdown choices included."""
+        def go(ctx):
+            page = self._page(job_id)
+            return enrich_options(page, scan_form_anywhere(page))
+        return self.call(go, timeout=300)
+
     def read_job(self, job_id: int, fields: list) -> dict:
         return self.call(lambda ctx: read_values(self._page(job_id), fields))
 
