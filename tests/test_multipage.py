@@ -184,3 +184,33 @@ def test_old_sessions_without_sections_still_work(tmp_db):
     run.save_review(ids[0], {f"a_{ids[0]}_0": "blue"})
     wait_for(lambda: states(run).get(ids[0]) in ("next page", "done", "ready") and fake.filled)
     assert run.slot(ids[0]).sections is None
+
+
+class ResumeOnly(Pages):
+    def __init__(self, steps, **kw):
+        super().__init__(steps, **kw)
+        self.resumes, self.opened_with = [], []
+
+    def open_job(self, job, prefer_autofill=False):
+        self.opened_with.append(prefer_autofill)
+        return super().open_job(job)
+
+    def prefill_job(self, job_id, plan, values, resume_path):
+        self.resumes.append(resume_path)
+        return super().prefill_job(job_id, plan, values, resume_path)
+
+
+def test_resume_only_page_skips_review(tmp_db, tmp_path):
+    cv = tmp_path / "cv.pdf"
+    cv.write_bytes(b"%PDF")
+    ids = seed(tmp_db, 1)
+    fake = ResumeOnly([("next", [COLOR]), ("final", [])], fields=[Field("#cv", "Resume", "file")])
+    runner.close()
+    seen = []
+    run = runner.start_run(1, lambda exclude: None if ids[0] in exclude else tmp_db.get_job(ids[0]), runner.no_ai_lookup,
+                           profile=lambda: {}, resume_path=lambda: str(cv), session=lambda: fake)
+    wait_for(lambda: (seen.append((run.slot(ids[0]).state, run.slot(ids[0]).page)) or True)
+             and states(run).get(ids[0]) == "ready" and run.slot(ids[0]).page == 2)
+    assert fake.opened_with == [True] and fake.resumes[0] == str(cv)
+    assert ("ready", 1) not in seen
+    assert [q.field.label for q in run.slot(ids[0]).plan.questions] == [COLOR.label]

@@ -56,17 +56,17 @@ class Slot:
     extras: set = dfield(default_factory=set)  # library project/leadership ids C ticked to add as jobs
 
 
-def _takes_sections(fn) -> bool:
+def _takes(fn, param: str) -> bool:
     import inspect
     try:
-        return "sections" in inspect.signature(fn).parameters
+        return param in inspect.signature(fn).parameters
     except (TypeError, ValueError):
         return False
 
 
 def _call(fn, *args, sections=None):
     """Call a session's prefill_job/fill_job, passing sections when it takes them. -> (problems, report|None)."""
-    if sections is not None and _takes_sections(fn):
+    if sections is not None and _takes(fn, "sections"):
         out = fn(*args, sections=sections)
     else:
         out = fn(*args)
@@ -234,7 +234,11 @@ class Run:
 
     def _open(self, slot: Slot, job):
         try:
-            fields = self._session().open_job(job)
+            opener = self._session().open_job
+            if self._resume_path() and _takes(opener, "prefer_autofill"):  # Workday: let the resume fill the form
+                fields = opener(job, prefer_autofill=True)
+            else:
+                fields = opener(job)
         except Exception as e:
             return self._fail(slot, f"Couldn't open the application: {e}")
         if fields is None:
@@ -341,9 +345,15 @@ class Run:
             slot.problems = problems + (report.problems if report is not None else [])
         except Exception as e:
             return self._fail(slot, str(e))
+        plan = slot.plan
+        resume_only = plan.resume_selector and not plan.questions and not plan.known and not slot.problems
         with self._cond:
             slot.prefilled = values
-            slot.state = "ready"
+            if resume_only:  # Workday's "Autofill with Resume" upload page: nothing to review, go on
+                slot.state = "next page"
+                self._to_next.append(job_id)
+            else:
+                slot.state = "ready"
             self._cond.notify_all()
 
     # ---- review ----

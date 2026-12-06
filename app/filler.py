@@ -433,7 +433,8 @@ APPLY_JS = r"""
   const out = [];
   for (const el of document.querySelectorAll('a, button, [role=button], input[type=button], input[type=submit]')) {
     const text = clean(el.tagName === 'INPUT' ? el.value : (el.innerText || el.getAttribute('aria-label')));
-    if (!text || text.length > 40 || !good.test(text) || bad.test(text) || !visible(el) || el.disabled) continue;
+    const autofill = /^autofill with (my )?r[eé]sum[eé]$/i.test(text);  // Workday: upload the resume, it fills the form
+    if (!text || text.length > 40 || !(autofill || (good.test(text) && !bad.test(text))) || !visible(el) || el.disabled) continue;
     const form = el.closest('form');
     const isSubmit = (el.tagName === 'BUTTON' && (el.type || 'submit') === 'submit') || el.type === 'submit';
     if (form && isSubmit && form.querySelector('input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select')) continue;
@@ -457,16 +458,22 @@ def needs_sign_in(fields: list[Field]) -> bool:
     return any(f.field_type == "password" for f in fields)
 
 
-def _apply_candidates(page, tried: set) -> list[dict]:
-    """Untried Apply links/buttons, best first: "Apply Manually" (Workday), then ones in a dialog, then the rest."""
+def _apply_candidates(page, tried: set, prefer_autofill: bool = False) -> list[dict]:
+    """Untried Apply links/buttons, best first: "Autofill with Resume" when there is a resume (else never), then
+    "Apply Manually" (Workday), then ones in a dialog, then the rest."""
     try:
         cands = page.evaluate(APPLY_JS)
     except Exception:
         return []
     for i, c in enumerate(cands):
         c["i"] = i
-    cands = [c for c in cands if c["text"].lower() not in tried]
-    return sorted(cands, key=lambda c: (0 if "manual" in c["text"].lower() else 1, 0 if c.get("dialog") else 1, c["i"]))
+    cands = [c for c in cands if c["text"].lower() not in tried
+             and (prefer_autofill or not c["text"].lower().startswith("autofill"))]  # no resume: never autofill
+
+    def rank(c):
+        t = c["text"].lower()
+        return 0 if t.startswith("autofill") else 1 if "manual" in t else 2
+    return sorted(cands, key=lambda c: (rank(c), 0 if c.get("dialog") else 1, c["i"]))
 
 
 def _click_apply(page, cands: list[dict], tried: set):
@@ -510,7 +517,7 @@ def wait_until_stable(page, fields: list, max_ms: int = 6000) -> list:
     return fields
 
 
-def _settle(page, tried: set, wait_ms: int):
+def _settle(page, tried: set, wait_ms: int, prefer_autofill: bool = False):
     """Sites like Workday draw their buttons and forms well after the page loads: poll until there is a form,
     a sign-in page, or an Apply button not tried yet. Returns (fields, candidates)."""
     waited = 0
@@ -518,20 +525,20 @@ def _settle(page, tried: set, wait_ms: int):
         fields = scan_form_anywhere(page)
         if looks_like_application(fields) or needs_sign_in(fields):
             return wait_until_stable(page, fields), []
-        cands = _apply_candidates(page, tried)
+        cands = _apply_candidates(page, tried, prefer_autofill)
         if cands or waited >= wait_ms:
             return fields, cands
         page.wait_for_timeout(500)
         waited += 500
 
 
-def reach_form(page, tries: int = 4, wait_ms: int = 10000):
+def reach_form(page, tries: int = 4, wait_ms: int = 10000, prefer_autofill: bool = False):
     """Scan for the form; when the page is only the job posting, click through its "Apply" buttons and scan again
     (Workday: Apply, then "Apply Manually" in the box that pops up).
 
     Returns (page, fields): the page may be a new tab the Apply button opened."""
     tried: set = set()
-    fields, cands = _settle(page, tried, wait_ms)
+    fields, cands = _settle(page, tried, wait_ms, prefer_autofill)
     for _ in range(tries):
         if not cands:
             break
@@ -539,7 +546,7 @@ def reach_form(page, tries: int = 4, wait_ms: int = 10000):
         if nxt is None:
             break
         page = nxt
-        fields, cands = _settle(page, tried, wait_ms)
+        fields, cands = _settle(page, tried, wait_ms, prefer_autofill)
     return page, fields
 
 
@@ -1190,7 +1197,7 @@ class BrowserSession:
     def close(self):
         self._q.put((None, None))
 
-    def open_job(self, job) -> list[Field] | None:
+    def open_job(self, job, prefer_autofill: bool = False) -> list[Field] | None:
         """Open the application; return its fields, or None when C must fill it by hand.
 
         A job marked "_continue" (the Continue button) picks up from its tab as C left it, e.g. after fixing an
@@ -1208,7 +1215,7 @@ class BrowserSession:
                 return None
             if cont and page is not None and not page.is_closed() and not is_blocked(page.url):
                 page.bring_to_front()
-                page, fields = self._advance(page, job, wait_ms=3000)
+                page, fields = self._advance(page, job, wait_ms=3000, prefer_autofill=prefer_autofill)
                 if looks_like_application(fields) or needs_sign_in(fields):
                     return fields
             if page is None or page.is_closed():
@@ -1217,7 +1224,7 @@ class BrowserSession:
             if is_blocked(page.url):  # redirected to a site that forbids automation
                 return None
             page.wait_for_timeout(1500)
-            page, fields = self._advance(page, job)
+            page, fields = self._advance(page, job, prefer_autofill=prefer_autofill)
             if is_blocked(page.url):
                 return None
             return fields
@@ -1229,9 +1236,9 @@ class BrowserSession:
             return fields
         return self.call(go_and_read_choices, timeout=300)
 
-    def _advance(self, page, job, wait_ms: int = 10000):
+    def _advance(self, page, job, wait_ms: int = 10000, prefer_autofill: bool = False):
         """From where the tab is: click through to the form and sign in when asked. Keeps self._pages current."""
-        page, fields = reach_form(page, wait_ms=wait_ms)
+        page, fields = reach_form(page, wait_ms=wait_ms, prefer_autofill=prefer_autofill)
         email = account_email() if needs_sign_in(fields) else ""
         if email:
             host = site_host(page.url)
