@@ -182,3 +182,37 @@ def test_prefill_job_returns_section_report(tmp_path, monkeypatch):
     finally:
         s.close()
         s._thread.join(timeout=15)
+
+
+SHORT = [sections.Entry("education", {"school": "MIT", "degree": "B.S.", "field": "Computer Science"}, label="MIT")]
+
+
+def test_refill_short_school_adds_no_duplicate(page):
+    _open(page)
+    sections.fill_sections(page, SHORT, [])
+    again = sections.fill_sections(page, SHORT, [])
+    assert page.evaluate("() => window.ADDS") == 1 and again.unmatched == [] and again.filled == []
+
+
+def test_workday_chip_values_count_as_filled(page):
+    _open(page, frag="#chips")
+    entry = [sections.Entry("education", {"school": "Massachusetts Institute of Technology", "degree": "B.S.",
+                                          "field": "Computer Science"}, label="MIT")]
+    report = sections.fill_sections(page, entry, [])
+    assert page.evaluate("() => window.ADDS") == 0 and report.unmatched == [] and report.filled == []
+    assert page.evaluate("() => window.TYPED || 0") == 0  # chip boxes never typed into
+
+
+def test_heading_without_entry_blocks_is_not_a_section(page):
+    from app import filler
+    _open(page, "heading_no_blocks.html")
+    report = sections.fill_sections(page, EDU, JOBS)
+    assert report == sections.SectionReport() and page.evaluate("() => window.ADDS || 0") == 0
+    assert all(f.section == "" for f in filler.scan_form(page))
+
+
+def test_add_click_failure_is_a_problem_not_a_crash(page):
+    _open(page)
+    page.evaluate("() => document.querySelectorAll('[data-automation-id=Add]').forEach(b => b.disabled = true)")
+    report = sections.fill_sections(page, SHORT, [])
+    assert any("MIT" in p for p in report.problems)

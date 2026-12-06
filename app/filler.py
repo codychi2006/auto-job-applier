@@ -1093,8 +1093,12 @@ def _default_launcher(p, profile_dir: str):
 def _with_sections(page, problems, sections):
     if sections is None:
         return problems
-    from .sections import fill_sections
-    return problems, fill_sections(page, *sections)
+    from .sections import SectionReport, fill_sections
+    try:
+        return problems, fill_sections(page, *sections)
+    except Exception as e:  # never lose the rest of the page's fill over the sections
+        return problems, SectionReport(problems=[f"Couldn't fill Education / Work Experience ({e.__class__.__name__}). "
+                                                 "Fill them in the tab yourself."])
 
 
 class BrowserSession:

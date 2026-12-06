@@ -6,6 +6,8 @@ def tmp_db(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBAPP_DATA_DIR", str(tmp_path))
     from app import db
     db.init_db()
+    from app import runner as _r
+    _r._EXTRAS.clear()  # ticked extras are kept per job id for the app's lifetime; each test has its own db
     yield db
     from app import runner
     runner.close()

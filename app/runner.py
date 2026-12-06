@@ -40,6 +40,9 @@ def _norm(v) -> str:
     return (v or "").replace("\r\n", "\n").strip()
 
 
+_EXTRAS: dict[int, set] = {}  # job id -> ticked extras, for as long as the app runs
+
+
 @dataclass
 class Slot:
     job_id: int
@@ -54,6 +57,9 @@ class Slot:
     problems: list = dfield(default_factory=list)  # fields the app couldn't fill on this page
     sections: object = None   # SectionReport for this page's Education / Work Experience, or None
     extras: set = dfield(default_factory=set)  # library project/leadership ids C ticked to add as jobs
+
+    def __post_init__(self):
+        self.extras = _EXTRAS.setdefault(self.job_id, self.extras)  # kept across Continue / Try again
 
 
 def _takes(fn, param: str) -> bool:
@@ -346,7 +352,8 @@ class Run:
         except Exception as e:
             return self._fail(slot, str(e))
         plan = slot.plan
-        resume_only = plan.resume_selector and not plan.questions and not plan.known and not slot.problems
+        resume_only = (plan.resume_selector and not plan.questions and not plan.known and not slot.problems
+                       and slot.sections is None)
         with self._cond:
             slot.prefilled = values
             if resume_only:  # Workday's "Autofill with Resume" upload page: nothing to review, go on
