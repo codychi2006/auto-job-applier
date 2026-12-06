@@ -4,7 +4,7 @@ import threading
 
 from . import db, resumeskills
 from .ai_models import (BatchScores, ConnectionCheck, ResumeSummary, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
-                        QuestionMatch, ResumeFeedback, AiTone, ChoicePick, FieldMeaning, PageVerdict,
+                        QuestionMatch, ResumeFeedback, AiTone, ChoicePick, FieldMeaning, PageVerdict, PageSteps,
                         MissedQuestions)
 from .config import MODEL
 
@@ -425,6 +425,33 @@ def classify_page(snap: dict, profile_keys=(), client=None) -> PageVerdict:
             f"Inputs: {inputs}\nText: {snap.get('text', '')}\n"
             f"Profile keys the app can type in: {', '.join(profile_keys) or '(none)'}")
     return _call(PageVerdict, PAGE_INSTRUCTIONS, user, client=client, max_tokens=2000, model=score_model())
+
+
+TELL_INSTRUCTIONS = (
+    "You help a job-application filler. The candidate is looking at one page of an application and tells you what "
+    "to do on it (for example: add a work experience entry, use the Autofill with Resume option, press a link). "
+    "Turn the instruction into steps the filler will check, run now and repeat by itself on this page in future. "
+    "Steps: 'click' a button or link (target: its exact text from the Buttons list); 'type' into a box (target: "
+    "its exact label from the Inputs list or the Questions list; profile_key when it is one of the given Profile "
+    "keys, else value); 'tick' a checkbox (target: its exact label from Inputs); 'choose' an answer to a question "
+    "(target: the exact question from the Questions list; value: one of its choices); 'upload_resume' into a file "
+    "box (target: its label from Inputs). Use only what is on the page. Never click a button that submits, "
+    "applies, sends, finishes or completes the application, and never type into a password box. Return no steps "
+    "when the instruction can't be done with these. note: one short line saying what the steps do, or why "
+    "nothing can be done.")
+
+
+def follow_instruction(snap: dict, instruction: str, questions=(), profile_keys=(), client=None) -> PageSteps:
+    """C's instruction for this page as checked-later steps. Only labels and button texts are sent, never values."""
+    inputs = "; ".join(f"{label or '(no label)'} [{kind}]" for label, kind in snap.get("inputs") or [])
+    asked = "\n".join(f"- {q}" + (f" (choices: {' | '.join(o)})" if o else "")
+                      for q, o in (questions.items() if isinstance(questions, dict) else ((q, []) for q in questions)))
+    user = (f"Instruction: {instruction}\n\nSite: {snap.get('host', '')}{snap.get('path', '')}\n"
+            f"Title: {snap.get('title', '')}\nHeadings: {' | '.join(snap.get('headings') or [])}\n"
+            f"Buttons: {' | '.join(snap.get('buttons') or [])}\nInputs: {inputs}\n"
+            f"Questions:\n{asked or '(none)'}\nText: {snap.get('text', '')}\n"
+            f"Profile keys the app can type in: {', '.join(profile_keys) or '(none)'}")
+    return _call(PageSteps, TELL_INSTRUCTIONS, user, client=client, max_tokens=4000, model=score_model())
 
 
 MISSED_INSTRUCTIONS = (

@@ -54,6 +54,64 @@ def learn_from(snap: dict, events: list[dict], profile: dict) -> dict | None:
     return {"kind": "continue", "action": "click", "button": click, "fills": fills,
             "note": f"Learned from you: press “{click}”"}
 
+def check_steps(steps, snap: dict, questions: dict, profile: dict, has_resume: bool) -> tuple[list[dict], str | None]:
+    """Check Claude's steps for C's instruction against the page before anything runs. Returns (steps as stored
+    rules, None), or ([], why) when any step can't be done safely: a button not on the page or Submit-like, a
+    password box, a Profile detail that's empty, a choice the question doesn't offer, no resume to upload.
+    A typed value that is one of C's Profile details is stored as that detail, so it stays current."""
+    buttons = snap.get("buttons") or []
+    types = {label: t for label, t in snap.get("inputs") or []}
+    by_value = {}
+    for key, v in (profile or {}).items():
+        v = _norm(v).lower()
+        if v and v not in by_value:
+            by_value[v] = key
+    out = []
+    if not steps:
+        return [], "Claude found nothing on this page to do for that."
+    for st in steps:
+        do, target = st.do, (st.target or "").strip()
+        value, key = (st.value if st.value is None else _norm(st.value)), st.profile_key
+        if do == "click":
+            if filler.is_final_text(target):
+                return [], f"Won't press “{target}”: only you submit applications."
+            if target not in buttons:
+                return [], f"There's no “{target}” button on this page."
+        elif do == "type":
+            if types.get(target) == "password":
+                return [], "Won't type into a password box."
+            if target not in types and target not in questions or types.get(target) in ("checkbox", "file", "radio"):
+                return [], f"There's no “{target}” box to type in on this page."
+            if key:
+                if not _norm((profile or {}).get(key)):
+                    return [], f"Your Profile has no {key.replace('_', ' ')} to type into “{target}”."
+                value = None
+            elif not value:
+                return [], f"Nothing to type into “{target}”."
+            elif value.lower() in by_value:
+                key, value = by_value[value.lower()], None
+        elif do == "tick":
+            if types.get(target) != "checkbox":
+                return [], f"There's no “{target}” checkbox on this page."
+            value = key = None
+        elif do == "choose":
+            if target not in questions:
+                return [], f"There's no question “{target}” on this page."
+            options = questions[target] or []
+            match = next((o for o in options if o.strip().lower() == (value or "").lower()), None)
+            if options and match is None or not value:
+                return [], f"“{value}” isn't one of the choices for “{target}”."
+            value, key = (match or value), None
+        elif do == "upload_resume":
+            if not has_resume:
+                return [], "There's no resume to upload: add one on the Resumes page."
+            if "file" not in types.values():
+                return [], "There's no file box on this page for the resume."
+            value = key = None
+        out.append({"do": do, "target": target, "value": value, "profile_key": key})
+    return out, None
+
+
 NO_FORM = ("Couldn't find the application form on the job page. Its tab is still open in the app's browser: "
            "get to the form there (or fill it in by hand), then press Continue.")
 SIGN_IN = ("This site needs an account before the application. Add your email on the Profile page and press "
