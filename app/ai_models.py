@@ -144,3 +144,17 @@ class MissedQuestion(BaseModel):
 class MissedQuestions(BaseModel):
     """Questions on an application page that the app's scan didn't find."""
     questions: list[MissedQuestion]
+
+
+class PageStep(BaseModel):
+    """One thing to do on an application page, as C asked."""
+    do: Literal["click", "type", "tick", "choose", "upload_resume"]
+    target: str = ""                # button text, box label or question, exactly as in the page summary
+    value: str | None = None        # what to type or choose (type / choose)
+    profile_key: str | None = None  # type this Profile detail instead of a literal value
+
+
+class PageSteps(BaseModel):
+    """C's instruction for a page, as steps the app can check and repeat."""
+    steps: list[PageStep]
+    note: str  # one short line: what these steps do

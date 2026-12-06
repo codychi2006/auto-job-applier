@@ -112,7 +112,8 @@ MIGRATIONS = [("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jo
               ("experiences", "degree", "TEXT DEFAULT ''"), ("experiences", "field_of_study", "TEXT DEFAULT ''"),
               ("experiences", "gpa", "TEXT DEFAULT ''"), ("experiences", "location", "TEXT DEFAULT ''"),
               ("question_aliases", "is_question", "INTEGER DEFAULT 1"), ("question_aliases", "answer_type", "TEXT"),
-              ("page_patterns", "fills", "TEXT DEFAULT '[]'"), ("page_patterns", "source", "TEXT DEFAULT 'claude'")]
+              ("page_patterns", "fills", "TEXT DEFAULT '[]'"), ("page_patterns", "source", "TEXT DEFAULT 'claude'"),
+              ("page_patterns", "steps", "TEXT DEFAULT '[]'")]
 INDEXES = """
 CREATE INDEX IF NOT EXISTS jobs_fp ON jobs(fingerprint);
 CREATE INDEX IF NOT EXISTS jobs_urlkey ON jobs(url_key);
@@ -196,18 +197,21 @@ def site_accounts() -> list[dict]:
 
 # ---- pages the app didn't recognize, and what was decided for them (per site and page layout) ----
 def save_page_pattern(host: str, fingerprint: str, kind: str, action: str, button, note: str, fills=None,
-                      source: str = "claude") -> None:
-    """fills: [[input label, profile key], ...]; source: "claude" or "you" (learned from what C did)."""
+                      source: str = "claude", steps=None) -> None:
+    """fills: [[input label, profile key], ...]; source: "claude", "you" (learned from what C did) or "told" (C
+    told Claude what to do); steps (action "steps"): [{do, target, value, profile_key}, ...]."""
     with db() as c:
         c.execute("INSERT OR REPLACE INTO page_patterns (host, fingerprint, kind, action, button, note, uses, "
-                  "created_at, fills, source) VALUES (?,?,?,?,?,?,0,?,?,?)",
-                  (host, fingerprint, kind, action, button, note, now(), json.dumps(fills or []), source))
+                  "created_at, fills, source, steps) VALUES (?,?,?,?,?,?,0,?,?,?,?)",
+                  (host, fingerprint, kind, action, button, note, now(), json.dumps(fills or []), source,
+                   json.dumps(steps or [])))
 
 
 def _pattern(r) -> dict:
     d = dict(r)
     d["fills"] = json.loads(d.get("fills") or "[]")
     d["source"] = d.get("source") or "claude"
+    d["steps"] = json.loads(d.get("steps") or "[]")
     return d
 
 

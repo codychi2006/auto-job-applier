@@ -14,6 +14,7 @@ from .sections import entries_for, skills_for, websites_for
 
 classify_page = ai.classify_page  # module attribute so tests can stand in for Claude
 missed_questions = ai.missed_questions
+follow_instruction = ai.follow_instruction
 CAPTCHA_WAIT_S = 900  # how long a form waits for C to solve a CAPTCHA before it pauses with Continue
 CAPTCHA_POLL_S = 2
 YOU_WAIT_S = 1800  # how long a paused unexpected page is watched for C to handle it
@@ -54,6 +55,69 @@ def learn_from(snap: dict, events: list[dict], profile: dict) -> dict | None:
     return {"kind": "continue", "action": "click", "button": click, "fills": fills,
             "note": f"Learned from you: press “{click}”"}
 
+def check_steps(steps, snap: dict, questions: dict, profile: dict, has_resume: bool) -> tuple[list[dict], str | None]:
+    """Check Claude's steps for C's instruction against the page before anything runs. Returns (steps as stored
+    rules, None), or ([], why) when any step can't be done safely: a button not on the page or Submit-like, a
+    password box, a Profile detail that's empty, a choice the question doesn't offer, no resume to upload.
+    A typed value that is one of C's Profile details is stored as that detail, so it stays current."""
+    buttons = snap.get("buttons") or []
+    types = {label: t for label, t in snap.get("inputs") or []}
+    by_value = {}
+    for key, v in (profile or {}).items():
+        v = _norm(v).lower()
+        if v and v not in by_value:
+            by_value[v] = key
+    out, later = [], False  # later: after a click, targets may be on the page it brings (checked when run)
+    if not steps:
+        return [], "Claude found nothing on this page to do for that."
+    for st in steps:
+        do, target = st.do, (st.target or "").strip()
+        if later:
+            types = {label: t for label, t in types.items() if t == "password"}
+            buttons = None
+        value, key = (st.value if st.value is None else _norm(st.value)), st.profile_key
+        if do == "click":
+            if filler.is_final_text(target):
+                return [], f"Won't press “{target}”: only you submit applications."
+            if buttons is not None and target not in buttons:
+                return [], f"There's no “{target}” button on this page."
+            later = True
+        elif do == "type":
+            if types.get(target) == "password" or later and "password" in target.lower():
+                return [], "Won't type into a password box."
+            if not later and (target not in types and target not in questions
+                              or types.get(target) in ("checkbox", "file", "radio")):
+                return [], f"There's no “{target}” box to type in on this page."
+            if key:
+                if not _norm((profile or {}).get(key)):
+                    return [], f"Your Profile has no {key.replace('_', ' ')} to type into “{target}”."
+                value = None
+            elif not value:
+                return [], f"Nothing to type into “{target}”."
+            elif value.lower() in by_value:
+                key, value = by_value[value.lower()], None
+        elif do == "tick":
+            if not later and types.get(target) != "checkbox":
+                return [], f"There's no “{target}” checkbox on this page."
+            value = key = None
+        elif do == "choose":
+            if not later and target not in questions:
+                return [], f"There's no question “{target}” on this page."
+            options = questions.get(target) or []
+            match = next((o for o in options if o.strip().lower() == (value or "").lower()), None)
+            if options and match is None or not value:
+                return [], f"“{value}” isn't one of the choices for “{target}”."
+            value, key = (match or value), None
+        elif do == "upload_resume":
+            if not has_resume:
+                return [], "There's no resume to upload: add one on the Resumes page."
+            if not later and "file" not in types.values():
+                return [], "There's no file box on this page for the resume."
+            value = key = None
+        out.append({"do": do, "target": target, "value": value, "profile_key": key})
+    return out, None
+
+
 NO_FORM = ("Couldn't find the application form on the job page. Its tab is still open in the app's browser: "
            "get to the form there (or fill it in by hand), then press Continue.")
 SIGN_IN = ("This site needs an account before the application. Add your email on the Profile page and press "
@@ -69,7 +133,8 @@ UNEXPECTED_PAGE = ("Needs you: the app reached a page it doesn't recognize (for 
 FINAL_PAGE = ("That was the last page before Submit. Check every page in the tab and press the site's Submit "
               "button yourself.")
 MISSED_NOTE = "Before you press Submit, answer these in the tab (the app couldn't find them): "
-IN_PROGRESS = ("opening", "looking up", "prefilling", "ready", "filling", "next page", "captcha")
+IN_PROGRESS = ("opening", "looking up", "prefilling", "ready", "filling", "next page", "captcha",
+               "following your instruction")
 PREPARING = ("opening", "looking up", "prefilling", "next page")
 FINISHED = ("done", "manual", "error", "dropped")
 FAILED = ("manual", "error")
@@ -110,6 +175,10 @@ class Slot:
     recheck_note: str | None = None                  # what "Check this page again" did, for Review
     missed_all: list = dfield(default_factory=list)  # the same, for every page of this application
     learned: list = dfield(default_factory=list)     # of this page's misses, those remembered for the site
+    told: str | None = None                          # what Claude / a saved rule did on this page, for Review
+    fp: tuple | None = None                          # (host, layout fingerprint) of this page when it came up
+    fp_page: int = 0                                 # which page fp belongs to
+    replayed: set = dfield(default_factory=set)      # (page, fingerprint) of rules already run, never twice
 
     def __post_init__(self):
         self.extras = _EXTRAS.setdefault(self.job_id, self.extras)  # kept across Continue / Try again
@@ -243,6 +312,114 @@ class Run:
             return
         slot.recheck_note = "Nothing new on a normal retry, so Claude re-read the page."
         self._plan(slot, fields, force=True)
+
+    def tell(self, job_id: int, text: str) -> str:
+        """C told Claude what to do on a form waiting for review, or on a page the app paused on. Claude turns it
+        into steps, the app checks and runs them in the tab, saves them as a rule for this site and page layout
+        (replayed without Claude next time), then carries on from what the tab shows. Returns what was done;
+        raises NotReady with the reason when nothing was done."""
+        text = (text or "").strip()
+        with self._cond:
+            slot = next((s for s in self._slots if s.job_id == job_id), None)
+            if slot is None or slot.state not in ("ready", "error"):
+                raise NotReady("This form isn't waiting for you.")
+            if not text:
+                raise NotReady("Type what Claude should do on this page.")
+            session = self._session()
+            if not hasattr(session, "do_steps"):
+                raise NotReady("The browser can't do that here.")
+            if self._no_ai:
+                raise NotReady("Claude isn't available right now, so it can't follow instructions.")
+            prev, slot.state = slot.state, "following your instruction"
+            self._captchas.pop(job_id, None)  # C is handling the paused page through Claude, not by hand
+            self._cond.notify_all()
+
+        def back(msg):
+            with self._cond:
+                slot.state = prev
+                self._cond.notify_all()
+            return NotReady(msg)
+        try:
+            snap = session.snapshot_page(job_id)
+        except Exception as e:
+            raise back(f"Couldn't read the tab: {e}")
+        host = snap.get("host", "")
+        fp = filler.page_fingerprint(snap)
+        if prev == "ready" and slot.fp and slot.fp_page == slot.page and slot.fp[0] == host:
+            fp = slot.fp[1]  # the page as it first came up, before the app filled it: what replay will see
+        questions = {}
+        if prev == "ready" and slot.plan is not None:
+            for f in [q.field for q in slot.plan.questions] + list(slot.plan.known_fields) + list(slot.plan.already):
+                questions.setdefault(f.label, list(f.options or []))
+        profile = {k: _norm(v) for k, v in (self._profile() or {}).items() if _norm(v)}
+        try:
+            got = follow_instruction(snap, text, questions, [k for k, _ in db.PROFILE_FIELDS if k in profile])
+        except ai.AIStop as e:
+            self._stop_ai(e)
+            raise back(str(e))
+        except Exception as e:
+            raise back(f"Claude couldn't work that out: {e}")
+        steps, why = check_steps(got.steps, snap, questions, profile, bool(self._resume_path()))
+        if why:
+            raise back(f"Nothing done. {why}" + (f" (Claude: {got.note})" if got.note else ""))
+        try:
+            outcome, fields = session.do_steps(job_id, self._steps_to_run(steps, profile), self._resume_path())
+        except Exception as e:
+            raise back(f"Couldn't do that in the tab: {e}")
+        db.save_page_pattern(host, fp, "told", "steps", None, text[:300], steps=steps, source="told")
+        _PAUSED.pop(job_id, None)  # learned from what C told Claude, not from recorded clicks
+        msg = (f"Claude did: {got.note}. Saved for {host or 'this site'}: the app does this by itself the next "
+               f"time it sees this page.")
+        with self._cond:
+            slot.told, slot.error = msg, None
+            slot.replayed.add((slot.page, fp))
+            slot.state = "next page"
+            self._cond.notify_all()
+        if prev == "error":
+            db.update_job(job_id, prep_error=None)
+        self._after(slot, *self._resolve(job_id, outcome, fields), resume="next", new_page=prev != "ready")
+        return msg
+
+    @staticmethod
+    def _steps_to_run(steps, profile) -> list[tuple]:
+        """Saved steps as (do, target, value) with Profile details looked up now. ValueError for an empty one."""
+        out = []
+        for st in steps:
+            value = st.get("value")
+            if st.get("profile_key"):
+                value = _norm((profile or {}).get(st["profile_key"]))
+                if not value:
+                    raise ValueError(f"Your Profile has no {st['profile_key'].replace('_', ' ')}.")
+            out.append((st["do"], st.get("target") or "", value))
+        return out
+
+    def _replay(self, slot: Slot, fields):
+        """A page that just came up: if C told Claude what to do on this site and layout before, do it again (no
+        Claude), once per page. A rule that no longer works is forgotten. Returns the fields to prepare."""
+        session = self._session()
+        if not (hasattr(session, "do_steps") and hasattr(session, "snapshot_page")):
+            return fields
+        try:
+            snap = session.snapshot_page(slot.job_id)
+        except Exception:
+            return fields
+        host, fp = snap.get("host", ""), filler.page_fingerprint(snap)
+        if slot.fp_page != slot.page:
+            slot.fp, slot.fp_page = (host, fp), slot.page
+        rule = db.page_pattern(host, fp)
+        if not rule or rule["action"] != "steps" or (slot.page, fp) in slot.replayed:
+            return fields
+        slot.replayed.add((slot.page, fp))
+        profile = {k: _norm(v) for k, v in (self._profile() or {}).items() if _norm(v)}
+        try:
+            outcome, new = session.do_steps(slot.job_id, self._steps_to_run(rule["steps"], profile),
+                                            self._resume_path())
+        except Exception:
+            db.forget_page_pattern(host, fp)
+            return fields
+        db.use_page_pattern(host, fp)
+        slot.told = f"Did what you told Claude on this page before: “{rule['note']}”."
+        return new if outcome == "next" and new else fields
 
     def drop(self, job_id) -> None:
         """Let go of a ready form without recording anything; its tab stays open."""
@@ -542,6 +719,15 @@ class Run:
         host, fp = snap.get("host", ""), filler.page_fingerprint(snap)
         profile = {k: _norm(v) for k, v in (self._profile() or {}).items() if _norm(v)}
         known = db.page_pattern(host, fp)
+        if known and known["action"] == "steps":  # C told Claude what to do here before: do it again
+            try:
+                outcome, fields = session.do_steps(job_id, self._steps_to_run(known["steps"], profile),
+                                                   self._resume_path())
+            except Exception:
+                db.forget_page_pattern(host, fp)
+                return "unknown", [], None, False
+            db.use_page_pattern(host, fp)
+            return outcome, fields, None, outcome != "unknown"
         if known:
             kind, action, button, note = known["kind"], known["action"], known["button"], known["note"]
             fills = [tuple(f) for f in known["fills"]]
@@ -593,6 +779,7 @@ class Run:
         return outcome, fields, None, True
 
     def _plan(self, slot: Slot, fields, force: bool = False):
+        fields = self._replay(slot, fields)
         plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None)
         slot.plan, slot.fields = plan, list(fields)
         pending = [q for q in plan.questions if not q.no_memory]

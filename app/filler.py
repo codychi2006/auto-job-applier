@@ -1328,6 +1328,54 @@ def fill_by_label(page, fills) -> None:
             page.fill('[data-aja-fill="1"]', value, timeout=5000)
 
 
+def _field_named(page, label: str):
+    """The scanned field asking this question (or, failing that, found by its wording on the page)."""
+    want = (label or "").strip().lower()
+    for f in scan_form_anywhere(page):
+        if (f.label or "").strip().lower() == want:
+            return f
+    found = locate_fields(page, label)
+    return found[0] if found else None
+
+
+def run_steps(page, steps, resume_path=None, wait_ms: int = 5000):
+    """Do C's checked steps for a page: [(do, target, value)] with Profile values already looked up. A click waits
+    for what it brings (following a new tab) but never presses Next on its own. Raises ValueError for anything
+    unsafe or a target that isn't on the page. Returns the page (a click may open a new tab)."""
+    for do, target, value in steps:
+        if do == "click":
+            if is_final_text(target):
+                raise ValueError(f"Won't press “{target}”: only you submit applications.")
+            if not page.evaluate(MARK_JS, target):
+                raise ValueError(f"There's no “{target}” button on the page.")
+            before = _page_sig(page, scan_form_anywhere(page))
+            pages_before = list(page.context.pages)
+            page.click('[data-aja-act="1"]', force=True, timeout=5000)
+            _, page, _ = _after_click(page, before, pages_before, wait_ms)
+        elif do == "tick":
+            fill_by_label(page, [(target, TICK)])
+        elif do == "upload_resume":
+            if not resume_path:
+                raise ValueError("No resume to upload.")
+            kind = page.evaluate(FILL_MARK_JS, target) if target else None
+            sel = '[data-aja-fill="1"]' if kind == "file" else 'input[type=file]'
+            page.set_input_files(sel, str(resume_path), timeout=5000)
+        elif do in ("type", "choose"):
+            kind = page.evaluate(FILL_MARK_JS, target) if do == "type" else None
+            if kind == "password":
+                raise ValueError("Won't type into a password box.")
+            if kind in ("text", "email", "tel", "url", "number", "search", "textarea"):
+                page.fill('[data-aja-fill="1"]', value or "", timeout=5000)
+                continue
+            f = _field_named(page, target)
+            if f is None:
+                raise ValueError(f"There's no “{target}” on the page.")
+            _set(page, f, value or "")
+        else:
+            raise ValueError(f"Unknown step {do!r}")
+    return page
+
+
 RECORD_JS = r"""
 (() => {
   if (window.__ajaRec) return;
@@ -2080,6 +2128,27 @@ class BrowserSession:
                 enrich_options(page, fields)
             return outcome, fields
         return self.call(go, timeout=300)
+
+    def do_steps(self, job_id: int, steps, resume_path=None):
+        """Run C's checked steps (see run_steps) in the job's tab, then read it like read_tab."""
+        def go(ctx):
+            page = run_steps(self._page(job_id), steps, resume_path)
+            self._pages[job_id] = page
+            return self._read_now(page)
+        return self.call(go, timeout=300)
+
+    def _read_now(self, page):
+        fields = scan_form_anywhere(page)
+        if fields:
+            fields = wait_until_stable(page, scan_form_anywhere(page))
+        if fields and not is_gate(fields) and not needs_sign_in(fields):
+            fields = self._remembered(page, fields)
+            enrich_options(page, fields)
+            return "next", fields
+        info = _next_info(page)
+        if info and info["final"] and not info["next"]:
+            return "final", []
+        return "unknown", []
 
     def read_tab(self, job_id: int):
         """After C handled a page in the tab: what is there now. Returns (outcome, fields) like next_page:
