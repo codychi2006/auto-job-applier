@@ -12,13 +12,15 @@
 <form method="post" action="/review/{{ job.id }}" class="stack card">
 {% set jid = job.id %}{% include "_questions.html" %}
 {% if slot.sections %}{% set sr = slot.sections %}
-<fieldset class="stack"><legend>Education and Work Experience (from your library)</legend>
+<fieldset class="stack"><legend>Education, Work Experience and Skills (from your library)</legend>
 {% if 'education' in sr.kinds %}<small>Education section found on this page.</small>{% endif %}
 {% if 'work' in sr.kinds %}<small>Work Experience section found on this page.</small>{% endif %}
 {% if sr.filled %}<p>Added: {% for x in sr.filled %}<b>{{ x }}</b>{% if not loop.last %}; {% endif %}{% endfor %}</p>{% endif %}
 {% if sr.fixed %}<p>Already on the form, empty fields fixed: {% for x in sr.fixed %}<b>{{ x }}</b>{% if not loop.last %}; {% endif %}{% endfor %}</p>{% endif %}
 {% if sr.unmatched %}<div class="card bad">On the form but not in your library (left as is, check them in the tab): {% for x in sr.unmatched %}<b>{{ x }}</b>{% if not loop.last %}; {% endif %}{% endfor %}</div>{% endif %}
 {% for n in sr.notes %}<div class="card bad">{{ n }}</div>{% endfor %}
+{% if sr.skills_added %}<p>Skills added: {{ sr.skills_added|join(', ') }}</p>{% endif %}
+{% if sr.skills_missing %}<div class="card bad">Skills the site didn't have by that exact name (add a close one in the tab if you like): <b>{{ sr.skills_missing|join(', ') }}</b></div>{% endif %}
 {% if extras_offer %}<p>Also add these as jobs? (Company is set to “Personal Project” for projects without one.)</p>
 {% for e in extras_offer %}<label><input type="checkbox" name="extra_{{ e.id }}"{% if e.id in slot.extras %} checked disabled{% endif %}> {{ e.title }}{% if e.org %}, {{ e.org }}{% endif %} <small>({{ e.kind }})</small></label>{% endfor %}{% endif %}
 </fieldset>{% endif %}

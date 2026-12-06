@@ -1,0 +1,47 @@
+<html><body>
+<!-- Modelled on a real Workday "My Experience" page (saved by C): sections are role=group with an h4 heading and an
+     "add-button"; an empty section has only the Add button; the resume box is a generic "Upload a file". -->
+<div data-automation-id="applyFlowMyExpPage">
+<div role="group" aria-labelledby="Work-Experience-section"><h4 id="Work-Experience-section">Work Experience</h4>
+  <div id="wb"></div><div><div><div><button data-automation-id="add-button" onclick="addWork(this)">Add</button></div></div></div></div>
+<div role="group" aria-labelledby="Certifications-section"><h4 id="Certifications-section">Certifications</h4>
+  <div><button data-automation-id="add-button" onclick="window.CERT=1">Add</button></div></div>
+<div role="group" aria-labelledby="Resume/CV-section"><h4 id="Resume/CV-section">Resume/CV</h4>
+  <div data-automation-id="formField-"><label id="label25"><span>Upload a file (5MB max)<abbr>*</abbr></span></label>
+    <div data-automation-id="attachments-FileUpload" aria-labelledby="label25">
+      <input data-automation-id="file-upload-input-ref" type="file" multiple id="up" onchange="uploaded(this)">
+      <div id="items"></div></div></div></div>
+<div role="group" aria-labelledby="Websites-section"><h4 id="Websites-section">Websites</h4><div>Add any relevant websites.</div>
+  <div id="sb"></div><div><div><div><button data-automation-id="add-button" onclick="addSite(this)">Add</button></div></div></div></div>
+</div>
+<script>
+let nw = 0, ns = 0; window.ADDS = 0;
+function addWork(btn) {
+  nw++; window.ADDS++;
+  const d = document.createElement('div'); d.setAttribute('role', 'group'); d.setAttribute('aria-labelledby', 'Work-Experience-' + nw + '-panel');
+  const date = (id, label) => `<div data-automation-id="formField-${id}"><fieldset><legend><label>${label}</label></legend>
+    <div data-automation-id="dateInputWrapper"><input data-automation-id="dateSectionMonth-input" id="${id}m-${nw}" aria-label="Month">
+    <input data-automation-id="dateSectionYear-input" id="${id}y-${nw}" aria-label="Year"></div></fieldset></div>`;
+  d.innerHTML = `<div><h5 id="Work-Experience-${nw}-panel">Work Experience ${nw}</h5></div>
+    <div data-automation-id="formField-jobTitle"><label for="wj-${nw}">Job Title*</label><input type="text" id="wj-${nw}"></div>
+    <div data-automation-id="formField-companyName"><label for="wc-${nw}">Company*</label><input type="text" id="wc-${nw}"></div>
+    <div data-automation-id="formField-location"><label for="wl-${nw}">Location</label><input type="text" id="wl-${nw}"></div>
+    <div data-automation-id="formField-currentlyWorkHere"><input type="checkbox" id="wn-${nw}"><label for="wn-${nw}">I currently work here</label></div>
+    ${date('startDate', 'From*')}${date('endDate', 'To*')}
+    <div data-automation-id="formField-roleDescription"><label for="wd-${nw}">Role Description</label><textarea id="wd-${nw}"></textarea></div>`;
+  document.getElementById('wb').appendChild(d); btn.innerText = 'Add Another';
+}
+function addSite(btn) {
+  ns++; window.ADDS++;
+  const d = document.createElement('div'); d.setAttribute('role', 'group'); d.setAttribute('aria-labelledby', 'Websites-' + ns + '-panel');
+  d.innerHTML = `<div><h5 id="Websites-${ns}-panel">Websites ${ns}</h5></div>
+    <div data-automation-id="formField-url"><label for="ws-${ns}">URL*</label><input type="text" id="ws-${ns}"></div>`;
+  document.getElementById('sb').appendChild(d); btn.innerText = 'Add Another';
+}
+function uploaded(inp) {
+  document.getElementById('items').innerHTML = `<div data-automation-id="file-upload-item"><div data-automation-id="file-upload-item-name">${inp.files[0].name}</div>
+    <div data-automation-id="file-upload-successful">Successfully Uploaded!</div></div>`;
+}
+if (location.hash === '#uploaded') document.getElementById('items').innerHTML =
+  '<div data-automation-id="file-upload-item"><div data-automation-id="file-upload-item-name">Resume.pdf</div></div>';
+</script></body></html>
