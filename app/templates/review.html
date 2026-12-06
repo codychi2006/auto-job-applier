@@ -18,6 +18,9 @@
 <td>{% if j.prep_error %}<div class="row"><form method="post" action="/jobs/{{ j.id }}/continue"><button class="primary" title="Pick up from the tab as it is now">Continue</button></form><form method="post" action="/later/{{ j.id }}/retry"><button>Try again</button></form></div>{% endif %}</td></tr>{% endfor %}
 </table>{% endif %}
 <script>
-let last=null; setInterval(async()=>{ try{ const t=await (await fetch('/run/state')).text(); if(last!==null && t!==last) location.reload(); last=t; }catch(e){} }, 2000);
+// Compare with the state this page was drawn from, so a change before the first check still reloads it.
+const sig = s => JSON.stringify([(s.slots || []).map(x => [x.job_id, x.state, x.page, x.error]), !!s.active, s.notice || null, !!s.stopped]);
+const drawn = sig({{ (run or {})|tojson }});
+setInterval(async()=>{ try{ if(sig(await (await fetch('/run/state')).json()) !== drawn) location.reload(); }catch(e){} }, 2000);
 </script>
 {% endblock %}
