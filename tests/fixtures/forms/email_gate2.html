@@ -1,0 +1,13 @@
+<html><body><div id="v"></div>
+<script>
+// An email step: the email must be typed before "Begin" moves on. Also has a password box (never filled by acts).
+const v = document.getElementById('v');
+v.innerHTML = '<h2>Start your application</h2><label for="e">Your email</label><input id="e" type="email">' +
+  '<label for="p">Password</label><input id="p" type="password"><button onclick="go()">Begin</button>';
+function go() {
+  if (!document.getElementById('e').value) return;
+  window.TYPED = document.getElementById('e').value;
+  setTimeout(() => { v.innerHTML = '<label for="w">Why do you want to work here?</label>' +
+    '<textarea id="w"></textarea><button>Submit</button>'; }, 300);
+}
+</script></body></html>

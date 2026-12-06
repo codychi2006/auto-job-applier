@@ -106,7 +106,8 @@ MIGRATIONS = [("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jo
               ("jobs", "interest_score", "INTEGER"), ("jobs", "interest_summary", "TEXT"),
               ("jobs", "closed_at", "TEXT"),
               ("experiences", "degree", "TEXT DEFAULT ''"), ("experiences", "field_of_study", "TEXT DEFAULT ''"),
-              ("experiences", "gpa", "TEXT DEFAULT ''"), ("experiences", "location", "TEXT DEFAULT ''")]
+              ("experiences", "gpa", "TEXT DEFAULT ''"), ("experiences", "location", "TEXT DEFAULT ''"),
+              ("page_patterns", "fills", "TEXT DEFAULT '[]'"), ("page_patterns", "source", "TEXT DEFAULT 'claude'")]
 INDEXES = """
 CREATE INDEX IF NOT EXISTS jobs_fp ON jobs(fingerprint);
 CREATE INDEX IF NOT EXISTS jobs_urlkey ON jobs(url_key);
@@ -189,21 +190,31 @@ def site_accounts() -> list[dict]:
 
 
 # ---- pages the app didn't recognize, and what was decided for them (per site and page layout) ----
-def save_page_pattern(host: str, fingerprint: str, kind: str, action: str, button, note: str) -> None:
+def save_page_pattern(host: str, fingerprint: str, kind: str, action: str, button, note: str, fills=None,
+                      source: str = "claude") -> None:
+    """fills: [[input label, profile key], ...]; source: "claude" or "you" (learned from what C did)."""
     with db() as c:
         c.execute("INSERT OR REPLACE INTO page_patterns (host, fingerprint, kind, action, button, note, uses, "
-                  "created_at) VALUES (?,?,?,?,?,?,0,?)", (host, fingerprint, kind, action, button, note, now()))
+                  "created_at, fills, source) VALUES (?,?,?,?,?,?,0,?,?,?)",
+                  (host, fingerprint, kind, action, button, note, now(), json.dumps(fills or []), source))
+
+
+def _pattern(r) -> dict:
+    d = dict(r)
+    d["fills"] = json.loads(d.get("fills") or "[]")
+    d["source"] = d.get("source") or "claude"
+    return d
 
 
 def page_pattern(host: str, fingerprint: str) -> dict | None:
     with db() as c:
         r = c.execute("SELECT * FROM page_patterns WHERE host = ? AND fingerprint = ?", (host, fingerprint)).fetchone()
-        return dict(r) if r else None
+        return _pattern(r) if r else None
 
 
 def page_patterns() -> list[dict]:
     with db() as c:
-        return [dict(r) for r in c.execute("SELECT * FROM page_patterns ORDER BY host, created_at DESC")]
+        return [_pattern(r) for r in c.execute("SELECT * FROM page_patterns ORDER BY host, created_at DESC")]
 
 
 def use_page_pattern(host: str, fingerprint: str) -> None:
