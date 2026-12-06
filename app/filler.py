@@ -2138,6 +2138,8 @@ class BrowserSession:
         return self.call(go, timeout=300)
 
     def _read_now(self, page):
+        """What the tab shows now: "next" with questions to prepare, "final" for the Submit-only page, else
+        "unknown" (a sign-in page included, whatever its button says)."""
         fields = scan_form_anywhere(page)
         if fields:
             fields = wait_until_stable(page, scan_form_anywhere(page))
@@ -2145,6 +2147,8 @@ class BrowserSession:
             fields = self._remembered(page, fields)
             enrich_options(page, fields)
             return "next", fields
+        if needs_sign_in(fields):  # a sign-in form's button is often worded "Submit": never the last page
+            return "unknown", []
         info = _next_info(page)
         if info and info["final"] and not info["next"]:
             return "final", []
@@ -2153,19 +2157,7 @@ class BrowserSession:
     def read_tab(self, job_id: int):
         """After C handled a page in the tab: what is there now. Returns (outcome, fields) like next_page:
         "next" with questions to prepare, "final" for the Submit-only page, else "unknown"."""
-        def go(ctx):
-            page = self._page(job_id)
-            fields = scan_form_anywhere(page)
-            if fields:
-                fields = wait_until_stable(page, scan_form_anywhere(page))
-            if fields and not is_gate(fields) and not needs_sign_in(fields):
-                enrich_options(page, fields)
-                return "next", fields
-            info = _next_info(page)
-            if info and info["final"] and not info["next"]:
-                return "final", []
-            return "unknown", []
-        return self.call(go, timeout=120)
+        return self.call(lambda ctx: self._read_now(self._page(job_id)), timeout=120)
 
     def captcha_shown(self, job_id: int) -> bool:
         return self.call(lambda ctx: has_captcha(self._page(job_id)))
