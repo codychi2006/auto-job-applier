@@ -74,8 +74,8 @@ def lookup(text: str, field_type: str, matcher=_default_matcher, classifier=_def
         row = get(qid) if qid else None
         if learn:
             with db.db() as c:
-                c.execute("INSERT OR REPLACE INTO question_matches (norm_text, question_id, kind, cands, created_at) "
-                          "VALUES (?,?,?,?,?)", (norm, row["id"] if row else None, kind, len(cands), db.now()))
+                c.execute("INSERT OR REPLACE INTO question_matches (norm_text, text, question_id, kind, cands, created_at) "
+                          "VALUES (?,?,?,?,?,?)", (norm, text, row["id"] if row else None, kind, len(cands), db.now()))
         if row is None:
             return Lookup(None, kind, None, False)
     return Lookup(row["id"], row["kind"], row["answer"], bool(row["auto"]) and row["kind"] == "short")
@@ -196,3 +196,14 @@ def set_answer(qid: int, answer: str) -> None:
 def delete(qid: int) -> None:
     with db.db() as c:
         c.execute("DELETE FROM questions WHERE id=?", (qid,))
+
+
+def readings() -> list[dict]:
+    """What Claude read odd field labels as: plain question, not a question, answer type."""
+    with db.db() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM question_aliases ORDER BY updated_at DESC")]
+
+
+def forget_reading(norm_raw: str) -> None:
+    with db.db() as c:
+        c.execute("DELETE FROM question_aliases WHERE norm_raw=?", (norm_raw,))

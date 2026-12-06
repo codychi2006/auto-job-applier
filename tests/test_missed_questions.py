@@ -247,7 +247,7 @@ def test_profile_lists_learned_questions_with_forget(tmp_db):
     tmp_db.save_question_rule("jobs.x.com", AUTH, True)
     c = TestClient(app)
     text = c.get("/profile").text
-    assert "Questions the app has learned" in text and AUTH in text and "jobs.x.com" in text
+    assert "Questions its scan missed on a site" in text and AUTH in text and "jobs.x.com" in text
     c.post("/question-rules/forget", data={"host": "jobs.x.com", "question": AUTH})
     assert tmp_db.question_rules("jobs.x.com") == []
 

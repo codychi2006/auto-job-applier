@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS choice_matches (
     question TEXT, uses INTEGER DEFAULT 0, created_at TEXT, PRIMARY KEY (norm_answer, options_sig, strict)
 );
 CREATE TABLE IF NOT EXISTS question_matches (
-    norm_text TEXT PRIMARY KEY, question_id INTEGER, kind TEXT, cands INTEGER, created_at TEXT
+    norm_text TEXT PRIMARY KEY, text TEXT, question_id INTEGER, kind TEXT, cands INTEGER, created_at TEXT
 );
 CREATE TABLE IF NOT EXISTS checked_pages (
     host TEXT NOT NULL, sig TEXT NOT NULL, created_at TEXT, PRIMARY KEY (host, sig)

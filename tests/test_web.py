@@ -347,3 +347,25 @@ def test_review_checkbox_group_and_date_questions(client, tmp_db, monkeypatch):
     assert fake.filled[0][1] == {"#reloc": "Atlanta, GA; Remote", "#d": "2027-05-15"}
     saved = {q["text"]: q["answer"] for q in answers.list_short()}
     assert saved["Are you interested in relocating? If so, where?"] == "Atlanta, GA; Remote"
+
+
+def test_profile_lists_everything_learned(client, tmp_db):
+    from app import answers, rules
+    answers.read_field("Pls specify", "text", interpreter=lambda *a: ("What is your preferred name?", "short"))
+    qid = answers.record("Are you authorized to work in the US?", "select", "Yes", "new", job_id=1)
+    answers.lookup("Do you have the right to work here?", "select", matcher=lambda t, c: qid,
+                   classifier=answers.rule_kind)
+    rules.remembering(lambda q, a, o: "3.75 - 4.00")("GPA", "3.85", ["Below 3.75", "3.75 - 4.00"])
+    rules.mark_checked("jobs.x.com", "abc")
+    text = client.get("/profile").text
+    assert "What the app has learned" in text
+    for want in ("What is your preferred name?", "Do you have the right to work here?", "3.75 - 4.00", "jobs.x.com"):
+        assert want in text
+    m = rules.choice_matches()[0]
+    client.post("/learned/forget-choice", data={"norm_answer": m["norm_answer"], "options_sig": m["options_sig"],
+                                                 "strict": str(m["strict"])})
+    client.post("/learned/forget-match", data={"norm_text": answers.question_matches()[0]["norm_text"]})
+    client.post("/learned/forget-reading", data={"norm_raw": answers.readings()[0]["norm_raw"]})
+    client.post("/learned/forget-checked", data={"host": "jobs.x.com"})
+    assert rules.choice_matches() == [] and answers.question_matches() == [] and answers.readings() == []
+    assert rules.checked_pages() == []
