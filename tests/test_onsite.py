@@ -257,3 +257,14 @@ def test_strict_extract_skips_apply_step_pages():
     assert onsite.extract_job(url, html, strict=True) is None
     assert onsite.extract_job(LI_URL, _html("linkedin_job.html"), strict=True)["external_id"] == "123"
     assert onsite.external_id_for("glassdoor", "https://www.glassdoor.com/job-listing/x.htm?jl=777") == "777"
+
+
+def test_learn_step_records_under_plain_question(tmp_db):
+    from app import answers, filler, onsite
+    q = filler.PlanQuestion(filler.Field("#r", "Reminder: one role only", "text"),
+                            answers.Lookup(None, "short", None, False), ask="Do you understand you can apply for one role?")
+    st = onsite.StepState(1, filler.FillPlan(questions=[q]), {})
+    onsite.learn_step(st, {"#r": "Yes"})
+    got = answers.lookup("Do you understand you can apply for one role?", "text",
+                         matcher=lambda *a: None, classifier=answers.rule_kind)
+    assert got.answer == "Yes"
