@@ -11,6 +11,9 @@ from dataclasses import dataclass, field as dfield
 from . import ai, answers, db, filler
 from .sections import entries_for, skills_for, websites_for
 
+classify_page = ai.classify_page  # module attribute so tests can stand in for Claude
+MAX_ASSISTS = 3  # assisted steps (remembered or Claude's) on unrecognized pages, per Next
+
 NO_FORM = ("Couldn't find the application form on the job page. Its tab is still open in the app's browser: "
            "get to the form there (or fill it in by hand), then press Continue.")
 SIGN_IN = ("This site needs an account before the application. Add your email on the Profile page and press "
@@ -271,10 +274,20 @@ class Run:
             outcome, fields = step(job_id) if step else ("none", [])
         except Exception as e:
             return self._fail(slot, f"Couldn't move to the next page: {e}")
+        note = None
+        for _ in range(MAX_ASSISTS if hasattr(self._session(), "act_on_page") else 0):
+            if outcome != "unknown":
+                break
+            try:
+                outcome, fields, note, acted = self._assist(job_id)
+            except Exception:  # e.g. the tab closed: pause like any unknown page
+                break
+            if not acted:
+                break  # handed to C (Claude's note says why), or no answer to act on
         if outcome == "stuck":
             return self._fail(slot, NEXT_STUCK)
         if outcome == "unknown":
-            return self._fail(slot, UNEXPECTED_PAGE)
+            return self._fail(slot, UNEXPECTED_PAGE + (f" Claude thinks this is: {note}" if note else ""))
         if outcome == "next":
             if filler.needs_sign_in(fields):
                 return self._fail(slot, SIGN_IN_FAILED)
@@ -286,6 +299,46 @@ class Run:
             slot.note = FINAL_PAGE if outcome == "final" else None
             slot.state = "done"
             self._cond.notify_all()
+
+    def _assist(self, job_id):
+        """On a page the app doesn't recognize: use what was decided for this site and layout before, else ask
+        Claude. Acts only on a safe click (a button really on the page, never Submit-like) or a sign-in with a
+        saved password. Returns (outcome, fields, note, acted); note is Claude's line for C when it didn't act."""
+        session = self._session()
+        snap = session.snapshot_page(job_id)
+        host, fp = snap.get("host", ""), filler.page_fingerprint(snap)
+        known = db.page_pattern(host, fp)
+        if known:
+            kind, action, button, note = known["kind"], known["action"], known["button"], known["note"]
+        else:
+            if self._no_ai:
+                return "unknown", [], None, False
+            try:
+                v = classify_page(snap)
+            except ai.AIStop as e:
+                self._no_ai = True
+                if not self.notice:
+                    self.notice = f"{e} Continuing without Claude."
+                return "unknown", [], None, False
+            except Exception:
+                return "unknown", [], None, False
+            kind, action, button, note = v.kind, v.action, v.button, v.note
+        safe = ((action == "click" and button in (snap.get("buttons") or []) and not filler.is_final_text(button))
+                or (action == "sign_in" and bool(filler.known_passwords(host))))
+        if not safe:
+            if not known:
+                db.save_page_pattern(host, fp, kind, "ask", None, note)
+            return "unknown", [], note, False
+        outcome, fields = session.act_on_page(job_id, action, button if action == "click" else None)
+        if outcome == "stuck":  # it didn't move the page: don't trust this answer again
+            if known:
+                db.forget_page_pattern(host, fp)
+            return "unknown", [], note, False
+        if known:
+            db.use_page_pattern(host, fp)
+        else:
+            db.save_page_pattern(host, fp, kind, action, button, note)
+        return outcome, fields, None, True
 
     def _plan(self, slot: Slot, fields):
         plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None)

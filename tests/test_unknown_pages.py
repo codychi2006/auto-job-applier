@@ -95,3 +95,133 @@ def test_page_patterns_round_trip(tmp_db):
     assert [x["host"] for x in db.page_patterns()] == ["a.com"]
     db.forget_page_pattern("a.com", "fp1")
     assert db.page_pattern("a.com", "fp1") is None
+
+
+# ---- Task 4: the run uses a remembered verdict or Claude's, at most 3 steps ----
+from app import ai, runner  # noqa: E402
+from app.ai_models import PageVerdict  # noqa: E402
+from tests.test_runner import COLOR, FakeSession, make_run, seed, states, wait_for  # noqa: E402
+
+SNAP = _snap(host="jobs.x.com", buttons=["Go on", "Help"])
+
+
+class Unknown(FakeSession):
+    """After the first page: the site shows an unknown page; acting on it gives the scripted outcomes."""
+    def __init__(self, acts=(("final", []),), snap=SNAP, **kw):
+        super().__init__(fields=[COLOR], **kw)
+        self.acts, self.snap, self.done = list(acts), snap, []
+
+    def next_page(self, job_id):
+        return "unknown", []
+
+    def snapshot_page(self, job_id):
+        return dict(self.snap)
+
+    def act_on_page(self, job_id, action, button=None):
+        self.done.append((action, button))
+        return self.acts.pop(0) if self.acts else ("unknown", [])
+
+
+def _go(tmp_db, fake):
+    ids = seed(tmp_db, 1)
+    run = make_run(tmp_db, ids, 1, fake)
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    run.save_review(ids[0], {f"a_{ids[0]}_0": "blue"})
+    wait_for(lambda: states(run).get(ids[0]) in ("done", "error", "ready") and run.slot(ids[0]).page >= 1
+             and states(run).get(ids[0]) != "ready")
+    return ids[0], run
+
+
+def _claude(monkeypatch, verdict=None, exc=None):
+    calls = []
+
+    def fake(snap):
+        calls.append(snap)
+        if exc:
+            raise exc
+        return verdict
+    monkeypatch.setattr(runner, "classify_page", fake)
+    return calls
+
+
+def test_remembered_click_needs_no_claude(tmp_db, monkeypatch):
+    calls = _claude(monkeypatch, exc=AssertionError("Claude called"))
+    tmp_db.save_page_pattern("jobs.x.com", filler.page_fingerprint(SNAP), "email_step", "click", "Go on", "Email")
+    fake = Unknown()
+    jid, run = _go(tmp_db, fake)
+    assert states(run)[jid] == "done" and fake.done == [("click", "Go on")] and calls == []
+    assert tmp_db.page_pattern("jobs.x.com", filler.page_fingerprint(SNAP))["uses"] == 1
+
+
+def test_claude_click_acts_and_is_remembered(tmp_db, monkeypatch):
+    _claude(monkeypatch, PageVerdict(kind="email_step", action="click", button="Go on", note="Email step"))
+    fake = Unknown()
+    jid, run = _go(tmp_db, fake)
+    assert states(run)[jid] == "done" and fake.done == [("click", "Go on")]
+    assert tmp_db.page_pattern("jobs.x.com", filler.page_fingerprint(SNAP))["action"] == "click"
+
+
+def test_claude_submit_is_refused(tmp_db, monkeypatch):
+    snap = _snap(host="jobs.x.com", buttons=["Submit application"])
+    _claude(monkeypatch, PageVerdict(kind="other", action="click", button="Submit application", note="Last page"))
+    fake = Unknown(snap=snap)
+    jid, run = _go(tmp_db, fake)
+    assert states(run)[jid] == "error" and fake.done == []
+    assert tmp_db.get_job(jid)["prep_error"].startswith(runner.UNEXPECTED_PAGE)
+
+
+def test_button_not_on_page_is_refused(tmp_db, monkeypatch):
+    _claude(monkeypatch, PageVerdict(kind="continue", action="click", button="Proceed", note="Continue page"))
+    fake = Unknown()
+    jid, run = _go(tmp_db, fake)
+    assert states(run)[jid] == "error" and fake.done == []
+
+
+def test_ask_pauses_with_claudes_note_and_is_remembered(tmp_db, monkeypatch):
+    _claude(monkeypatch, PageVerdict(kind="verification", action="ask", note="Verify your email"))
+    jid, run = _go(tmp_db, Unknown())
+    assert tmp_db.get_job(jid)["prep_error"] == runner.UNEXPECTED_PAGE + " Claude thinks this is: Verify your email"
+    assert tmp_db.page_pattern("jobs.x.com", filler.page_fingerprint(SNAP))["action"] == "ask"
+
+
+def test_claude_unavailable_gives_plain_pause(tmp_db, monkeypatch):
+    _claude(monkeypatch, exc=ai.AIStop("No connection."))
+    jid, run = _go(tmp_db, Unknown())
+    assert tmp_db.get_job(jid)["prep_error"] == runner.UNEXPECTED_PAGE
+
+
+def test_remembered_click_that_fails_is_forgotten(tmp_db, monkeypatch):
+    _claude(monkeypatch, exc=AssertionError("Claude called"))
+    fp = filler.page_fingerprint(SNAP)
+    tmp_db.save_page_pattern("jobs.x.com", fp, "email_step", "click", "Go on", "Email")
+    jid, run = _go(tmp_db, Unknown(acts=[("stuck", [])]))
+    assert states(run)[jid] == "error" and tmp_db.page_pattern("jobs.x.com", fp) is None
+
+
+def test_sign_in_without_saved_password_pauses(tmp_db, monkeypatch):
+    monkeypatch.setattr(filler, "known_passwords", lambda host: [])
+    _claude(monkeypatch, PageVerdict(kind="sign_in", action="sign_in", note="Sign-in page"))
+    fake = Unknown()
+    jid, run = _go(tmp_db, fake)
+    assert states(run)[jid] == "error" and fake.done == []
+
+
+def test_sign_in_with_saved_password_acts(tmp_db, monkeypatch):
+    monkeypatch.setattr(filler, "known_passwords", lambda host: ["pw"])
+    _claude(monkeypatch, PageVerdict(kind="sign_in", action="sign_in", note="Sign-in page"))
+    fake = Unknown()
+    jid, run = _go(tmp_db, fake)
+    assert states(run)[jid] == "done" and fake.done == [("sign_in", None)]
+
+
+def test_at_most_three_assisted_steps(tmp_db, monkeypatch):
+    calls = _claude(monkeypatch, PageVerdict(kind="continue", action="click", button="Go on", note="Continue"))
+    fake = Unknown(acts=[("unknown", [])] * 5)
+    jid, run = _go(tmp_db, fake)
+    assert states(run)[jid] == "error" and len(fake.done) == runner.MAX_ASSISTS
+
+
+def test_claude_error_asks_once_then_pauses(tmp_db, monkeypatch):
+    calls = _claude(monkeypatch, exc=RuntimeError("timeout"))
+    jid, run = _go(tmp_db, Unknown())
+    assert tmp_db.get_job(jid)["prep_error"] == runner.UNEXPECTED_PAGE and len(calls) == 1
