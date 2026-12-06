@@ -105,3 +105,17 @@ def test_page_with_unpicked_dropdown_waits_for_c(tmp_db):
     run.save_review(ids[0], {f"a_{ids[0]}_0": "blue"})
     wait_for(lambda: "Degree" in (tmp_db.get_job(ids[0])["prep_error"] or ""))
     assert "Continue" in tmp_db.get_job(ids[0])["prep_error"]
+
+
+def test_keeps_going_past_loading_gaps_to_the_last_page(session):
+    """Workday clears the page and spins between steps, then draws buttons before questions: every page is still
+    found, none is skipped, and it stops at Review without submitting."""
+    session.open_job({"id": 1, "url": (FORMS / "multipage_slow.html").as_uri(), "apply_url": None,
+                      "apply_mode": "auto"})
+    seen = []
+    for _ in range(4):
+        outcome, fields = session.next_page(1)
+        seen.append((outcome, [f.label for f in fields]))
+    assert seen == [("next", ["School"]), ("next", ["Why do you want to work here?"]),
+                    ("next", ["Veteran status"]), ("final", [])]
+    assert session.call(lambda ctx: session._pages[1].evaluate("() => window.SUBMITTED || 0")) == 0

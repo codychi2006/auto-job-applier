@@ -682,47 +682,60 @@ def _page_sig(page, fields) -> tuple:
     return (page.url, tuple(sorted(f"{f.label}|{f.field_type}" for f in fields)))
 
 
-def next_page(page, wait_ms: int = 10000, hops: int = 3):
+def _next_info(page):
+    try:
+        return page.evaluate(NEXT_JS)
+    except Exception:  # navigating
+        return None
+
+
+def next_page(page, wait_ms: int = 20000, hops: int = 3):
     """After a page is filled: click Next / Save and Continue and scan what comes. Never clicks a submit button.
 
     Returns (outcome, page, fields): "next" with the new page's fields, "final" when only Submit is left,
-    "none" when there is no next button (one-page form), "stuck" when the site didn't move on (errors)."""
+    "none" when there is no next button (one-page form), "stuck" when the site didn't move on (errors).
+
+    Between steps Workday clears the page and shows only a spinner, then draws the footer before the questions.
+    Neither of those is the next page: wait for its questions (or the Submit-only page) before deciding."""
+    info = _next_info(page)
+    if info is None:
+        return "none", page, []
+    if not info["next"]:
+        return ("final" if info["final"] else "none"), page, []
     for _ in range(hops):
-        try:
-            info = page.evaluate(NEXT_JS)
-        except Exception:
-            return "none", page, []
-        if not info["next"]:
-            return ("final" if info["final"] else "none"), page, []
         before = _page_sig(page, scan_form_anywhere(page))
         pages_before = list(page.context.pages)
         try:
             page.click('[data-aja-next="1"]', force=True, timeout=5000)  # force: Workday's click_filter overlay
         except Exception:
             return "stuck", page, []
-        waited, moved, fields = 0, False, []
-        while waited <= wait_ms:
+        waited, fields, changed = 0, [], False
+        while waited < wait_ms:
             page.wait_for_timeout(500)
             waited += 500
             new = [p for p in page.context.pages if p not in pages_before]
             if new:
-                page = new[-1]
+                page, pages_before = new[-1], list(page.context.pages)
                 page.wait_for_load_state("domcontentloaded")
             try:
                 fields = scan_form_anywhere(page)
             except Exception:  # navigating
                 continue
-            if _page_sig(page, fields) != before:
-                moved = True
-                fields = wait_until_stable(page, scan_form_anywhere(page))  # let the rest of the page draw
-                break
-        if not moved:
+            if _page_sig(page, fields) == before:
+                continue
+            changed = True
+            if fields:
+                return "next", page, wait_until_stable(page, scan_form_anywhere(page))  # let the rest draw
+            info = _next_info(page)
+            if info and info["final"] and not info["next"]:
+                return "final", page, []
+        if not changed:
             return "stuck", page, []
-        if fields:
-            return "next", page, fields
-        # a page with nothing to fill (e.g. instructions): keep going, or stop at the submit page
-    info = page.evaluate(NEXT_JS)
-    return ("final" if info["final"] and not info["next"] else "stuck"), page, []
+        # a page with nothing to fill (e.g. instructions): move past it, or stop at the submit page
+        info = _next_info(page)
+        if not info or not info["next"]:
+            return ("final" if info and info["final"] else "stuck"), page, []
+    return "stuck", page, []
 
 
 US_STATES = {

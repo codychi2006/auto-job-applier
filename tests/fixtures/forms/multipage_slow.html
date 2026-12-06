@@ -1,0 +1,30 @@
+<html><head><style>.btn{position:relative;display:inline-block}.cf{position:absolute;inset:0}</style></head>
+<body><div id="v"></div>
+<script>
+// A Workday-like application with four pages before Review. Between pages Workday clears the page and shows only a
+// loading spinner (no questions, no buttons) for a few seconds, then draws the step header and footer before the
+// questions.
+function footer(text, fn) {
+  return `<span class="btn"><button data-automation-id="pageFooterNextButton">${text}</button>` +
+         `<div class="cf" data-automation-id="click_filter" onclick="${fn}()"></div></span>`;
+}
+function load(title, body, next) {
+  v.innerHTML = '<div data-automation-id="loadingSpinner">Loading</div>';
+  setTimeout(() => {
+    v.innerHTML = `<h2>${title}</h2>` + footer('Save and Continue', next) + '<button>Back</button>';
+    setTimeout(() => { v.insertAdjacentHTML('afterbegin', body); }, 1200);
+  }, 2500);
+}
+function p1() { v.innerHTML = '<h2>My Information</h2><label for="g">Given Name(s) *</label><input id="g">' +
+  footer('Save and Continue', 'go2'); }
+function go2() { load('My Experience', '<label for="s">School *</label><input id="s">', 'go3'); }
+function go3() { load('Application Questions', '<label for="w">Why do you want to work here?</label>' +
+  '<textarea id="w"></textarea>', 'go4'); }
+function go4() { load('Voluntary Disclosures', '<label for="vt">Veteran status</label><input id="vt">', 'go5'); }
+function go5() {
+  v.innerHTML = '<div data-automation-id="loadingSpinner">Loading</div>';
+  setTimeout(() => { v.innerHTML = '<h2>Review</h2><p>Check your answers.</p>' +
+    '<button onclick="window.SUBMITTED=1">Submit</button><button>Back</button>'; }, 2500);
+}
+const v = document.getElementById('v'); setTimeout(p1, 500);
+</script></body></html>
