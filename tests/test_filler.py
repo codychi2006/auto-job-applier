@@ -160,3 +160,11 @@ def test_prefill_job_never_clicks_submit(tmp_path, browser):
     import pytest as _p
     with _p.raises(RuntimeError, match="tab was closed"):
         s.read_job(7, [plan.questions[-1].field])
+
+
+def test_phone_number_only_goes_in_the_phone_number_field():
+    p = {"phone": "646-555-0100"}
+    assert filler._profile_value("Phone Number", p) == "646-555-0100"
+    assert filler._profile_value("Mobile Phone", p) == "646-555-0100"
+    for label in ("Phone Extension", "Extension", "Country Phone Code", "Phone Device Type"):
+        assert filler._profile_value(label, p) is None, label

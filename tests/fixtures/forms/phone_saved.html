@@ -1,0 +1,22 @@
+<html><head><style>.pop{border:1px solid #ccc;position:absolute;background:#fff}</style></head><body>
+<!-- Workday phone section on a second run: the country phone code was saved, so it shows as a chip (selectedItem). -->
+<div data-automation-id="formField-countryPhoneCode"><label>Country Phone Code *</label>
+  <div data-automation-id="multiSelectContainer">
+    <ul data-automation-id="selectedItemList" role="listbox">
+      <li><div data-automation-id="selectedItem" role="option" aria-selected="false">
+        <p data-automation-id="promptOption" data-automation-label="United States of America (+1)">United States of America (+1)</p>
+      </div></li>
+    </ul>
+    <div data-automation-id="multiselectInputContainer"><input data-automation-id="searchBox" placeholder="Search" oninput="window.TYPED=(window.TYPED||0)+1"></div>
+  </div></div>
+<div data-automation-id="formField-phoneType"><label>Phone Device Type *</label>
+  <button id="pt" aria-haspopup="listbox" onclick="openList()">Select One</button></div>
+<div id="pop"></div>
+<script>
+const pop = document.getElementById('pop');
+document.addEventListener('keydown', e => { if (e.key === 'Escape') pop.innerHTML = ''; });
+function openList() {
+  pop.innerHTML = '<div class="pop" role="listbox">' + ['Mobile', 'Home'].map(t => `<div role="option">${t}</div>`).join('') + '</div>';
+  pop.querySelectorAll('[role=option]').forEach(el => el.onclick = () => { document.getElementById('pt').innerText = el.innerText; pop.innerHTML = ''; });
+}
+</script></body></html>

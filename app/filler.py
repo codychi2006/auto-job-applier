@@ -23,7 +23,7 @@ PROFILE_MAP: dict[str, list[str]] = {
     "last_name": [r"^last\s*name", r"^family name", r"^surname"],
     "_full_name": [r"^full\s*name", r"^(your )?name$", r"^legal name"],
     "email": [r"e-?mail"],
-    "phone": [r"phone", r"mobile"],
+    "phone": [r"^(?!.*(extension|\bext\b|code|type|device)).*(phone|mobile)"],  # not "Phone Extension", "Country Phone Code"
     "linkedin": [r"linkedin"],
     "github": [r"github"],
     "website": [r"website", r"portfolio", r"personal (site|url)"],
@@ -110,6 +110,8 @@ SCAN_JS = r"""
     const searchy = el.getAttribute('data-automation-id') === 'searchBox' ||
       !!el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id="multiselectInputContainer"], [data-uxi-widget-type="multiselect"]');
     if (type !== 'select' && (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete') === 'list' || searchy)) {
+      const box = el.closest('[data-automation-id^="formField"], [data-automation-id="multiSelectContainer"]');
+      if (searchy && box && box.querySelector('[data-automation-id=selectedItem]')) continue;  // already answered (Workday chip): never retype
       out.push({selector: sel(el), label, field_type: 'combobox', required: marked(el) || dropReq(el), options: [], labelled: !!human});
       continue;  // type-to-search box (react-select, Workday prompts): options show up once it's opened
     }
@@ -190,6 +192,7 @@ OPTIONS_JS = r"""
   const out = [];
   for (const el of document.querySelectorAll('[role=option], [role=menuitem], [data-automation-id=promptOption]')) {
     if (!visible(el) || el.getAttribute('aria-disabled') === 'true') continue;
+    if (el.closest('[data-automation-id=selectedItemList], [data-automation-id=selectedItem]')) continue;  // a saved answer's chip, not a choice
     if (el.parentElement && el.parentElement.closest('[data-aja-opt]')) continue;  // nested inside one already listed
     const t = clean(el.getAttribute('data-automation-label') || el.innerText || el.getAttribute('aria-label'));
     if (!t || /^(select one|no items|no options|loading|back)\b/i.test(t) || out.length >= 200) continue;
