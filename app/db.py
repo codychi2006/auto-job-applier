@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS questions (
     auto INTEGER DEFAULT 0, updated_at TEXT
 );
 CREATE INDEX IF NOT EXISTS questions_norm ON questions(norm_text);
+CREATE TABLE IF NOT EXISTS question_aliases (
+    norm_raw TEXT PRIMARY KEY, plain TEXT NOT NULL, kind TEXT, updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS question_log (
     id INTEGER PRIMARY KEY, question_id INTEGER, job_id INTEGER, answer TEXT,
     action TEXT, at TEXT

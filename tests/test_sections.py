@@ -356,6 +356,31 @@ def test_section_found_but_library_empty_says_so(page):
     assert any("Work Experience" in n for n in report.notes)
 
 
+def test_skill_ai_pick_adds_chip(page):
+    from app import filler
+    seen = []
+    filler.set_choice_picker(lambda q, a, o, strict=False: seen.append((a, list(o), strict)) or "PostgreSQL")
+    try:
+        _open(page, "skills.html")
+        report = sections.fill_sections(page, [], [], ["Postgres"])
+    finally:
+        filler.set_choice_picker(None)
+    assert _chips(page) == ["PostgreSQL"]
+    assert report.skills_added == ["Postgres (as “PostgreSQL”)"]
+    assert seen == [("Postgres", ["PostgreSQL"], True)]
+
+
+def test_skill_ai_none_reports_missing(page):
+    from app import filler
+    filler.set_choice_picker(lambda q, a, o, strict=False: None)
+    try:
+        _open(page, "skills.html")
+        report = sections.fill_sections(page, [], [], ["Postgres"])
+    finally:
+        filler.set_choice_picker(None)
+    assert _chips(page) == [] and report.skills_missing == ["Postgres"]
+
+
 CONTROLLED_DATES = """
 // Like Workday's date sections: only typed digits stick, a pasted value is thrown away.
 document.addEventListener('keydown', e => {

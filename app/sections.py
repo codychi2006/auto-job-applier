@@ -320,7 +320,7 @@ def _norm_skill(t: str) -> str:
 def fill_skills(page, skills: list, report) -> None:
     """Add each skill not on the page yet. Search-and-click boxes: type it, press Enter, click the result whose name
     means the same ("C++" picks "C++ Programming Language"; "Java" never picks "JavaScript"). A plain text box is filled only when empty."""
-    from .filler import OPTIONS_JS, _click_option, _close_dropdown
+    from .filler import OPTIONS_JS, _click_option, _close_dropdown, ai_pick
     box = _skills_box(page)
     if not box or not skills:
         return
@@ -343,6 +343,9 @@ def fill_skills(page, skills: list, report) -> None:
             i = next((o_i for o_i, o in enumerate(opts) if _norm_skill(o["text"]) == _norm_skill(sk)), None)
             if i is None:  # same skill under the site's own name
                 i = next((o_i for o_i, o in enumerate(opts) if same_skill(sk, o["text"])), None)
+            if i is None and opts:  # Claude: the same skill under a name the words don't show ("Postgres" -> "PostgreSQL")
+                pick = ai_pick("Skill", sk, [o["text"] for o in opts], strict=True)
+                i = next((o_i for o_i, o in enumerate(opts) if o["text"] == pick), None) if pick else None
             if i is None:
                 report.skills_missing.append(sk)
                 _close_dropdown(page)

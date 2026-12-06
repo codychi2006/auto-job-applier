@@ -110,6 +110,15 @@ class AiTone(BaseModel):
     flags: list[ToneFlag]
 
 
+class ChoicePick(BaseModel):
+    choice: str | None
+
+
+class FieldMeaning(BaseModel):
+    question: str
+    kind: Literal["short", "writing"]
+
+
 class PageVerdict(BaseModel):
     """What an application page the app doesn't recognize is, and what to do on it."""
     kind: Literal["sign_in", "email_step", "continue", "verification", "confirmation", "error", "other"]

@@ -4,14 +4,15 @@ Resume upload: {{ 'yes' if plan.resume_selector else 'no file field found' }}.</
 {% if plan.cover_selector %}<label><input type="checkbox" name="cover_{{jid}}" {{ 'checked' if cover }}> Attach cover letter{% if not cover %} (write one first on the job page){% endif %}</label>{% endif %}
 {% macro question(q, i) %}{% set key = jid ~ '_' ~ i %}{% set lk = q.lookup %}
 <div class="q {{ lk.kind }}">
- <label><b>{{ q.field.label }}</b>{% if q.field.required %} <span class="req">*</span>{% endif %}
+ <label><b>{{ q.text }}</b>{% if q.field.required %} <span class="req">*</span>{% endif %}
+ {% if q.ask and q.field.labelled %}<small class="site-asks">The site asks: “{{ q.field.label }}”</small>{% endif %}
  {% if not lk.auto and lk.answer and q.field.selector in prefilled %}<span class="badge">confirm · already typed into the form</span>{% endif %}</label>
  {% if lk.auto %}<div class="auto">Auto: {{ lk.answer }}</div>
  {% elif lk.kind == 'writing' %}
    {% if lk.answer %}<small>You wrote this before. Is it still good for this job?</small>{% endif %}
    <textarea id="a_{{key}}" name="a_{{key}}" rows="6">{{ lk.answer or '' }}</textarea>
    <input type="hidden" id="d_{{key}}" name="drafted_{{key}}" value="">
-   <button type="button" onclick='draftIt("{{jid}}", "{{key}}", {{ q.field.label|tojson }})'>Draft with Claude</button>
+   <button type="button" onclick='draftIt("{{jid}}", "{{key}}", {{ q.text|tojson }})'>Draft with Claude</button>
  {% elif q.field.field_type == 'checkbox_group' %}{% set picked = (lk.answer or '').split('; ') %}
    <small>Tick all that apply.</small>
    {% for o in q.field.options %}<label class="pick"><input type="checkbox" name="a_{{key}}" value="{{ o }}" {{ 'checked' if o in picked }}> {{ o }}</label>{% endfor %}

@@ -319,7 +319,8 @@ def _start_or_join(job) -> str | None:
         return None
     try:
         runner.start_run(1, lambda exclude, j=job: None if j["id"] in exclude else j, answers.lookup,
-                         profile=db.get_profile, resume_path=lambda: (db.get_resume() or {"path": None})["path"])
+                         profile=db.get_profile, resume_path=lambda: (db.get_resume() or {"path": None})["path"],
+                         interpret=ai.interpret_field, picker=ai.pick_choice)
     except runner.RunBusy as e:
         return str(e)
     return None
@@ -354,7 +355,8 @@ def queue_selected(request: Request, job_id: list[int] = Form([]), batch: str = 
         return back("/review")
     try:
         runner.start_run(n, lambda exclude: None, answers.lookup, profile=db.get_profile,
-                         resume_path=lambda: (db.get_resume() or {"path": None})["path"], queue=picked)
+                         resume_path=lambda: (db.get_resume() or {"path": None})["path"], queue=picked,
+                         interpret=ai.interpret_field, picker=ai.pick_choice)
     except runner.RunBusy as e:
         return _error(request, str(e), 409)
     return back("/review")
@@ -832,7 +834,8 @@ def quick_start(request: Request, min_score: str = Form("70"), batch: str = Form
         return next((j for j in quick_queue(ms) if j["id"] not in exclude), None)
     try:
         runner.start_run(n, next_job, answers.lookup, profile=db.get_profile,
-                         resume_path=lambda: (db.get_resume() or {"path": None})["path"])
+                         resume_path=lambda: (db.get_resume() or {"path": None})["path"],
+                         interpret=ai.interpret_field, picker=ai.pick_choice)
     except runner.RunBusy as e:
         return _error(request, str(e), 409)
     return back("/review")

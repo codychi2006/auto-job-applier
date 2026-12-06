@@ -85,3 +85,47 @@ def test_writing_history_keeps_every_answer(tmp_db):
     hist = answers.writing_history()
     assert len(hist) == 1
     assert [a["answer"] for a in hist[0]["answers"]] == ["First draft", "Second version"]
+
+
+ODD = "Reminder that you can only apply for one role at a time"
+
+
+def test_plain_question_stores_alias(tmp_db):
+    calls = []
+    def interp(label, ftype, options, context):
+        calls.append(label)
+        return ("Do you understand you can only apply for one role?", "short")
+    q = answers.plain_question(ODD, "combobox", ["Yes, I understand"], "", interpreter=interp)
+    assert q == "Do you understand you can only apply for one role?"
+    assert answers.plain_question(ODD, "combobox", ["Yes, I understand"], "", interpreter=interp) == q
+    assert calls == [ODD]
+
+
+def test_plain_question_uses_alias_without_ai(tmp_db):
+    answers.plain_question(ODD, "combobox", [], "", interpreter=lambda *a: ("Plain?", "short"))
+    assert answers.plain_question(ODD, "combobox") == "Plain?"
+
+
+def test_plain_question_skips_ai_for_saved_question(tmp_db):
+    answers.record(Q, "select", "Yes", "new", job_id=1)
+    def boom(*a):
+        raise AssertionError("no Claude for a saved question")
+    assert answers.plain_question(Q, "select", ["Yes", "No"], "", interpreter=boom) == Q
+
+
+def test_plain_question_ai_error_returns_label(tmp_db):
+    def boom(*a):
+        raise RuntimeError("down")
+    assert answers.plain_question(ODD, "combobox", [], "", interpreter=boom) == ODD
+    assert answers.plain_question(ODD, "combobox", [], "", interpreter=lambda *a: ("Later", "short")) == "Later"
+
+
+def test_plain_question_no_ai_returns_label(tmp_db):
+    assert answers.plain_question(ODD, "combobox") == ODD
+
+
+def test_plain_question_unlabelled_uses_context(tmp_db):
+    ctx = "Please feel free to write in your GPA below"
+    assert answers.plain_question("", "textarea", [], ctx) == ctx
+    q = answers.plain_question("", "textarea", [], ctx, interpreter=lambda *a: ("What is your GPA?", "short"))
+    assert q == "What is your GPA?"

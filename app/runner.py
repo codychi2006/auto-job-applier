@@ -98,8 +98,13 @@ def no_ai_lookup(label, ftype):
 
 
 class Run:
-    def __init__(self, size, next_job, lookup, profile, resume_path, session=None, queue=None):
+    def __init__(self, size, next_job, lookup, profile, resume_path, session=None, queue=None,
+                 interpret=None, picker=None):
         self.size = _clamp(size)
+        self._interpret = interpret  # ai.interpret_field: plain question for an odd field (None: no Claude)
+        self._picker = picker        # ai.pick_choice: the form choice meaning the same as an answer
+        if picker is not None:
+            filler.set_choice_picker(picker)  # the same fallback while filling dropdowns and search boxes
         self._next_job = next_job
         self._lookup = lookup
         self._profile = profile
@@ -353,7 +358,9 @@ class Run:
 
         def run_one(q):
             try:
-                q.lookup = self._lookup_one(q.field.label, q.field.field_type)
+                q.ask = self._ask(q.field)
+                q.lookup = self._lookup_one(q.text, q.field.field_type)
+                self._fit(q)
             finally:
                 with lock:
                     left[0] -= 1
@@ -363,15 +370,58 @@ class Run:
         for q in pending:
             self._pool.submit(run_one, q)
 
+    def _stop_ai(self, e) -> None:
+        self._no_ai = True
+        filler.set_choice_picker(None)
+        if not self.notice:
+            self.notice = f"{e} Continuing without Claude: only exact matches from your saved answers are used."
+
+    def _ask(self, f) -> str:
+        """The plain question for an odd field (remembered per wording), or "" when its label already says it."""
+        def interpret(*a):
+            try:
+                return self._interpret(*a)
+            except ai.AIStop as e:
+                self._stop_ai(e)
+                raise
+        use = None if (self._no_ai or self._interpret is None) else interpret
+        try:
+            plain = answers.plain_question(f.label if f.labelled else "", f.field_type, f.options, f.context,
+                                           interpreter=use)
+        except Exception:
+            return ""
+        return plain if plain and plain != f.label else ""
+
+    def _pick(self, question, answer, options):
+        if self._no_ai or self._picker is None:
+            return None
+        try:
+            return self._picker(question, answer, options)
+        except ai.AIStop as e:
+            self._stop_ai(e)
+        except Exception:
+            pass
+        return None
+
+    def _fit(self, q) -> None:
+        """Map the saved answer onto the form's choices (Claude when the words differ); with no saved answer, try
+        the profile's value the same way. A profile pick waits for C's confirmation."""
+        filler.fit_lookup(q, self._pick)
+        f, lk = q.field, q.lookup
+        if lk is None or lk.answer or f.field_type not in filler.CHOICE_TYPES or not f.options:
+            return
+        for cand in filler._profile_candidates(f.label, self._profile() or {})[:1]:
+            got = self._pick(q.text, cand, f.options)
+            if got in f.options:
+                q.lookup = dataclasses.replace(lk, answer=got, auto=False)
+
     def _lookup_one(self, label, ftype):
         if self._no_ai:
             return no_ai_lookup(label, ftype)
         try:
             return self._lookup(label, ftype)
         except ai.AIStop as e:
-            self._no_ai = True
-            if not self.notice:
-                self.notice = f"{e} Continuing without Claude: only exact matches from your saved answers are used."
+            self._stop_ai(e)
             return no_ai_lookup(label, ftype)
         except Exception:
             try:
@@ -392,7 +442,7 @@ class Run:
             if q.no_memory:
                 continue
             if q.lookup is None or q.lookup.question_id is None:
-                fresh = no_ai_lookup(q.field.label, q.field.field_type)
+                fresh = no_ai_lookup(q.text, q.field.field_type)
                 if fresh.question_id:
                     q.lookup, changed = fresh, True
             filler.fit_lookup(q)  # the form's own choices win over how the answer was saved
@@ -478,11 +528,11 @@ class Run:
                 continue
             if lk.auto:
                 filled[sel] = lk.answer
-                records.append((q.field.label, q.field.field_type, lk.answer, "auto", job_id, lk.question_id, None))
+                records.append((q.text, q.field.field_type, q.fitted_from or lk.answer, "auto", job_id, lk.question_id, None))
                 continue
             if form.get(f"skip_{key}"):
                 if lk.question_id:
-                    records.append((q.field.label, q.field.field_type, lk.answer or "", "cancelled", job_id,
+                    records.append((q.text, q.field.field_type, lk.answer or "", "cancelled", job_id,
                                     lk.question_id, None))
                 if sel in slot.prefilled:
                     maybe_clear.append(q.field)
@@ -493,7 +543,8 @@ class Run:
                     maybe_clear.append(q.field)
                 continue
             action = "new" if lk.question_id is None else ("confirmed" if value == _norm(lk.answer) else "changed")
-            records.append((q.field.label, q.field.field_type, value, action, job_id, lk.question_id, lk.kind))
+            saved = q.fitted_from if (action == "confirmed" and q.fitted_from) else value  # took the fit: confirms the saved answer
+            records.append((q.text, q.field.field_type, saved, action, job_id, lk.question_id, lk.kind))
             filled[sel] = value
             if form.get(f"drafted_{key}"):
                 drafted.add(sel)
@@ -532,11 +583,12 @@ class Run:
             for q in s.plan.questions:
                 if q.no_memory:
                     continue
-                fresh = no_ai_lookup(q.field.label, q.field.field_type)
-                if fresh.question_id and (q.lookup is None or fresh.answer != q.lookup.answer
+                fresh = no_ai_lookup(q.text, q.field.field_type)
+                held = q.fitted_from or (q.lookup.answer if q.lookup else None)
+                if fresh.question_id and (q.lookup is None or fresh.answer != held
                                           or fresh.question_id != q.lookup.question_id):
-                    q.lookup = fresh
-                    filler.fit_lookup(q)
+                    q.lookup, q.fitted_from = fresh, None
+                    filler.fit_lookup(q, self._pick)
                     changed = True
             if not changed:
                 continue
@@ -564,14 +616,15 @@ def current() -> Run | None:
     return _current
 
 
-def start_run(size, next_job, lookup, profile, resume_path, session=None, queue=None) -> Run:
+def start_run(size, next_job, lookup, profile, resume_path, session=None, queue=None, interpret=None,
+              picker=None) -> Run:
     global _current
     with _lock:
         if _current is not None and _current.active:
             raise RunBusy("A run is already going. Finish or stop it on the Review page first.")
         if _current is not None:
             _current.close()
-        _current = Run(size, next_job, lookup, profile, resume_path, session, queue).start()
+        _current = Run(size, next_job, lookup, profile, resume_path, session, queue, interpret, picker).start()
         return _current
 
 

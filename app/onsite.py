@@ -224,7 +224,7 @@ def learn_step(state: StepState | None, values: dict) -> int:
         v, lk = _norm(values[sel]), q.lookup
         if sel in state.recorded and state.recorded[sel] == v:
             continue
-        label, ftype = q.field.label, q.field.field_type
+        label, ftype = q.text, q.field.field_type
         if lk is not None and lk.auto and lk.answer:
             if not v and sel not in state.filled:
                 continue  # the app couldn't set it; C did nothing
@@ -306,8 +306,13 @@ class OnsiteAssistant:
             pending = [q for q in plan.questions if not q.no_memory]
             if pending:
                 from . import ai
+                from .answers import plain_question
+                for q in pending:  # wordings the review run already turned into plain questions (no Claude here)
+                    plain = plain_question(q.field.label if q.field.labelled else "", q.field.field_type,
+                                           q.field.options, q.field.context)
+                    q.ask = plain if plain != q.field.label else ""
                 with ThreadPoolExecutor(max_workers=ai.parallel_limit()) as pool:
-                    for q, lk in zip(pending, pool.map(lambda q: self._lookup(q.field.label, q.field.field_type),
+                    for q, lk in zip(pending, pool.map(lambda q: self._lookup(q.text, q.field.field_type),
                                                        pending)):
                         q.lookup = lk
             with self._lock:
