@@ -924,19 +924,30 @@ def _next_info(page):
         return None
 
 
+def _still_the_form(page) -> bool:
+    try:
+        return looks_like_application(scan_form_anywhere(page))
+    except Exception:  # navigating
+        return False
+
+
 def next_page(page, wait_ms: int = 20000, hops: int = 3):
     """After a page is filled: click Next / Save and Continue and scan what comes. Never clicks a submit button.
 
     Returns (outcome, page, fields): "next" with the new page's fields, "final" when only Submit is left,
-    "none" when there is no next button (one-page form), "stuck" when the site didn't move on (errors).
+    "none" when there is no next button but the page is still the application form (one-page form with an oddly
+    worded Submit), "unknown" when the page is none of these (a sign-in or email step, a page that can't be read),
+    "stuck" when the site didn't move on (errors). Only "final" and "none" may count as finished.
 
     Between steps Workday clears the page and shows only a spinner, then draws the footer before the questions.
     Neither of those is the next page: wait for its questions (or the Submit-only page) before deciding."""
     info = _next_info(page)
     if info is None:
-        return "none", page, []
+        return "unknown", page, []
     if not info["next"]:
-        return ("final" if info["final"] else "none"), page, []
+        if info["final"]:
+            return "final", page, []
+        return ("none" if _still_the_form(page) else "unknown"), page, []
     for _ in range(hops):
         before = _page_sig(page, scan_form_anywhere(page))
         pages_before = list(page.context.pages)

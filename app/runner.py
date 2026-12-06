@@ -20,6 +20,9 @@ SIGN_IN_FAILED = ("Couldn't get past this site's sign-in. If it asked you to ver
                   "Otherwise finish signing in in the app's browser tab and press Continue.")
 NEXT_STUCK = ("The site didn't move to the next page, so it probably flagged something on this page. Fix it in the "
               "app's browser tab, click the site's Next / Save and Continue button yourself, then press Continue.")
+UNEXPECTED_PAGE = ("Needs you: the app reached a page it doesn't recognize (for example a sign-in or an email step), "
+                   "so it stopped instead of marking this done. Finish that step in the app's browser tab, then press "
+                   "Continue.")
 FINAL_PAGE = ("That was the last page before Submit. Check every page in the tab and press the site's Submit "
               "button yourself.")
 IN_PROGRESS = ("opening", "looking up", "prefilling", "ready", "filling", "next page")
@@ -270,6 +273,8 @@ class Run:
             return self._fail(slot, f"Couldn't move to the next page: {e}")
         if outcome == "stuck":
             return self._fail(slot, NEXT_STUCK)
+        if outcome == "unknown":
+            return self._fail(slot, UNEXPECTED_PAGE)
         if outcome == "next":
             if filler.needs_sign_in(fields):
                 return self._fail(slot, SIGN_IN_FAILED)
