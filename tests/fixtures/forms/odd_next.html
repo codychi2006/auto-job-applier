@@ -1,0 +1,9 @@
+<html><body><div id="v"></div>
+<script>
+// An email step whose button is worded "Go on" (not a known Next word); it leads to the real questions.
+const v = document.getElementById('v');
+v.innerHTML = '<h2>Step 2 of 4</h2><label for="e">Email</label><input id="e" type="email" value="me@x.com">' +
+  '<button onclick="go()">Go on</button>';
+function go() { setTimeout(() => { v.innerHTML = '<label for="w">Why do you want to work here?</label>' +
+  '<textarea id="w"></textarea><button>Submit</button>'; }, 300); }
+</script></body></html>
