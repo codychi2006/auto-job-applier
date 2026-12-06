@@ -38,13 +38,23 @@ def test_pick_choice_strict_says_so(tmp_db):
     assert "different" in fake.calls[0]["system"][0]["text"].lower()
 
 
-def test_interpret_field_returns_question_and_kind(tmp_db):
-    fake = FakeClient(default=FieldMeaning(question="What is your GPA?", kind="short"))
-    q, kind = ai.interpret_field("", "textarea", [], "Please feel free to write in your GPA below", client=fake)
-    assert (q, kind) == ("What is your GPA?", "short")
+def test_interpret_field_returns_meaning(tmp_db):
+    fake = FakeClient(default=FieldMeaning(question="What is your GPA?", kind="short", is_question=True,
+                                           answer_type="number"))
+    out = ai.interpret_field("", "textarea", [], "Please feel free to write in your GPA below", client=fake)
+    assert (out.question, out.kind, out.is_question, out.answer_type) == ("What is your GPA?", "short", True, "number")
     assert "write in your GPA" in fake.calls[0]["messages"][0]["content"]
+    instr = fake.calls[0]["system"][0]["text"].lower()
+    assert "not a question" in instr and "search" in instr
 
 
 def test_interpret_field_blank_falls_back_to_label(tmp_db):
     fake = FakeClient(default=FieldMeaning(question="  ", kind="short"))
-    assert ai.interpret_field("Pronouns", "text", [], "", client=fake) == ("Pronouns", "short")
+    out = ai.interpret_field("Pronouns", "text", [], "", client=fake)
+    assert (out.question, out.is_question, out.answer_type) == ("Pronouns", True, "text")
+
+
+def test_interpret_field_not_a_question(tmp_db):
+    fake = FakeClient(default=FieldMeaning(question="Which option do you select?", kind="short", is_question=False,
+                                           answer_type="choice"))
+    assert ai.interpret_field("", "text", [], "Select...", client=fake).is_question is False

@@ -379,11 +379,16 @@ def pick_choice(question: str, answer: str, options, client=None, strict: bool =
     return next((o for o in options if " ".join(o.split()).lower() == want), None) if want else None
 
 
-def interpret_field(label: str, field_type: str, options, context: str, client=None) -> tuple[str, str]:
-    """(plain question, kind) for a form field whose label is missing, vague or oddly worded."""
-    instr = ("Rewrite a job-application form field as one plain, self-contained question the candidate can answer, "
-             "keeping its exact meaning. Use the label, the text near the field and its choices. If the label is "
-             "already a clear question, return it unchanged. kind is 'writing' only for a paragraph answer.")
+def interpret_field(label: str, field_type: str, options, context: str, client=None) -> FieldMeaning:
+    """What a form field whose label is missing, vague or oddly worded asks: a plain question, whether it needs an
+    answer at all, and the kind of answer."""
+    instr = ("Read a job-application form field. Rewrite it as one plain, self-contained question the candidate can "
+             "answer, keeping its exact meaning; use the label, the text near the field and its choices. If the label "
+             "is already a clear question, return it unchanged. is_question is false when the field is not a question "
+             "to answer: placeholder or instruction text such as 'Select...', a duplicate helper of another field, a "
+             "search or filter box for the page. answer_type: yes_no, choice (pick from a list), search (type to "
+             "search, then pick a result), date, number, text (short typed answer) or writing (a paragraph). kind is "
+             "'writing' only for a paragraph answer.")
     parts = [f"Label: {label or '(none)'}", f"Input type: {field_type}"]
     if context:
         parts.append(f"Text near the field: {context}")
@@ -391,7 +396,7 @@ def interpret_field(label: str, field_type: str, options, context: str, client=N
         parts.append("Choices: " + "; ".join(list(options)[:40]))
     out = _call(FieldMeaning, instr, "\n".join(parts), client=client, max_tokens=2000, model=score_model())
     q = " ".join((out.question or "").split())
-    return (q or label or context[:200], out.kind)
+    return out.model_copy(update={"question": q or label or context[:200]})
 
 
 def draft_answer(question: str, job, resume_text: str, library, client=None) -> DraftAnswer:

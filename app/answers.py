@@ -64,30 +64,46 @@ def lookup(text: str, field_type: str, matcher=_default_matcher, classifier=_def
     return Lookup(row["id"], row["kind"], row["answer"], bool(row["auto"]) and row["kind"] == "short")
 
 
-def plain_question(label: str, field_type: str, options=(), context: str = "", interpreter=None) -> str:
-    """The plain question a form field asks: a remembered rewording, the label when it's already a saved question,
-    else Claude's rewording (interpreter(label, field_type, options, context) -> (question, kind)), remembered."""
+@dataclass
+class Reading:
+    question: str      # the plain question (the label when it's already clear)
+    is_question: bool  # False: placeholder/helper text, nothing to answer
+    answer_type: str   # yes_no | choice | search | date | number | text | writing | "" (unknown)
+
+
+def read_field(label: str, field_type: str, options=(), context: str = "", interpreter=None) -> Reading:
+    """What a form field asks: a remembered reading, the label when it's already a saved question, else Claude's
+    reading (interpreter(label, field_type, options, context) -> FieldMeaning, or (question, kind)), remembered."""
     raw = label.strip() or (context or "").strip()[:200]
     key = normalize(raw)
     if not key:
-        return raw
+        return Reading(raw, True, "")
     with db.db() as c:
-        row = c.execute("SELECT plain FROM question_aliases WHERE norm_raw=?", (key,)).fetchone()
+        row = c.execute("SELECT plain, is_question, answer_type FROM question_aliases WHERE norm_raw=?", (key,)).fetchone()
         if row:
-            return row["plain"]
+            return Reading(row["plain"], row["is_question"] != 0, row["answer_type"] or "")
         if label.strip() and c.execute("SELECT 1 FROM questions WHERE norm_text=?", (key,)).fetchone():
-            return raw
+            return Reading(raw, True, "")
     if interpreter is None:
-        return raw
+        return Reading(raw, True, "")
     try:
-        plain, kind = interpreter(label, field_type, list(options or []), context or "")
+        out = interpreter(label, field_type, list(options or []), context or "")
     except Exception:
-        return raw
+        return Reading(raw, True, "")
+    if isinstance(out, tuple):
+        plain, kind, is_q, atype = out[0], out[1], True, ""
+    else:
+        plain, kind, is_q, atype = out.question, out.kind, out.is_question, out.answer_type
     plain = " ".join((plain or "").split()) or raw
     with db.db() as c:
-        c.execute("INSERT OR REPLACE INTO question_aliases(norm_raw, plain, kind, updated_at) VALUES(?,?,?,?)",
-                  (key, plain, kind, db.now()))
-    return plain
+        c.execute("INSERT OR REPLACE INTO question_aliases(norm_raw, plain, kind, updated_at, is_question, answer_type) "
+                  "VALUES(?,?,?,?,?,?)", (key, plain, kind, db.now(), int(bool(is_q)), atype))
+    return Reading(plain, bool(is_q), atype or "")
+
+
+def plain_question(label: str, field_type: str, options=(), context: str = "", interpreter=None) -> str:
+    """The plain question a form field asks (see read_field)."""
+    return read_field(label, field_type, options, context, interpreter).question
 
 
 def record(question_text: str, field_type: str, answer: str, action: str, job_id: int | None,
