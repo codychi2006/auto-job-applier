@@ -355,3 +355,86 @@ def test_remembered_fills_replay_without_claude(tmp_db, monkeypatch):
     fake = Unknown(snap=GATE)
     jid, run = _profile_run(tmp_db, fake, {"email": "me@x.com"})
     assert states(run)[jid] == "done" and fake.done == [("click", "Begin", [("Your email", "me@x.com")], False)]
+
+
+# ---- learning from what C did on a paused page ----
+def test_recorder_captures_typing_and_click_across_navigation(session):
+    _open(session, "learn_gate.html")
+    session.watch_page(1)
+
+    def by_hand(ctx):
+        page = session._pages[1]
+        page.fill("#e", "me@x.com")
+        page.fill("#p", "secret-pw")
+        page.click("text=Keep going")
+        page.wait_for_timeout(1500)
+    session.call(by_hand)
+    events = session.recorded(1)
+    assert {"type": "input", "label": "Work email", "input_type": "email", "value": "me@x.com"} in events
+    assert {"type": "click", "text": "Keep going"} in events
+    assert "secret-pw" not in str(events)
+    assert session.recorded(1) == []  # read once
+
+
+def test_learn_from_maps_typing_to_profile_keys():
+    snap = _snap(buttons=["Keep going", "Submit"], inputs=[["Work email", "email"], ["Nickname", "text"]])
+    events = [{"type": "input", "label": "Work email", "input_type": "email", "value": "ME@x.com "},
+              {"type": "input", "label": "Nickname", "input_type": "text", "value": "zz"},
+              {"type": "click", "text": "Submit"}, {"type": "click", "text": "Keep going"}]
+    p = runner.learn_from(snap, events, {"email": "me@x.com", "first_name": "C"})
+    assert (p["action"], p["button"], p["fills"]) == ("click", "Keep going", [["Work email", "email"]])
+
+
+def test_learn_from_needs_a_safe_click_on_that_page():
+    snap = _snap(buttons=["Submit application", "Next"])
+    assert runner.learn_from(snap, [{"type": "click", "text": "Submit application"}], {}) is None
+    assert runner.learn_from(snap, [{"type": "click", "text": "Elsewhere"}], {}) is None
+    assert runner.learn_from(snap, [], {}) is None
+
+
+def test_learn_from_sign_in_page_is_sign_in():
+    snap = _snap(buttons=["Log on"], inputs=[["Email", "email"], ["Password", "password"]])
+    events = [{"type": "input", "label": "Password", "input_type": "password", "value": ""},
+              {"type": "click", "text": "Log on"}]
+    p = runner.learn_from(snap, events, {"email": "me@x.com"})
+    assert (p["action"], p["fills"]) == ("sign_in", [])
+
+
+EMAIL_ONLY = _snap(host="jobs.x.com", buttons=["Begin"], inputs=[["Your email", "email"]])
+
+
+class Watched(Unknown):
+    def __init__(self, events=(), **kw):
+        super().__init__(**kw)
+        self.events, self.watched = list(events), []
+
+    def watch_page(self, job_id):
+        self.watched.append(job_id)
+
+    def recorded(self, job_id):
+        out, self.events = self.events, []
+        return out
+
+
+def test_pause_watches_and_continue_learns(tmp_db, monkeypatch):
+    _claude(monkeypatch, exc=ai.AIStop("off"))
+    events = [{"type": "input", "label": "Your email", "input_type": "email", "value": "me@x.com"},
+              {"type": "click", "text": "Begin"}]
+    fake = Watched(events=events, snap=EMAIL_ONLY)
+    jid, run = _profile_run(tmp_db, fake, {"email": "me@x.com"})
+    assert states(run)[jid] == "error" and fake.watched == [jid]
+    job = dict(tmp_db.get_job(jid))
+    job["_continue"] = True
+    run.add_job(job)
+    wait_for(lambda: tmp_db.page_pattern("jobs.x.com", filler.page_fingerprint(EMAIL_ONLY)) is not None)
+    p = tmp_db.page_pattern("jobs.x.com", filler.page_fingerprint(EMAIL_ONLY))
+    assert (p["action"], p["button"], p["fills"], p["source"]) == ("click", "Begin", [["Your email", "email"]], "you")
+
+
+def test_profile_shows_fills_and_who_taught_it(tmp_db):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    tmp_db.save_page_pattern("jobs.x.com", "fp1", "continue", "click", "Begin", "Email step",
+                             fills=[["Your email", "email"]], source="you")
+    html = TestClient(app).get("/profile").text
+    assert "Types your email, then clicks “Begin”" in html and "learned from you" in html

@@ -1163,6 +1163,33 @@ def fill_by_label(page, fills) -> None:
         page.fill('[data-aja-fill="1"]', value, timeout=5000)
 
 
+RECORD_JS = r"""
+(() => {
+  if (window.__ajaRec) return;
+  window.__ajaRec = true;
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const label = el => {
+    if (el.id) { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l) return clean(l.innerText); }
+    const l = el.closest('label'); if (l) return clean(l.innerText);
+    return clean(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.name || '');
+  };
+  const send = e => { try { window.ajaRecord(e); } catch (_) {} };
+  document.addEventListener('click', ev => {
+    const el = ev.target.closest && ev.target.closest('button, a[href], [role=button], input[type=submit], input[type=button]');
+    if (!el) return;
+    const t = clean(el.tagName === 'INPUT' ? el.value : (el.innerText || el.getAttribute('aria-label'))).slice(0, 60);
+    if (t) send({type: 'click', text: t});
+  }, true);
+  document.addEventListener('change', ev => {
+    const el = ev.target;
+    if (!el || !el.matches || !el.matches('input, textarea')) return;
+    const type = el.type || 'text';
+    send({type: 'input', label: label(el).slice(0, 80), input_type: type, value: type === 'password' ? '' : (el.value || '')});
+  }, true);
+})()
+"""
+
+
 def click_and_follow(page, button: str, wait_ms: int = 20000):
     """Click the visible control with exactly this text, then see what comes like next_page does.
     Raises ValueError for a Submit-like control. Returns (outcome, page, fields)."""
@@ -1612,6 +1639,8 @@ class BrowserSession:
         self._hosts = hosts
         self._q: queue.Queue = queue.Queue()
         self._pages: dict[int, object] = {}
+        self._recs: dict[int, list] = {}  # what C did on a paused page (watch_page / recorded)
+        self._watching: set[int] = set()
         self._closed = True
         self._fatal: Exception | None = None
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -1827,6 +1856,31 @@ class BrowserSession:
                 enrich_options(page, fields)
             return outcome, fields
         return self.call(go, timeout=300)
+
+    def watch_page(self, job_id: int) -> None:
+        """While C handles a paused page in the tab: record their clicks and what they type (never passwords),
+        across page loads, until recorded() reads it."""
+        def go(ctx):
+            page = self._page(job_id)
+            self._recs[job_id] = []
+            if job_id not in self._watching:
+                self._watching.add(job_id)
+                page.expose_function("ajaRecord", lambda e: self._recs.setdefault(job_id, []).append(e))
+                page.add_init_script(RECORD_JS)
+            page.evaluate(RECORD_JS)
+        self.call(go)
+
+    def recorded(self, job_id: int) -> list[dict]:
+        """What C did in the tab since watch_page; read once."""
+        def go(ctx):
+            page = self._pages.get(job_id)
+            if page is not None and not page.is_closed():
+                try:
+                    page.wait_for_timeout(100)  # deliver events still on their way
+                except Exception:
+                    pass
+            return self._recs.pop(job_id, [])
+        return self.call(go)
 
     def debug_snapshot(self, job_id: int) -> str | None:
         """Save the job's tab, plus what the app finds on it, for C to send in when questions are missed."""

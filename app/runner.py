@@ -13,6 +13,35 @@ from .sections import entries_for, skills_for, websites_for
 
 classify_page = ai.classify_page  # module attribute so tests can stand in for Claude
 MAX_ASSISTS = 3  # assisted steps (remembered or Claude's) on unrecognized pages, per Next
+_PAUSED: dict[int, dict] = {}  # job id -> summary of the unexpected page it paused on, to learn from C's Continue
+
+
+def learn_from(snap: dict, events: list[dict], profile: dict) -> dict | None:
+    """Turn what C did on a paused page into a remembered step: the first button they pressed that was on that page
+    (never a Submit-like one), after typing Profile details (matched by value; anything else, and passwords, are
+    left out). A page with a password box becomes "sign in". None when there's nothing safe to repeat."""
+    buttons = snap.get("buttons") or []
+    types = {label: t for label, t in snap.get("inputs") or []}
+    by_value = {}
+    for key, _ in db.PROFILE_FIELDS:
+        v = _norm(profile.get(key)).lower()
+        if v and v not in by_value:
+            by_value[v] = key
+    typed, click = {}, None
+    for e in events:
+        if e.get("type") == "input" and e.get("input_type") != "password" and types.get(e.get("label")) not in (
+                None, "password"):
+            typed[e["label"]] = _norm(e.get("value")).lower()
+        elif e.get("type") == "click" and e.get("text") in buttons and not filler.is_final_text(e["text"]):
+            click = e["text"]
+            break
+    if click is None:
+        return None
+    if "password" in types.values():
+        return {"kind": "sign_in", "action": "sign_in", "button": None, "fills": [], "note": "Sign-in page"}
+    fills = [[label, by_value[v]] for label, v in typed.items() if v in by_value]
+    return {"kind": "continue", "action": "click", "button": click, "fills": fills,
+            "note": f"Learned from you: press “{click}”"}
 
 NO_FORM = ("Couldn't find the application form on the job page. Its tab is still open in the app's browser: "
            "get to the form there (or fill it in by hand), then press Continue.")
@@ -251,6 +280,8 @@ class Run:
         db.update_job(slot.job_id, prep_error=msg)
 
     def _open(self, slot: Slot, job):
+        if dict(job).get("_continue"):
+            self._learn(job["id"])
         try:
             opener = self._session().open_job
             if self._resume_path() and _takes(opener, "prefer_autofill"):  # Workday: let the resume fill the form
@@ -292,6 +323,7 @@ class Run:
         if outcome == "stuck":
             return self._fail(slot, NEXT_STUCK)
         if outcome == "unknown":
+            self._watch(job_id)
             return self._fail(slot, UNEXPECTED_PAGE + (f" Claude thinks this is: {note}" if note else ""))
         if outcome == "next":
             if filler.needs_sign_in(fields):
@@ -304,6 +336,31 @@ class Run:
             slot.note = FINAL_PAGE if outcome == "final" else None
             slot.state = "done"
             self._cond.notify_all()
+
+    def _watch(self, job_id):
+        """Pausing on an unexpected page: remember it and record what C does there, to learn from on Continue."""
+        session = self._session()
+        if not hasattr(session, "watch_page"):
+            return
+        try:
+            _PAUSED[job_id] = session.snapshot_page(job_id)
+            session.watch_page(job_id)
+        except Exception:
+            _PAUSED.pop(job_id, None)
+
+    def _learn(self, job_id):
+        """Continue after an unexpected page: save what C did there for that site and page layout."""
+        snap = _PAUSED.pop(job_id, None)
+        session = self._session()
+        if snap is None or not hasattr(session, "recorded"):
+            return
+        try:
+            step = learn_from(snap, session.recorded(job_id), self._profile() or {})
+        except Exception:
+            return
+        if step:
+            db.save_page_pattern(snap.get("host", ""), filler.page_fingerprint(snap), step["kind"], step["action"],
+                                 step["button"], step["note"], fills=step["fills"], source="you")
 
     def _assist(self, job_id):
         """On a page the app doesn't recognize: use what was decided for this site and layout before (by Claude or
