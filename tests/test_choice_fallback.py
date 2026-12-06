@@ -115,3 +115,10 @@ def test_plan_fill_unlabelled_with_context_is_asked():
               F("input[name=x]", "x", "text", labelled=False)]
     plan = filler.plan_fill(fields, {}, lambda l, t: L(None, "short", None, False))
     assert [q.no_memory for q in plan.questions] == [False, True]
+
+
+def test_fit_lookup_checkbox_group_uses_picker_per_item():
+    q = Q(F("#u", "Updates", "checkbox_group", options=["Events", "Internship / Job Openings"]),
+          L(1, "short", "Events; Jobs", True))
+    filler.fit_lookup(q, picker=lambda question, answer, options: "Internship / Job Openings" if answer == "Jobs" else None)
+    assert (q.lookup.answer, q.fitted_from) == ("Events; Internship / Job Openings", "Events; Jobs")

@@ -46,6 +46,18 @@ def _when(iso: str | None) -> str:
 templates.env.filters["when"] = _when
 
 
+def _iso_date(answer, month_only=False, parts=""):
+    """A saved date answer as the review page's date box wants it ("2027-05-15", or "2027-05" for month boxes)."""
+    from .filler import parse_date
+    day, month, year = parse_date(answer or "", parts or "MDY")
+    if not year:
+        return ""
+    return f"{year:04d}-{month or 1:02d}" if month_only else f"{year:04d}-{month or 1:02d}-{day or 1:02d}"
+
+
+templates.env.filters["iso_date"] = _iso_date
+
+
 # ---- background work ----
 TASKS: dict[str, dict] = {}
 LIBRARY_DRAFTS: dict[int, list] = {}
@@ -481,7 +493,8 @@ def review_form(request: Request, job_id: int):
 
 @app.post("/review/{job_id}")
 async def review_save(request: Request, job_id: int):
-    form = dict(await request.form())
+    raw = await request.form()
+    form = {k: "; ".join(str(v) for v in raw.getlist(k)) if k.startswith("a_") else raw[k] for k in raw.keys()}  # ticked boxes of a group
     run = runner.current()
     slot = run.slot(job_id) if run else None
     if slot is None or slot.state != "ready":
