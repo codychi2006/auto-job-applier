@@ -1190,6 +1190,37 @@ RECORD_JS = r"""
 """
 
 
+CAPTCHA_JS = r"""
+() => {
+  // A CAPTCHA C has to solve: a visible challenge frame or widget. Invisible reCAPTCHA (v3 badge) doesn't count.
+  const big = el => { const r = el.getBoundingClientRect(); return r.width >= 60 && r.height >= 60; };
+  const shown = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const src = /recaptcha|hcaptcha|challenges\.cloudflare\.com|turnstile|arkoselabs|funcaptcha/i;
+  for (const f of document.querySelectorAll('iframe')) {
+    const s = f.src || '';
+    if (!src.test(s) || /size=invisible/i.test(s) || f.closest('.grecaptcha-badge')) continue;
+    if (big(f) && getComputedStyle(f).visibility !== 'hidden') return true;
+  }
+  for (const el of document.querySelectorAll('.g-recaptcha, .h-captcha, .cf-turnstile, #px-captcha')) {
+    if (el.getAttribute('data-size') === 'invisible' || el.closest('.grecaptcha-badge')) continue;
+    if (shown(el)) return true;
+  }
+  return false;
+}
+"""
+
+
+def has_captcha(page) -> bool:
+    """A CAPTCHA is showing in the tab (the app never solves one: C does)."""
+    try:
+        if page.evaluate(CAPTCHA_JS):
+            return True
+        return any(f.evaluate(CAPTCHA_JS) for f in page.frames[1:] if not f.is_detached()
+                   and not re.search(r"recaptcha|hcaptcha|cloudflare|arkose", f.url or "", re.I))
+    except Exception:
+        return False
+
+
 def click_and_follow(page, button: str, wait_ms: int = 20000):
     """Click the visible control with exactly this text, then see what comes like next_page does.
     Raises ValueError for a Submit-like control. Returns (outcome, page, fields)."""
@@ -1856,6 +1887,13 @@ class BrowserSession:
                 enrich_options(page, fields)
             return outcome, fields
         return self.call(go, timeout=300)
+
+    def captcha_shown(self, job_id: int) -> bool:
+        return self.call(lambda ctx: has_captcha(self._page(job_id)))
+
+    def show_tab(self, job_id: int) -> None:
+        """Bring the job's tab to the front, for C to solve what's there."""
+        self.call(lambda ctx: self._page(job_id).bring_to_front())
 
     def watch_page(self, job_id: int) -> None:
         """While C handles a paused page in the tab: record their clicks and what they type (never passwords),
