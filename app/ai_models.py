@@ -108,3 +108,12 @@ class AiTone(BaseModel):
     level: Literal["low", "medium", "high"]
     why: str
     flags: list[ToneFlag]
+
+
+class ChoicePick(BaseModel):
+    choice: str | None
+
+
+class FieldMeaning(BaseModel):
+    question: str
+    kind: Literal["short", "writing"]

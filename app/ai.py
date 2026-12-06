@@ -4,7 +4,7 @@ import threading
 
 from . import db, resumeskills
 from .ai_models import (BatchScores, ConnectionCheck, ResumeSummary, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
-                        QuestionMatch, ResumeFeedback, AiTone)
+                        QuestionMatch, ResumeFeedback, AiTone, ChoicePick, FieldMeaning)
 from .config import MODEL
 
 ALLOWED_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
@@ -358,6 +358,40 @@ def match_question(text: str, candidates, client=None) -> int | None:
                 model=score_model())
     ids = {c["id"] for c in candidates}
     return out.match_id if out.match_id in ids else None
+
+
+def pick_choice(question: str, answer: str, options, client=None, strict: bool = False) -> str | None:
+    """The form choice that means the same as answer, or None. Never a choice that isn't in the list."""
+    options = [o for o in options if o and o.strip()]
+    if not options or not (answer or "").strip():
+        return None
+    instr = ("A job application asks a question with fixed choices. Given the candidate's intended answer, return the "
+             "one choice, copied exactly, that says the same thing (\"3.85\" -> a GPA range that contains it; \"Yes\" "
+             "-> \"Yes, I understand\"; \"B.S.\" -> \"Bachelor's Degree\"). If no choice clearly means the same, "
+             "return null. Never guess.")
+    if strict:
+        instr += (" Only the same thing under another name counts: a related but different item (Java vs JavaScript, "
+                  "C vs C++) is a different answer, so return null.")
+    listing = "\n".join(f"- {o}" for o in options)
+    out = _call(ChoicePick, instr, f"Question: {question}\nIntended answer: {answer}\n\nChoices:\n{listing}",
+                client=client, max_tokens=2000, model=score_model())
+    want = " ".join((out.choice or "").split()).lower()
+    return next((o for o in options if " ".join(o.split()).lower() == want), None) if want else None
+
+
+def interpret_field(label: str, field_type: str, options, context: str, client=None) -> tuple[str, str]:
+    """(plain question, kind) for a form field whose label is missing, vague or oddly worded."""
+    instr = ("Rewrite a job-application form field as one plain, self-contained question the candidate can answer, "
+             "keeping its exact meaning. Use the label, the text near the field and its choices. If the label is "
+             "already a clear question, return it unchanged. kind is 'writing' only for a paragraph answer.")
+    parts = [f"Label: {label or '(none)'}", f"Input type: {field_type}"]
+    if context:
+        parts.append(f"Text near the field: {context}")
+    if options:
+        parts.append("Choices: " + "; ".join(list(options)[:40]))
+    out = _call(FieldMeaning, instr, "\n".join(parts), client=client, max_tokens=2000, model=score_model())
+    q = " ".join((out.question or "").split())
+    return (q or label or context[:200], out.kind)
 
 
 def draft_answer(question: str, job, resume_text: str, library, client=None) -> DraftAnswer:
