@@ -102,6 +102,8 @@ class Slot:
     sections: object = None   # SectionReport for this page's Education / Work Experience, or None
     extras: set = dfield(default_factory=set)  # library project/leadership ids C ticked to add as jobs
     missed: list = dfield(default_factory=list)      # questions Claude saw on this page that the scan didn't find
+    fields: list = dfield(default_factory=list)      # what the last scan of this page found
+    recheck_note: str | None = None                  # what "Check this page again" did, for Review
     missed_all: list = dfield(default_factory=list)  # the same, for every page of this application
     learned: list = dfield(default_factory=list)     # of this page's misses, those remembered for the site
 
@@ -208,10 +210,9 @@ class Run:
             return found
 
     def recheck(self, job_id) -> None:
-        """Review's "Check this page again": scan the tab again and have Claude re-read every field, replacing the
-        saved readings, so a fixed reading is used on its own next time. The form comes back to Review when done."""
-        if self._no_ai or self._interpret is None:
-            raise NotReady("Claude isn't available right now, so the page can't be checked again.")
+        """Review's "Check this page again". First the normal retry: scan the tab again and plan it like a fresh page
+        (saved readings and answers; Claude only for wordings never seen). Only when that finds the page unchanged
+        does Claude re-read every field, replacing the saved readings so the fix is used on its own next time."""
         with self._cond:
             slot = next((s for s in self._slots if s.job_id == job_id), None)
             if slot is None or slot.state != "ready":
@@ -223,6 +224,20 @@ class Run:
             with self._cond:
                 slot.state = "ready"
             raise NotReady(f"Couldn't read the tab again: {e}")
+        sig = lambda fs: sorted((f.selector, f.field_type, f.label, tuple(f.options or ())) for f in fs)
+        before = {f.selector for f in slot.fields}
+        if sig(fields) != sig(slot.fields):
+            new = len([f for f in fields if f.selector not in before])
+            slot.recheck_note = (f"Found {new} new question{'s' if new != 1 else ''} on a normal retry." if new
+                                 else "The page changed since the last scan; it was read again the normal way.")
+            return self._plan(slot, fields)
+        if self._no_ai or self._interpret is None:
+            slot.recheck_note = "Nothing new on a normal retry, and Claude isn't available to re-read the page."
+            with self._cond:
+                slot.state = "ready"
+                self._cond.notify_all()
+            return
+        slot.recheck_note = "Nothing new on a normal retry, so Claude re-read the page."
         self._plan(slot, fields, force=True)
 
     def drop(self, job_id) -> None:
@@ -517,7 +532,7 @@ class Run:
 
     def _plan(self, slot: Slot, fields, force: bool = False):
         plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None)
-        slot.plan = plan
+        slot.plan, slot.fields = plan, list(fields)
         pending = [q for q in plan.questions if not q.no_memory]
         check = self._checks_missed()
         with self._cond:

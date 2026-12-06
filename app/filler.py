@@ -2070,10 +2070,10 @@ class BrowserSession:
         return self.call(go)
 
     def rescan(self, job_id: int) -> list:
-        """The job's tab's fields as they are now, dropdown choices included."""
+        """The job's tab's fields once the page stops changing, dropdown choices included."""
         def go(ctx):
             page = self._page(job_id)
-            return enrich_options(page, scan_form_anywhere(page))
+            return enrich_options(page, wait_until_stable(page, scan_form_anywhere(page)))  # late pieces too
         return self.call(go, timeout=300)
 
     def read_job(self, job_id: int, fields: list) -> dict:
