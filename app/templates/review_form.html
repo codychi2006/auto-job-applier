@@ -28,7 +28,8 @@
 </fieldset>{% endif %}
 <button class="primary">Save and fill</button>
 <button formaction="/review/{{ job.id }}/drop" formnovalidate>Drop this form</button>
-<button formaction="/review/{{ job.id }}/recheck" formnovalidate title="Scans the page again and has Claude re-read every question (what it is, and what kind of answer). The new reading is saved, so this site's wording is read right next time without Claude.">Wrong or missing questions? Check this page again</button>
+{% if slot.recheck_note %}<p><small><b>Checked again:</b> {{ slot.recheck_note }}</small></p>{% endif %}
+<button formaction="/review/{{ job.id }}/recheck" formnovalidate title="First tries again the normal way: scans the page and reads it like a fresh one. If nothing changed, Claude re-reads every question (what it is, and what kind of answer), and the new reading is saved so this site's wording is read right next time without Claude.">Wrong or missing questions? Check this page again</button>
 <button formaction="/review/{{ job.id }}/snapshot" formnovalidate title="Saves this page and what the app found on it, so missed questions can be fixed">Questions missing? Save page for debugging</button> <small>(records nothing; frees the slot)</small>
 <p><small>Nothing is submitted. Check the tab in the browser window and press Submit yourself.</small></p>
 </form>

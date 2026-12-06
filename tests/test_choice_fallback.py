@@ -129,3 +129,10 @@ def test_scan_skips_react_select_required_input(session):
     assert sorted((x.label, x.field_type) for x in f.values()) == [
         ("GitHub Profile", "text"), ("Preferred coding language", "combobox"),
         ("Will you require visa sponsorship?", "combobox")]
+
+
+def test_rescan_waits_for_a_page_drawn_in_pieces(session):
+    _, pg = _open(session, "generic.html")
+    session.call(lambda ctx: pg().goto((FORMS / "progressive.html").as_uri()))
+    labels = {f.label for f in session.rescan(7)}
+    assert {"Given Name(s)", "Previously employed here?", "Phone Number"} <= labels
