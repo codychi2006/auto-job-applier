@@ -435,7 +435,8 @@ TELL_INSTRUCTIONS = (
     "its exact label from the Inputs list or the Questions list; profile_key when it is one of the given Profile "
     "keys, else value); 'tick' a checkbox (target: its exact label from Inputs); 'choose' an answer to a question "
     "(target: the exact question from the Questions list; value: one of its choices); 'upload_resume' into a file "
-    "box (target: its label from Inputs). Use only what is on the page. Never click a button that submits, "
+    "box (target: its label from Inputs). Use only what is on the page; after a click, later steps may name a box or "
+    "button that the click brings up, when the instruction says what it is. Never click a button that submits, "
     "applies, sends, finishes or completes the application, and never type into a password box. Return no steps "
     "when the instruction can't be done with these. note: one short line saying what the steps do, or why "
     "nothing can be done.")

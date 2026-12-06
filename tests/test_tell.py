@@ -299,3 +299,13 @@ def test_later_links_to_tell_claude_for_a_paused_page(client, tmp_db, monkeypatc
     assert f'href="/review/{jid}">Tell Claude what to do' in client.get("/review").text
     r = client.get(f"/review/{jid}")
     assert f'action="/review/{jid}/tell"' in r.text and "Continue" in r.text
+
+
+def test_steps_after_a_click_may_target_the_page_it_opens():
+    got, err = chk({"do": "click", "target": "Autofill with Resume"}, {"do": "upload_resume", "target": "Upload"},
+                   {"do": "type", "target": "Referral code", "value": "abc"})
+    assert err is None and [s["do"] for s in got] == ["click", "upload_resume", "type"]
+    got, err = chk({"do": "click", "target": "Autofill with Resume"}, {"do": "click", "target": "Submit"})
+    assert got == [] and "Submit" in err
+    got, err = chk({"do": "click", "target": "Autofill with Resume"}, {"do": "type", "target": "Password", "value": "x"})
+    assert got == [] and "password" in err.lower()
