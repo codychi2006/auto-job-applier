@@ -543,13 +543,20 @@ def profile_page(request: Request):
                 models=ai.ALLOWED_MODELS, score_model=ai.score_model(), writing_model=ai.writing_model(),
                 backend=ai.backend_name(), site_login_email=db.get_setting("site_login_email", ""),
                 site_login_saved=bool(db.get_setting("site_login_password", "")), site_accounts=db.site_accounts(),
-                page_patterns=db.page_patterns())
+                page_patterns=db.page_patterns(), question_rules=db.question_rules())
 
 
 @app.post("/page-patterns/forget")
 async def forget_page_pattern(request: Request):
     form = await request.form()
     db.forget_page_pattern(str(form.get("host", "")), str(form.get("fingerprint", "")))
+    return back("/profile")
+
+
+@app.post("/question-rules/forget")
+async def forget_question_rule(request: Request):
+    form = await request.form()
+    db.forget_question_rule(str(form.get("host", "")), str(form.get("question", "")))
     return back("/profile")
 
 

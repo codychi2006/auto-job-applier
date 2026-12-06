@@ -134,3 +134,13 @@ class PageVerdict(BaseModel):
     button: str | None = None
     note: str
     fills: list[PageFill] = []
+
+
+class MissedQuestion(BaseModel):
+    question: str
+    required: bool
+
+
+class MissedQuestions(BaseModel):
+    """Questions on an application page that the app's scan didn't find."""
+    questions: list[MissedQuestion]
