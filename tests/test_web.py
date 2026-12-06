@@ -327,3 +327,23 @@ def test_review_shows_skills_added_and_missing(client, tmp_db):
     run.slot(ids[0]).sections = SectionReport(kinds=["skills"], skills_added=["Java", "SQL"], skills_missing=["Rust"])
     html = wait_review(client, ids[0]).text
     assert "Skills added: Java, SQL" in html and "Rust" in html
+
+
+def test_review_checkbox_group_and_date_questions(client, tmp_db, monkeypatch):
+    from app import answers, filler
+    from app.filler import Field, FillPlan, PlanQuestion
+    _no_ai(monkeypatch)
+    tmp_db.upsert_job(make_job())
+    jid = tmp_db.list_jobs()[0]["id"]
+    fields = [Field("#reloc", "Are you interested in relocating? If so, where?", "checkbox_group", True,
+                    ["Atlanta, GA", "Seattle, WA", "Remote"]),
+              Field("#d", "When are you available to start?", "date_parts", True, parts="DMY")]
+    fake = FakeSession(FillPlan(questions=[PlanQuestion(f, None) for f in fields]))
+    monkeypatch.setattr(filler, "session", lambda: fake)
+    client.post(f"/jobs/{jid}/prepare")
+    r = wait_review(client, jid)
+    assert r.text.count(f'type="checkbox" name="a_{jid}_0"') == 3 and f'type="date" name="a_{jid}_1"' in r.text
+    client.post(f"/review/{jid}", data={f"a_{jid}_0": ["Atlanta, GA", "Remote"], f"a_{jid}_1": "2027-05-15"})
+    assert fake.filled[0][1] == {"#reloc": "Atlanta, GA; Remote", "#d": "2027-05-15"}
+    saved = {q["text"]: q["answer"] for q in answers.list_short()}
+    assert saved["Are you interested in relocating? If so, where?"] == "Atlanta, GA; Remote"

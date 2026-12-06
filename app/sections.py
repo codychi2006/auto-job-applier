@@ -413,7 +413,7 @@ def _date_text(month, year, typ) -> str:
 
 def _fill_block(page, kind: str, i: int, fields: dict, e: Entry, problems: list) -> None:
     """Fill the block's empty fields from the entry. Filled fields are never touched."""
-    from .filler import ChoiceNotFound, Field, _choose, degree_candidates
+    from .filler import ChoiceNotFound, Field, _choose, degree_candidates, type_into
     sel = lambda k: f'[data-aja-f="{kind}-{i}-{k}"]'
     for key, f in fields.items():
         if f["value"]:
@@ -428,9 +428,9 @@ def _fill_block(page, kind: str, i: int, fields: dict, e: Entry, problems: list)
                     continue
                 if key.endswith("_m"):
                     if month:
-                        page.fill(sel(key), f"{month:02d}", timeout=3000)
+                        type_into(page, sel(key), f"{month:02d}")  # Workday throws away pasted dates
                 elif key.endswith("_y"):
-                    page.fill(sel(key), str(year), timeout=3000)
+                    type_into(page, sel(key), str(year))
                 else:
                     page.fill(sel(key), _date_text(month, year, f["type"]), timeout=3000)
                 continue

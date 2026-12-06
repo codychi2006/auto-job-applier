@@ -354,3 +354,24 @@ def test_section_found_but_library_empty_says_so(page):
     report = sections.fill_sections(page, [], [], None, None)
     assert any("Education" in n and "Library" in n for n in report.notes)
     assert any("Work Experience" in n for n in report.notes)
+
+
+CONTROLLED_DATES = """
+// Like Workday's date sections: only typed digits stick, a pasted value is thrown away.
+document.addEventListener('keydown', e => {
+  const el = e.target;
+  if (!el.matches || !el.matches('[data-automation-id^="dateSection"]')) return;
+  if (/^\\d$/.test(e.key)) { e.preventDefault(); el._v = ((el._v || '') + e.key).slice(/Year/.test(el.dataset.automationId) ? -4 : -2); el.value = el._v; }
+}, true);
+document.addEventListener('input', e => {
+  const el = e.target;
+  if (el.matches && el.matches('[data-automation-id^="dateSection"]')) el.value = el._v || '';
+}, true);
+"""
+
+
+def test_workday_dates_are_typed_not_pasted(page):
+    page.add_init_script(CONTROLLED_DATES)
+    _open(page, "workday_myexp.html")
+    sections.fill_sections(page, [], WD_JOB)
+    assert _vals(page, ["startDatem-1", "startDatey-1", "endDatem-1", "endDatey-1"]) == ["06", "2024", "08", "2024"]
