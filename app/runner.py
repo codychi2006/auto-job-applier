@@ -358,7 +358,13 @@ class Run:
 
         def run_one(q):
             try:
-                q.ask = self._ask(q.field)
+                reading = self._read(q.field)
+                q.ask = reading.question if reading.question and reading.question != q.field.label else ""
+                q.answer_type = reading.answer_type
+                if not reading.is_question:  # placeholder/helper text: never asked, saved or filled
+                    q.not_question = q.no_memory = True
+                    q.lookup = answers.Lookup(None, "short", None, False)
+                    return
                 q.lookup = self._lookup_one(q.text, q.field.field_type)
                 self._fit(q)
             finally:
@@ -376,8 +382,8 @@ class Run:
         if not self.notice:
             self.notice = f"{e} Continuing without Claude: only exact matches from your saved answers are used."
 
-    def _ask(self, f) -> str:
-        """The plain question for an odd field (remembered per wording), or "" when its label already says it."""
+    def _read(self, f) -> "answers.Reading":
+        """What the field asks (remembered per wording): plain question, whether it's a question, answer type."""
         def interpret(*a):
             try:
                 return self._interpret(*a)
@@ -386,10 +392,14 @@ class Run:
                 raise
         use = None if (self._no_ai or self._interpret is None) else interpret
         try:
-            plain = answers.plain_question(f.label if f.labelled else "", f.field_type, f.options, f.context,
-                                           interpreter=use)
+            return answers.read_field(f.label if f.labelled else "", f.field_type, f.options, f.context,
+                                      interpreter=use)
         except Exception:
-            return ""
+            return answers.Reading(f.label, True, "")
+
+    def _ask(self, f) -> str:
+        """The plain question for an odd field, or "" when its label already says it."""
+        plain = self._read(f).question
         return plain if plain and plain != f.label else ""
 
     def _pick(self, question, answer, options):
@@ -487,7 +497,7 @@ class Run:
         if plan is None or plan.manual or slot.problems or slot.sections is not None:
             return False  # Education / Work Experience entries wait for C (they may tick extras to add)
         return all(not q.no_memory and q.lookup is not None and q.lookup.auto and q.lookup.answer
-                   for q in plan.questions if q.field.required)
+                   for q in plan.questions if q.field.required and not q.not_question)
 
     # ---- review ----
     def save_review(self, job_id: int, form: dict, cover_path=None) -> None:

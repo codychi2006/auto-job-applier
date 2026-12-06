@@ -268,3 +268,14 @@ def test_learn_step_records_under_plain_question(tmp_db):
     got = answers.lookup("Do you understand you can apply for one role?", "text",
                          matcher=lambda *a: None, classifier=answers.rule_kind)
     assert got.answer == "Yes"
+
+
+def test_remembered_not_a_question_is_dropped_onsite(tmp_db):
+    from app import answers, filler, onsite
+    from app.ai_models import FieldMeaning
+    answers.read_field("", "text", [], "Select...",
+                       interpreter=lambda *a: FieldMeaning(question="Which?", kind="short", is_question=False))
+    helper = filler.PlanQuestion(filler.Field("#h", "q9", "text", labelled=False, context="Select..."), None)
+    real = filler.PlanQuestion(filler.Field("#r", "Visa?", "text"), None)
+    assert onsite.read_questions([helper, real]) == [real]
+    assert helper.not_question and helper.no_memory

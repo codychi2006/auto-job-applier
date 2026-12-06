@@ -222,6 +222,8 @@ class PlanQuestion:
     no_memory: bool = False  # unlabelled field: never saved or auto-filled
     ask: str = ""            # the plain question Claude made of an odd label (shown on Review, saved under)
     fitted_from: str | None = None  # the saved answer, when it was fitted onto one of this form's choices
+    not_question: bool = False  # Claude: placeholder/helper text, nothing to answer (left off Review)
+    answer_type: str = ""    # Claude: yes_no | choice | search | date | number | text | writing ("" unknown)
 
     @property
     def text(self) -> str:
