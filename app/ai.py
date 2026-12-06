@@ -325,7 +325,8 @@ def ai_tone(resume_text: str, client=None) -> AiTone:
 # ---- experience library extraction ----
 def extract_library(resume_text: str, client=None) -> ExtractedLibrary:
     instr = ("Split this resume into separate experience entries (each job, project, education entry, leadership role; "
-             "group skills into one 'skill' entry). Copy bullets verbatim. Use '' for unknown fields.")
+             "group skills into one 'skill' entry). Copy bullets verbatim. For education entries also give degree "
+             "(e.g. 'B.S.'), field_of_study and gpa; for work entries give location. Use '' for unknown fields.")
     return _call(ExtractedLibrary, instr, resume_text, client=client)
 
 

@@ -1,0 +1,155 @@
+"""Education and Work Experience sections: helpers (pure) and filling (browser)."""
+import pytest
+
+from app import sections
+
+
+@pytest.mark.parametrize("text,want", [
+    ("May 2026", (5, 2026, False)), ("05/2026", (5, 2026, False)), ("2026-05", (5, 2026, False)),
+    ("2026", (None, 2026, False)), ("Present", (None, None, True)), ("Expected May 2027", (5, 2027, False)),
+    ("", (None, None, False)), ("Sept. 2023", (9, 2023, False)), ("current", (None, None, True)),
+])
+def test_parse_month_year(text, want):
+    assert sections.parse_month_year(text) == want
+
+
+@pytest.mark.parametrize("title,want", [
+    ("B.S. Computer Science", ("B.S.", "Computer Science")),
+    ("Bachelor of Science in Computer Science", ("Bachelor of Science", "Computer Science")),
+    ("Ph.D., Physics", ("Ph.D.", "Physics")),
+    ("Computer Science", ("", "Computer Science")),
+    ("BA in Economics", ("BA", "Economics")),
+])
+def test_split_degree(title, want):
+    assert sections.split_degree(title) == want
+
+
+def test_match_close_wording():
+    assert sections.similarity("Software Eng. Intern Acme", "Software Engineering Intern Acme Corp") >= 0.6
+    assert sections.similarity("Barista Starbucks", "Software Engineering Intern Acme") < 0.6
+    assert sections.similarity("", "anything") == 0
+
+
+def _e(i, kind, title, org="", start="", end="", bullets="", on=1, **kw):
+    return {"id": i, "kind": kind, "title": title, "org": org, "start": start, "end": end, "bullets": bullets,
+            "skills": "", "on_resume": on, "degree": "", "field_of_study": "", "gpa": "", "location": "", **kw}
+
+
+def test_entries_for():
+    exps = [_e(1, "education", "B.S. Computer Science", "Stony Brook University", "Aug 2023", "May 2027", gpa="3.8"),
+            _e(2, "education", "M.S. Data Science", "SBU", degree="Master of Science", field_of_study="Data Science"),
+            _e(3, "work", "Software Intern", "Acme", "Jun 2025", "Present", "Built x\nShipped y", location="NYC"),
+            _e(4, "work", "Old job", "Gone", on=0),
+            _e(5, "project", "Job applier", ""),
+            _e(6, "leadership", "President", "", ),
+            _e(7, "skill", "Python")]
+    edu, work, offer = sections.entries_for(exps, extras=set())
+    assert [e.values["degree"] for e in edu] == ["B.S.", "Master of Science"]
+    assert edu[0].values == {"school": "Stony Brook University", "degree": "B.S.", "field": "Computer Science",
+                             "gpa": "3.8", "start": "Aug 2023", "end": "May 2027"}
+    assert [e.values["title"] for e in work] == ["Software Intern"]
+    assert work[0].present and work[0].values["description"] == "Built x\nShipped y"
+    assert work[0].values["location"] == "NYC"
+    assert [o["id"] for o in offer] == [5, 6]
+    _, work2, _ = sections.entries_for(exps, extras={5, 6})
+    proj, lead = work2[1], work2[2]
+    assert proj.values["company"] == "Personal Project" and proj.note and "Personal Project" in proj.note
+    assert lead.values["company"] == "President" and lead.note
+
+
+# ---- browser ----
+import shutil
+from pathlib import Path
+
+FORMS = Path(__file__).parent / "fixtures" / "forms"
+EXE = shutil.which("google-chrome") or shutil.which("chromium")
+
+
+@pytest.fixture(scope="module")
+def browser():
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        b = p.chromium.launch(headless=True, **({"executable_path": EXE} if EXE else {}))
+        yield b
+        b.close()
+
+
+@pytest.fixture
+def page(browser):
+    pg = browser.new_page()
+    yield pg
+    pg.close()
+
+
+def _open(page, name="sections.html", frag=""):
+    page.goto((FORMS / name).as_uri() + frag)
+    page.wait_for_timeout(200)
+
+
+EDU = [sections.Entry("education", {"school": "Stony Brook University", "degree": "B.S.", "field": "Computer Science",
+                                    "gpa": "3.8", "start": "2023", "end": "May 2027"}, label="B.S. CS, SBU"),
+       sections.Entry("education", {"school": "SBU", "degree": "Master of Science", "field": "Data Science",
+                                    "gpa": "", "start": "2027", "end": "2028"}, label="M.S. DS, SBU")]
+JOBS = [sections.Entry("work", {"title": "Software Engineering Intern", "company": "Acme Corp", "location": "NYC",
+                                "start": "Jun 2025", "end": "Aug 2025", "description": "Built x\nShipped y"},
+                       label="Software Engineering Intern, Acme Corp"),
+        sections.Entry("work", {"title": "TA", "company": "SBU", "location": "", "start": "Jan 2026", "end": "Present",
+                                "description": ""}, present=True, label="TA, SBU")]
+
+
+def _vals(page, ids):
+    return page.evaluate("ids => ids.map(i => { const e = document.getElementById(i); "
+                         "return e.type === 'checkbox' ? e.checked : (e.value !== undefined && e.tagName !== 'BUTTON' ? e.value : e.innerText); })", ids)
+
+
+def test_fills_two_degrees_two_jobs(page):
+    _open(page)
+    report = sections.fill_sections(page, EDU, JOBS)
+    assert page.evaluate("() => [document.querySelectorAll('#wb .blk').length, document.querySelectorAll('#eb .blk').length]") == [2, 2]
+    assert _vals(page, ["jt-1", "co-1", "lo-1", "startDatem-1", "startDatey-1", "endDatem-1", "endDatey-1", "de-1"]) == \
+        ["Software Engineering Intern", "Acme Corp", "NYC", "06", "2025", "08", "2025", "Built x\nShipped y"]
+    assert _vals(page, ["sc-1", "dg-1", "fs-1", "gp-1", "firstYearAttendedy-1", "lastYearAttendedy-1"]) == \
+        ["Stony Brook University", "Bachelor's Degree", "Computer Science", "3.8", "2023", "2027"]
+    assert _vals(page, ["dg-2", "gp-2"]) == ["Master's Degree", ""]  # no GPA in the library: left empty
+    assert len(report.filled) == 4 and report.problems == []
+
+
+def test_present_job(page):
+    _open(page)
+    sections.fill_sections(page, [], JOBS)
+    assert _vals(page, ["cw-2", "endDatem-2", "endDatey-2", "startDatey-2"]) == [True, "", "", "2026"]
+
+
+def test_fixes_matched_block(page):
+    _open(page, frag="#prefilled")
+    report = sections.fill_sections(page, [], JOBS)
+    assert page.evaluate("() => document.querySelectorAll('#wb .blk').length") == 2
+    assert _vals(page, ["jt-1", "startDatey-1", "de-1"]) == ["Software Eng. Intern", "2025", "Built x\nShipped y"]
+    assert report.fixed == ["Software Engineering Intern, Acme Corp"]
+
+
+def test_unmatched_block_reported(page):
+    _open(page, frag="#barista")
+    report = sections.fill_sections(page, [], JOBS[:1])
+    assert _vals(page, ["jt-1", "co-1", "jt-2"]) == ["Barista", "Cafe", "Software Engineering Intern"]
+    assert report.unmatched == ["Barista, Cafe"]
+
+
+def test_refill_adds_nothing(page):
+    _open(page)
+    sections.fill_sections(page, EDU, JOBS)
+    adds = page.evaluate("() => window.ADDS")
+    again = sections.fill_sections(page, EDU, JOBS)
+    assert page.evaluate("() => window.ADDS") == adds and again.filled == [] and again.unmatched == []
+
+
+def test_no_sections_noop(page):
+    _open(page, "greenhouse.html")
+    report = sections.fill_sections(page, EDU, JOBS)
+    assert report == sections.SectionReport()
+
+
+def test_tag_sections_marks_fields(page):
+    _open(page, frag="#prefilled")
+    sections.tag_sections(page)
+    assert page.evaluate("() => document.getElementById('jt-1').dataset.ajaSection") == "work"

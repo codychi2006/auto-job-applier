@@ -7,6 +7,7 @@
 {% for d in items %}{% set i = loop.index0 %}<div class="q"><label><input type="checkbox" name="keep_{{i}}" checked> Keep</label>
 <select name="kind_{{i}}">{% for k in ['work','project','education','leadership','skill'] %}<option {{'selected' if k==d.kind}}>{{k}}</option>{% endfor %}</select>
 <input name="title_{{i}}" value="{{d.title}}"><input name="org_{{i}}" value="{{d.org}}"><input name="start_{{i}}" value="{{d.start}}" size="8"><input name="end_{{i}}" value="{{d.end}}" size="8">
+<input name="degree_{{i}}" value="{{d.degree or ''}}" placeholder="Degree" size="8"><input name="field_of_study_{{i}}" value="{{d.field_of_study or ''}}" placeholder="Field of study"><input name="gpa_{{i}}" value="{{d.gpa or ''}}" placeholder="GPA" size="4"><input name="location_{{i}}" value="{{d.location or ''}}" placeholder="Location">
 <textarea name="bullets_{{i}}" rows="3">{{ d.bullets|join('\n') }}</textarea><input name="skills_{{i}}" value="{{ d.skills|join(', ') }}"></div>{% endfor %}
 <button class="primary">Save to library</button></form>{% endfor %}
 <form method="post" class="card stack"><h3>{{ 'Edit' if editing else 'Add' }} experience</h3>
@@ -15,6 +16,7 @@
 <input name="title" placeholder="Title / role" value="{{ editing.title if editing else '' }}" required>
 <input name="org" placeholder="Organization" value="{{ editing.org if editing else '' }}">
 <div class="row"><input name="start" placeholder="Start" value="{{ editing.start if editing else '' }}"><input name="end" placeholder="End" value="{{ editing.end if editing else '' }}"></div>
+<div class="row"><input name="degree" placeholder="Degree (education)" value="{{ editing.degree or '' if editing else '' }}"><input name="field_of_study" placeholder="Field of study (education)" value="{{ editing.field_of_study or '' if editing else '' }}"><input name="gpa" placeholder="GPA (education)" size="6" value="{{ editing.gpa or '' if editing else '' }}"><input name="location" placeholder="Location (work)" value="{{ editing.location or '' if editing else '' }}"></div>
 <textarea name="bullets" rows="4" placeholder="One bullet per line">{{ editing.bullets if editing else '' }}</textarea>
 <input name="skills" placeholder="Skills, comma separated" value="{{ editing.skills if editing else '' }}">
 <label><input type="checkbox" name="on_resume" {{ 'checked' if editing and editing.on_resume }}> On my current resume</label>

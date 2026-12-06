@@ -150,3 +150,18 @@ def test_debug_snapshot_saves_page_and_fields(session, tmp_path, monkeypatch):
     path = session.debug_snapshot(1)
     from pathlib import Path
     assert Path(path).exists() and Path(path).with_suffix(".fields.json").read_text().count('"label"') >= 5
+
+
+def _open_phone(session):
+    job = {"id": 2, "url": (FORMS / "phone_saved.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
+    return {f.label: f for f in session.open_job(job)}
+
+
+def test_saved_phone_code_chip_not_read_as_a_choice(session):
+    fields = _open_phone(session)
+    assert fields["Phone Device Type"].options == ["Mobile", "Home"]
+
+
+def test_saved_phone_code_left_alone(session):
+    fields = _open_phone(session)
+    assert "Country Phone Code" not in fields  # already answered on the site: never retyped

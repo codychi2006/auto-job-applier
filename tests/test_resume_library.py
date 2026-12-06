@@ -252,3 +252,44 @@ def test_resumes_page_shows_replaced_note(web, tmp_db):
     page = client.get(r.headers["location"]).text
     assert "Replaced a.txt with a_fixed.txt" in page  # one-time banner
     assert "was a.txt" in page                        # lasting note in the table
+
+
+def test_library_keeps_education_fields(tmp_db):
+    rid = tmp_db.add_resume("a.pdf", "/x/a", "t")
+    tmp_db.replace_resume_experiences(rid, [
+        _exp("B.S. Computer Science", kind="education", org="SBU", degree="B.S.", field_of_study="Computer Science",
+             gpa="3.8"),
+        _exp("Intern", org="Acme", location="New York, NY"),
+        _exp("Old draft")])  # a draft without the new keys still saves
+    rows = {e["title"]: e for e in tmp_db.active_experiences()}
+    assert rows["B.S. Computer Science"]["gpa"] == "3.8"
+    assert rows["B.S. Computer Science"]["field_of_study"] == "Computer Science"
+    assert rows["Intern"]["location"] == "New York, NY"
+    assert rows["Old draft"]["degree"] in ("", None)
+
+
+def test_extracted_draft_has_education_fields():
+    from app.ai_models import ExperienceDraft
+    d = ExperienceDraft(kind="education", title="B.S. CS", org="SBU", start="", end="", bullets=[], skills=[])
+    assert d.degree == "" and d.field_of_study == "" and d.gpa == "" and d.location == ""
+
+
+def test_library_form_saves_education_fields(web, tmp_db):
+    client, main, calls = web
+    client.post("/library", data={"kind": "education", "title": "B.S. CS", "org": "SBU", "degree": "B.S.",
+                                  "field_of_study": "Computer Science", "gpa": "3.9", "on_resume": "on"})
+    e = tmp_db.list_experiences()[0]
+    assert (e["degree"], e["field_of_study"], e["gpa"]) == ("B.S.", "Computer Science", "3.9")
+    assert 'name="gpa"' in client.get(f"/library?edit={e['id']}").text
+
+
+def test_import_keeps_education_fields(web, tmp_db):
+    client, main, calls = web
+    _upload(client, "/resumes", "a.txt", b"first resume")
+    rid = tmp_db.list_resumes()[0]["id"]
+    main.LIBRARY_DRAFTS[rid] = [{"kind": "education", "title": "B.S. CS", "org": "SBU", "start": "", "end": "",
+                                 "bullets": [], "skills": [], "degree": "B.S.", "field_of_study": "CS", "gpa": "3.7",
+                                 "location": ""}]
+    client.post("/library/import", data={"resume_id": rid, "keep_0": "on", "gpa_0": "3.7"})
+    e = [x for x in tmp_db.list_experiences() if x["title"] == "B.S. CS"][0]
+    assert (e["degree"], e["gpa"]) == ("B.S.", "3.7")

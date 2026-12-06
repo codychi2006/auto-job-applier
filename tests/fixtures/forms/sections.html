@@ -1,0 +1,50 @@
+<html><head><style>.pop{border:1px solid #ccc;background:#fff;width:200px}.blk{border:1px solid #ddd;margin:6px;padding:6px}</style></head><body>
+<!-- Workday-like "My Experience" page: repeatable Work Experience and Education sections with Add buttons. -->
+<h2>My Experience</h2>
+<div data-automation-id="workExperienceSection"><h3>Work Experience</h3><div id="wb"></div>
+  <button data-automation-id="Add" onclick="addWork()">Add</button></div>
+<div data-automation-id="educationSection"><h3>Education</h3><div id="eb"></div>
+  <button data-automation-id="Add" onclick="addEdu()">Add</button></div>
+<div id="pop"></div>
+<script>
+let nw = 0, ne = 0; window.ADDS = 0;
+const date = (n, id, label, month) => `<div data-automation-id="formField-${id}"><label>${label}</label><div data-automation-id="dateInputWrapper">` +
+  (month ? `<input data-automation-id="dateSectionMonth-input" id="${id}m-${n}" aria-label="Month" size="2">` : '') +
+  `<input data-automation-id="dateSectionYear-input" id="${id}y-${n}" aria-label="Year" size="4"></div></div>`;
+function addWork(t, c) {
+  nw++; window.ADDS++;
+  const d = document.createElement('div'); d.className = 'blk'; d.setAttribute('data-automation-id', 'workExperience-' + nw);
+  d.innerHTML = `<h4>Work Experience ${nw}</h4>
+    <label for="jt-${nw}">Job Title *</label><input id="jt-${nw}" data-automation-id="jobTitle">
+    <label for="co-${nw}">Company *</label><input id="co-${nw}" data-automation-id="company">
+    <label for="lo-${nw}">Location</label><input id="lo-${nw}" data-automation-id="location">
+    <label><input type="checkbox" id="cw-${nw}" data-automation-id="currentlyWorkHere"> I currently work here</label>
+    ${date(nw, 'startDate', 'From *', true)}${date(nw, 'endDate', 'To *', true)}
+    <label for="de-${nw}">Role Description</label><textarea id="de-${nw}" data-automation-id="description"></textarea>`;
+  document.getElementById('wb').appendChild(d);
+  if (t) { document.getElementById('jt-' + nw).value = t; document.getElementById('co-' + nw).value = c; }
+  document.querySelector('[data-automation-id=workExperienceSection] > button').innerText = 'Add Another';
+}
+function addEdu() {
+  ne++; window.ADDS++;
+  const d = document.createElement('div'); d.className = 'blk'; d.setAttribute('data-automation-id', 'education-' + ne);
+  d.innerHTML = `<h4>Education ${ne}</h4>
+    <label for="sc-${ne}">School or University *</label><input id="sc-${ne}" data-automation-id="school">
+    <label>Degree *</label><button id="dg-${ne}" data-automation-id="degree" aria-haspopup="listbox" onclick="degList(${ne})">Select One</button>
+    <label for="fs-${ne}">Field of Study</label><input id="fs-${ne}" data-automation-id="fieldOfStudy">
+    <label for="gp-${ne}">Overall Result (GPA)</label><input id="gp-${ne}" data-automation-id="gpa">
+    ${date(ne, 'firstYearAttended', 'From', false)}${date(ne, 'lastYearAttended', 'To (Actual or Expected)', false)}`;
+  document.getElementById('eb').appendChild(d);
+  document.querySelector('[data-automation-id=educationSection] > button').innerText = 'Add Another';
+}
+function degList(n) {
+  const pop = document.getElementById('pop');
+  pop.innerHTML = '<div class="pop" role="listbox">' + ["Bachelor's Degree", "Master's Degree", "High School"].map(t =>
+    `<div role="option">${t}</div>`).join('') + '</div>';
+  pop.querySelectorAll('[role=option]').forEach(o => o.onclick = () => { document.getElementById('dg-' + n).innerText = o.innerText; pop.innerHTML = ''; });
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') document.getElementById('pop').innerHTML = ''; });
+if (location.hash === '#prefilled') addWork('Software Eng. Intern', 'Acme');
+if (location.hash === '#barista') addWork('Barista', 'Cafe');
+window.ADDS = 0;
+</script></body></html>
