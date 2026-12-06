@@ -119,3 +119,68 @@ def test_keeps_going_past_loading_gaps_to_the_last_page(session):
     assert seen == [("next", ["School"]), ("next", ["Why do you want to work here?"]),
                     ("next", ["Veteran status"]), ("final", [])]
     assert session.call(lambda ctx: session._pages[1].evaluate("() => window.SUBMITTED || 0")) == 0
+
+
+# ---- Education / Work Experience sections ----
+def _exp(kind, title, org, **kw):
+    return {"kind": kind, "title": title, "org": org, "start": "2023-09", "end": "2027-05", "bullets": "",
+            "skills": "", "on_resume": 1, **kw}
+
+
+class Sections(FakeSession):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.sections = []
+
+    def prefill_job(self, job_id, plan, values, resume_path, sections=None):
+        self.sections.append(("prefill", sections))
+        return super().prefill_job(job_id, plan, values, resume_path)
+
+    def fill_job(self, job_id, plan, values, resume_path, cover=None, drafted=None, sections=None):
+        self.sections.append(("fill", sections))
+        return super().fill_job(job_id, plan, values, resume_path, cover, drafted)
+
+
+def test_section_fields_not_asked(tmp_db):
+    f = Field("#jt", "Job Title", "text", section="work")
+    plan = filler.plan_fill([f, COLOR], {}, lambda label, ft: runner.no_ai_lookup(label, ft))
+    assert [q.field.label for q in plan.questions] == [COLOR.label] and "#jt" not in plan.known
+
+
+def test_prefill_passes_entries(tmp_db):
+    tmp_db.save_experience(_exp("education", "B.S. Computer Science", "Stony Brook University"))
+    tmp_db.save_experience(_exp("work", "Software Engineering Intern", "Acme"))
+    tmp_db.save_experience(_exp("project", "Job bot", ""))
+    ids = seed(tmp_db, 1)
+    fake = Sections(fields=[COLOR])
+    run = make_run(tmp_db, ids, 1, fake)
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    kind, (edu, work) = fake.sections[0]
+    assert kind == "prefill"
+    assert len(edu) == 1 and [e.values["title"] for e in work] == ["Software Engineering Intern"]
+
+
+def test_ticked_extra_filled_on_save(tmp_db):
+    tmp_db.save_experience(_exp("work", "Software Engineering Intern", "Acme"))
+    pid = tmp_db.save_experience(_exp("project", "Job bot", ""))
+    ids = seed(tmp_db, 1)
+    fake = Sections(fields=[COLOR])
+    run = make_run(tmp_db, ids, 1, fake)
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    run.save_review(ids[0], {f"a_{ids[0]}_0": "blue", f"extra_{pid}": "on"})
+    wait_for(lambda: any(k == "fill" for k, _ in fake.sections))
+    _, (edu, work) = next(s for s in fake.sections if s[0] == "fill")
+    assert edu == [] and [e.values["title"] for e in work] == ["Job bot"]
+    assert work[0].values["company"] == "Personal Project"
+    assert run.slot(ids[0]).extras == {pid}
+
+
+def test_old_sessions_without_sections_still_work(tmp_db):
+    tmp_db.save_experience(_exp("work", "Software Engineering Intern", "Acme"))
+    ids = seed(tmp_db, 1)
+    fake = FakeSession(fields=[COLOR])  # its prefill_job/fill_job take no sections and return None
+    run = make_run(tmp_db, ids, 1, fake)
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    run.save_review(ids[0], {f"a_{ids[0]}_0": "blue"})
+    wait_for(lambda: states(run).get(ids[0]) in ("next page", "done", "ready") and fake.filled)
+    assert run.slot(ids[0]).sections is None

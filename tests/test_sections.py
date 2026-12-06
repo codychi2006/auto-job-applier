@@ -153,3 +153,31 @@ def test_tag_sections_marks_fields(page):
     _open(page, frag="#prefilled")
     sections.tag_sections(page)
     assert page.evaluate("() => document.getElementById('jt-1').dataset.ajaSection") == "work"
+
+
+def test_scan_marks_section_fields_and_plan_skips_them(page):
+    from app import filler
+    _open(page, frag="#prefilled")
+    fields = filler.scan_form(page)
+    assert {f.section for f in fields if f.selector.startswith("#jt") or "jt-" in f.selector} == {"work"}
+    plan = filler.plan_fill(fields, {}, lambda label, ft: None)
+    assert not any(q.field.section for q in plan.questions)
+
+
+def test_prefill_job_returns_section_report(tmp_path, monkeypatch):
+    from app import filler
+    monkeypatch.setattr(filler, "account_email", lambda: "")
+
+    def launch(p, profile_dir):
+        kw = {"executable_path": EXE} if EXE else {}
+        return p.chromium.launch_persistent_context(str(tmp_path / "prof"), headless=True, **kw)
+    s = filler.BrowserSession(launcher=launch)
+    try:
+        job = {"id": 1, "url": (FORMS / "sections.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
+        s.open_job(job)
+        problems, report = s.prefill_job(1, filler.FillPlan(), {}, None, sections=(EDU, JOBS))
+        assert len(report.filled) == 4
+        assert isinstance(s.prefill_job(1, filler.FillPlan(), {}, None), list)  # no sections: plain problems
+    finally:
+        s.close()
+        s._thread.join(timeout=15)
