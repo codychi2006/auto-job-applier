@@ -408,18 +408,21 @@ def draft_answer(question: str, job, resume_text: str, library, client=None) -> 
 
 PAGE_INSTRUCTIONS = (
     "You help a job-application filler that reached a page it doesn't recognize. From the page summary, say what "
-    "kind of page it is and choose one action: 'click' a button that moves the application forward without "
-    "submitting it (give its exact text from the Buttons list), 'sign_in' when it is a sign-in page for the job site "
-    "(the app may have a saved password), or 'ask' to hand it to the candidate (email or phone verification, "
-    "CAPTCHA, errors, account creation, anything unclear). Never choose a button that submits, applies, sends, "
-    "finishes or completes the application. note: one short line for the candidate describing the page.")
+    "kind of page it is and handle it so the application moves forward. Actions: 'click' a button (exact text from "
+    "the Buttons list), after typing Profile details into boxes listed in 'fills' (each fill names a box by its exact "
+    "label from the Inputs list and one of the given Profile keys); 'sign_in' for a sign-in page; 'create_account' "
+    "for a page that asks to create an account (the app makes the password itself and saves it). Never put anything "
+    "in password boxes yourself. Choose 'ask' only when the candidate must act: an email or phone verification code, "
+    "a CAPTCHA, an error the site shows, or a required box no Profile key fits. Never choose a button that submits, "
+    "applies, sends, finishes or completes the application. note: one short line describing the page.")
 
 
-def classify_page(snap: dict, client=None) -> PageVerdict:
+def classify_page(snap: dict, profile_keys=(), client=None) -> PageVerdict:
     inputs = "; ".join(f"{label or '(no label)'} [{kind}]" for label, kind in snap.get("inputs") or [])
     user = (f"Site: {snap.get('host', '')}{snap.get('path', '')}\nTitle: {snap.get('title', '')}\n"
             f"Headings: {' | '.join(snap.get('headings') or [])}\nButtons: {' | '.join(snap.get('buttons') or [])}\n"
-            f"Inputs: {inputs}\nText: {snap.get('text', '')}")
+            f"Inputs: {inputs}\nText: {snap.get('text', '')}\n"
+            f"Profile keys the app can type in: {', '.join(profile_keys) or '(none)'}")
     return _call(PageVerdict, PAGE_INSTRUCTIONS, user, client=client, max_tokens=2000, model=score_model())
 
 
