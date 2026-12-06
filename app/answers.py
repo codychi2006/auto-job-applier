@@ -64,6 +64,32 @@ def lookup(text: str, field_type: str, matcher=_default_matcher, classifier=_def
     return Lookup(row["id"], row["kind"], row["answer"], bool(row["auto"]) and row["kind"] == "short")
 
 
+def plain_question(label: str, field_type: str, options=(), context: str = "", interpreter=None) -> str:
+    """The plain question a form field asks: a remembered rewording, the label when it's already a saved question,
+    else Claude's rewording (interpreter(label, field_type, options, context) -> (question, kind)), remembered."""
+    raw = label.strip() or (context or "").strip()[:200]
+    key = normalize(raw)
+    if not key:
+        return raw
+    with db.db() as c:
+        row = c.execute("SELECT plain FROM question_aliases WHERE norm_raw=?", (key,)).fetchone()
+        if row:
+            return row["plain"]
+        if label.strip() and c.execute("SELECT 1 FROM questions WHERE norm_text=?", (key,)).fetchone():
+            return raw
+    if interpreter is None:
+        return raw
+    try:
+        plain, kind = interpreter(label, field_type, list(options or []), context or "")
+    except Exception:
+        return raw
+    plain = " ".join((plain or "").split()) or raw
+    with db.db() as c:
+        c.execute("INSERT OR REPLACE INTO question_aliases(norm_raw, plain, kind, updated_at) VALUES(?,?,?,?)",
+                  (key, plain, kind, db.now()))
+    return plain
+
+
 def record(question_text: str, field_type: str, answer: str, action: str, job_id: int | None,
            question_id: int | None = None, kind: str | None = None) -> int:
     """action: new | confirmed | changed | cancelled | auto. Returns the question id."""
