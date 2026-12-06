@@ -1,0 +1,29 @@
+<html><head><style>.pop{border:1px solid #ccc;position:absolute;background:#fff}</style></head><body>
+<!-- Workday-like Country list that keeps every loaded row in the page (not a virtual list): 50 rows at first,
+     the next 50 appended a moment after you scroll to the end, until all 247 are there. -->
+<div data-automation-id="formField-country"><label>Country *</label>
+  <button id="ct" aria-haspopup="listbox" onclick="openList()">Select One</button></div>
+<div id="pop"></div>
+<script>
+const ALL = Array.from({length: 245}, (_, i) => 'Country ' + String(i).padStart(3, '0')).concat(['United States of America', 'Zimbabwe']);
+let loaded = 50;
+const pop = document.getElementById('pop');
+document.addEventListener('keydown', e => { if (e.key === 'Escape') pop.innerHTML = ''; });
+function openList() {
+  pop.innerHTML = '<ul class="pop" role="listbox" id="vl" style="height:140px;width:240px;overflow-y:auto;margin:0;padding:0"></ul>';
+  const vl = document.getElementById('vl');
+  let pending = false;
+  const draw = () => {
+    vl.innerHTML = ALL.slice(0, loaded).map(t => `<li role="option" style="height:20px;list-style:none">${t}</li>`).join('');
+    vl.querySelectorAll('[role=option]').forEach(el => el.onclick = () => { document.getElementById('ct').innerText = el.innerText; pop.innerHTML = ''; });
+  };
+  vl.onscroll = () => {
+    if (!pending && loaded < ALL.length && vl.scrollTop + vl.clientHeight >= vl.scrollHeight - 2) {
+      pending = true;
+      const top = vl.scrollTop;
+      setTimeout(() => { loaded = Math.min(ALL.length, loaded + 50); pending = false; draw(); vl.scrollTop = top; }, 700);
+    }
+  };
+  draw();
+}
+</script></body></html>
