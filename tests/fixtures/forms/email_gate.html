@@ -1,0 +1,8 @@
+<html><body><div id="v"></div>
+<script>
+// Page 1 asks for a name; its Continue leads to a sign-in step that only has an email box and a "Sign in" button.
+const v = document.getElementById('v');
+v.innerHTML = '<label for="f">First name</label><input id="f"><button onclick="go2()">Continue</button>';
+function go2() { setTimeout(() => { v.innerHTML = '<h2>Sign in to continue</h2><label for="e">Email</label>' +
+  '<input id="e" type="email"><button onclick="window.SIGNED=1">Sign in</button>'; }, 300); }
+</script></body></html>

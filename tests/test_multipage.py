@@ -50,6 +50,20 @@ def test_one_page_form_with_submit_is_final(session):
     assert session.next_page(1)[0] in ("final", "none")
 
 
+def test_unrecognized_page_is_unknown(session):
+    """A sign-in step with only an email box and a "Sign in" button is neither a next page nor the end."""
+    session.open_job({"id": 1, "url": (FORMS / "email_gate.html").as_uri(), "apply_url": None, "apply_mode": "auto"})
+    outcome, fields = session.next_page(1)
+    assert outcome == "next" and [f.label for f in fields] == ["Email"]
+    assert session.next_page(1)[0] == "unknown"
+    assert session.call(lambda ctx: session._pages[1].evaluate("() => window.SIGNED || 0")) == 0
+
+
+def test_unreadable_page_is_unknown(monkeypatch):
+    monkeypatch.setattr(filler, "_next_info", lambda page: None)
+    assert filler.next_page(object())[0] == "unknown"
+
+
 class Pages(FakeSession):
     def __init__(self, steps, **kw):
         super().__init__(**kw)
@@ -78,6 +92,16 @@ def test_runner_stuck_page_goes_to_later(tmp_db):
     wait_for(lambda: states(run).get(ids[0]) == "ready")
     run.save_review(ids[0], {f"a_{ids[0]}_0": "blue"})
     wait_for(lambda: tmp_db.get_job(ids[0])["prep_error"] == runner.NEXT_STUCK)
+
+
+def test_runner_unexpected_page_never_done(tmp_db):
+    ids = seed(tmp_db, 1)
+    run = make_run(tmp_db, ids, 1, Pages([("unknown", [])], fields=[COLOR]))
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    run.save_review(ids[0], {f"a_{ids[0]}_0": "blue"})
+    wait_for(lambda: tmp_db.get_job(ids[0])["prep_error"] == runner.UNEXPECTED_PAGE)
+    assert states(run)[ids[0]] == "error"
+    assert "Continue" in runner.UNEXPECTED_PAGE
 
 
 def test_review_separates_required_and_optional(tmp_db, monkeypatch):
