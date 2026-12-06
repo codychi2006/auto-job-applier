@@ -301,7 +301,8 @@ class OnsiteAssistant:
                 self._jobs[id(page)] = job_id
             else:
                 job_id = self._jobs.get(id(page))
-            plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None)
+            # on-site helper: keeps what's typed (step_values) and learns every answer on Next, so filled fields stay in
+            plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None, skip_filled=False)
             pending = [q for q in plan.questions if not q.no_memory]
             if pending:
                 from . import ai

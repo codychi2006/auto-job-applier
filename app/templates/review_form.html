@@ -5,6 +5,9 @@
 {% if account %}<div class="card">The app created an account on <b>{{ account.host }}</b> for this application. Email: <b>{{ account.email }}</b> · Password: <code>{{ account.password }}</code>. It's also listed on the <a href="/profile">Profile page</a>.</div>{% endif %}
 {% if slot.state == 'ready' %}
 {% for p in slot.problems %}<div class="card bad">{{ p }}</div>{% endfor %}
+{% if plan.already %}<details class="card"><summary>Already filled on the site, left as is ({{ plan.already|length }})</summary>
+<ul>{% for f in plan.already %}<li>{{ f.label }}: <b>{{ f.value }}</b></li>{% endfor %}</ul>
+<small>Wrong? Change it in the tab yourself.</small></details>{% endif %}
 <p>Everything the app already knew is typed into this tab. Answer what's left. Answers you confirm are saved, and a short answer you confirm 3 times in a row fills itself after that. Changing or skipping an answer resets its count. Writing answers always ask.</p>
 <form method="post" action="/review/{{ job.id }}" class="stack card">
 {% set jid = job.id %}{% include "_questions.html" %}

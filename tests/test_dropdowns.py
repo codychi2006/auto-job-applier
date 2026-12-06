@@ -165,3 +165,28 @@ def test_saved_phone_code_chip_not_read_as_a_choice(session):
 def test_saved_phone_code_left_alone(session):
     fields = _open_phone(session)
     assert "Country Phone Code" not in fields  # already answered on the site: never retyped
+
+
+def test_reads_every_country_in_a_long_lazy_list(session):
+    job = {"id": 3, "url": (FORMS / "country_long.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
+    opts = {f.label: f for f in session.open_job(job)}["Country"].options
+    assert len(opts) == 247 and opts[-2:] == ["United States of America", "Zimbabwe"]
+
+
+def test_picks_a_country_past_the_first_batch(session):
+    job = {"id": 3, "url": (FORMS / "country_long.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
+    session.open_job(job)
+    page = lambda: session._pages[3]
+    session.call(lambda ctx: filler._choose(page(), filler.Field("#ct", "Country", "listbox"), "Zimbabwe"))
+    assert session.call(lambda ctx: page().inner_text("#ct")) == "Zimbabwe"
+
+
+def test_fields_already_answered_on_the_site_are_skipped(session):
+    job = {"id": 4, "url": (FORMS / "prefilled.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
+    fields = session.open_job(job)
+    filled = {f.label for f in fields if f.value}
+    assert filled == {"First Name", "Country", "Phone Device Type", "Are you authorized to work in the US?", "Why us?"}
+    plan = filler.plan_fill(fields, {"first_name": "Someone", "last_name": "Chi"}, lambda label, ft: None)
+    asked = {q.field.label for q in plan.questions} | {f.label for f in plan.known_fields}
+    assert asked == {"Last Name", "State", "How Did You Hear About Us?", "Will you need sponsorship?"}
+    assert {f.label for f in plan.already} == filled
