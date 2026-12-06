@@ -37,6 +37,9 @@
 {% elif slot.state in ('error', 'manual') %}
 <div class="card bad">{% if slot.state == 'manual' %}This one has to be filled by hand. It's in For later on the <a href="/review">Review page</a>.{% else %}{{ slot.error }}
 <form method="post" action="/jobs/{{ job.id }}/continue" class="row"><button class="primary">Continue</button><small>Fixed it in the browser tab? This picks up from the tab as it is now.</small></form>{% endif %}</div>
+{% elif slot.state == 'captcha' %}
+<div class="card bad"><p><b>{{ slot.error }}</b></p><p><small>The tab is in front in the app's browser window.</small></p></div>
+<script>setTimeout(()=>location.reload(), 2000)</script>
 {% else %}
 <p class="card">Preparing this form: <b>{{ slot.state }}</b>…</p>
 <script>setTimeout(()=>location.reload(), 1500)</script>

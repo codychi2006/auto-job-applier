@@ -181,6 +181,22 @@ def test_picks_a_country_past_the_first_batch(session):
     assert session.call(lambda ctx: page().inner_text("#ct")) == "Zimbabwe"
 
 
+def test_reads_every_country_when_the_list_keeps_all_rows(session):
+    # Workday's real Country list keeps every loaded row in the page; reading used to stop at the first 200.
+    job = {"id": 5, "url": (FORMS / "country_full.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
+    opts = {f.label: f for f in session.open_job(job)}["Country"].options
+    assert len(opts) == 247 and opts[-2:] == ["United States of America", "Zimbabwe"]
+
+
+def test_picks_a_country_past_200_when_the_list_keeps_all_rows(session):
+    job = {"id": 5, "url": (FORMS / "country_full.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
+    session.open_job(job)
+    page = lambda: session._pages[5]
+    session.call(lambda ctx: filler._choose(page(), filler.Field("#ct", "Country", "listbox"), "United States of America",
+                                            use_ai=False))
+    assert session.call(lambda ctx: page().inner_text("#ct")) == "United States of America"
+
+
 def test_fields_already_answered_on_the_site_are_skipped(session):
     job = {"id": 4, "url": (FORMS / "prefilled.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
     fields = session.open_job(job)

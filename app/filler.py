@@ -268,7 +268,7 @@ OPTIONS_JS = r"""
     if (el.closest('[data-automation-id=selectedItemList], [data-automation-id=selectedItem]')) continue;  // a saved answer's chip, not a choice
     if (el.parentElement && el.parentElement.closest('[data-aja-opt]')) continue;  // nested inside one already listed
     const t = clean(el.getAttribute('data-automation-label') || el.innerText || el.getAttribute('aria-label'));
-    if (!t || /^(select one|no items|no options|loading|back)\b/i.test(t) || out.length >= 200) continue;
+    if (!t || /^(select one|no items|no options|loading|back)\b/i.test(t)) continue;
     el.setAttribute('data-aja-opt', String(out.length));
     el.dataset.ajaText = t;
     out.push({text: t, parent: parentHint(el)});
@@ -1232,6 +1232,95 @@ MARK_JS = r"""
 """
 
 
+FILL_MARK_JS = r"""
+(want) => {
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const label = el => {
+    if (el.id) { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l) return clean(l.innerText); }
+    const l = el.closest('label'); if (l) return clean(l.innerText);
+    return clean(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.name || '');
+  };
+  document.querySelectorAll('[data-aja-fill]').forEach(e => e.removeAttribute('data-aja-fill'));
+  for (const el of document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]), textarea')) {
+    if (!visible(el) || el.disabled) continue;
+    if (label(el).slice(0, 80) === want) { el.setAttribute('data-aja-fill', '1'); return el.type || 'text'; }
+  }
+  return null;
+}
+"""
+
+
+def fill_by_label(page, fills) -> None:
+    """Type each value into the visible box with that label (as page_snapshot reports it). Never a password box
+    (ValueError); a label that isn't on the page is skipped."""
+    for label, value in fills:
+        kind = page.evaluate(FILL_MARK_JS, label)
+        if kind is None:
+            continue
+        if kind == "password":
+            raise ValueError("Won't type into a password box.")
+        page.fill('[data-aja-fill="1"]', value, timeout=5000)
+
+
+RECORD_JS = r"""
+(() => {
+  if (window.__ajaRec) return;
+  window.__ajaRec = true;
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const label = el => {
+    if (el.id) { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l) return clean(l.innerText); }
+    const l = el.closest('label'); if (l) return clean(l.innerText);
+    return clean(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.name || '');
+  };
+  const send = e => { try { window.ajaRecord(e); } catch (_) {} };
+  document.addEventListener('click', ev => {
+    const el = ev.target.closest && ev.target.closest('button, a[href], [role=button], input[type=submit], input[type=button]');
+    if (!el) return;
+    const t = clean(el.tagName === 'INPUT' ? el.value : (el.innerText || el.getAttribute('aria-label'))).slice(0, 60);
+    if (t) send({type: 'click', text: t});
+  }, true);
+  document.addEventListener('change', ev => {
+    const el = ev.target;
+    if (!el || !el.matches || !el.matches('input, textarea')) return;
+    const type = el.type || 'text';
+    send({type: 'input', label: label(el).slice(0, 80), input_type: type, value: type === 'password' ? '' : (el.value || '')});
+  }, true);
+})()
+"""
+
+
+CAPTCHA_JS = r"""
+() => {
+  // A CAPTCHA C has to solve: a visible challenge frame or widget. Invisible reCAPTCHA (v3 badge) doesn't count.
+  const big = el => { const r = el.getBoundingClientRect(); return r.width >= 60 && r.height >= 60; };
+  const shown = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const src = /recaptcha|hcaptcha|challenges\.cloudflare\.com|turnstile|arkoselabs|funcaptcha/i;
+  for (const f of document.querySelectorAll('iframe')) {
+    const s = f.src || '';
+    if (!src.test(s) || /size=invisible/i.test(s) || f.closest('.grecaptcha-badge')) continue;
+    if (big(f) && getComputedStyle(f).visibility !== 'hidden') return true;
+  }
+  for (const el of document.querySelectorAll('.g-recaptcha, .h-captcha, .cf-turnstile, #px-captcha')) {
+    if (el.getAttribute('data-size') === 'invisible' || el.closest('.grecaptcha-badge')) continue;
+    if (shown(el)) return true;
+  }
+  return false;
+}
+"""
+
+
+def has_captcha(page) -> bool:
+    """A CAPTCHA is showing in the tab (the app never solves one: C does)."""
+    try:
+        if page.evaluate(CAPTCHA_JS):
+            return True
+        return any(f.evaluate(CAPTCHA_JS) for f in page.frames[1:] if not f.is_detached()
+                   and not re.search(r"recaptcha|hcaptcha|cloudflare|arkose", f.url or "", re.I))
+    except Exception:
+        return False
+
+
 def click_and_follow(page, button: str, wait_ms: int = 20000):
     """Click the visible control with exactly this text, then see what comes like next_page does.
     Raises ValueError for a Submit-like control. Returns (outcome, page, fields)."""
@@ -1683,6 +1772,8 @@ class BrowserSession:
         self._hosts = hosts
         self._q: queue.Queue = queue.Queue()
         self._pages: dict[int, object] = {}
+        self._recs: dict[int, list] = {}  # what C did on a paused page (watch_page / recorded)
+        self._watching: set[int] = set()
         self._closed = True
         self._fatal: Exception | None = None
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -1891,23 +1982,28 @@ class BrowserSession:
         """The visible text of the job's application form (see question_text)."""
         return self.call(lambda ctx: question_text(self._page(job_id)))
 
-    def act_on_page(self, job_id: int, action: str, button: str | None = None):
+    def act_on_page(self, job_id: int, action: str, button: str | None = None, fills=(), on_create=None):
         """Do what was decided for an unrecognized page. Returns (outcome, fields) like next_page.
-        "click": press the control with that exact text (never a Submit-like one, ValueError).
-        "sign_in": sign in with a password the app already saved for this site; never creates an account."""
+        "click": type fills [(label, value)] (never into a password box), then press the control with that exact
+        text (never a Submit-like one, ValueError).
+        "sign_in": sign in with a password the app already saved for this site.
+        "create_account": like sign_in, but creates the account when no saved password works; on_create(password)
+        saves the generated password before the click, as at Apply time."""
         if action == "click" and is_final_text(button or ""):
             raise ValueError(f"Won't press “{button}”: only you submit applications.")
 
         def go(ctx):
             page = self._page(job_id)
             if action == "click":
+                fill_by_label(page, fills)
                 outcome, page, fields = click_and_follow(page, button or "")
-            elif action == "sign_in":
+            elif action in ("sign_in", "create_account"):
                 host, email = site_host(page.url), account_email()
                 pws = known_passwords(host)
-                if not email or not pws:
+                creating = action == "create_account" and on_create is not None
+                if not email or not (pws or creating):
                     return "stuck", []
-                page, fields = sign_in(page, email, pws, None)
+                page, fields = sign_in(page, email, pws, on_create if creating else None)
                 outcome = "next" if fields and not needs_sign_in(fields) else "stuck"
             else:
                 raise ValueError(f"Unknown action {action!r}")
@@ -1917,6 +2013,38 @@ class BrowserSession:
                 enrich_options(page, fields)
             return outcome, fields
         return self.call(go, timeout=300)
+
+    def captcha_shown(self, job_id: int) -> bool:
+        return self.call(lambda ctx: has_captcha(self._page(job_id)))
+
+    def show_tab(self, job_id: int) -> None:
+        """Bring the job's tab to the front, for C to solve what's there."""
+        self.call(lambda ctx: self._page(job_id).bring_to_front())
+
+    def watch_page(self, job_id: int) -> None:
+        """While C handles a paused page in the tab: record their clicks and what they type (never passwords),
+        across page loads, until recorded() reads it."""
+        def go(ctx):
+            page = self._page(job_id)
+            self._recs[job_id] = []
+            if job_id not in self._watching:
+                self._watching.add(job_id)
+                page.expose_function("ajaRecord", lambda e: self._recs.setdefault(job_id, []).append(e))
+                page.add_init_script(RECORD_JS)
+            page.evaluate(RECORD_JS)
+        self.call(go)
+
+    def recorded(self, job_id: int) -> list[dict]:
+        """What C did in the tab since watch_page; read once."""
+        def go(ctx):
+            page = self._pages.get(job_id)
+            if page is not None and not page.is_closed():
+                try:
+                    page.wait_for_timeout(100)  # deliver events still on their way
+                except Exception:
+                    pass
+            return self._recs.pop(job_id, [])
+        return self.call(go)
 
     def debug_snapshot(self, job_id: int) -> str | None:
         """Save the job's tab, plus what the app finds on it, for C to send in when questions are missed."""
