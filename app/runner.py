@@ -128,7 +128,8 @@ UNEXPECTED_PAGE = ("Needs you: the app reached a page it doesn't recognize (for 
 FINAL_PAGE = ("That was the last page before Submit. Check every page in the tab and press the site's Submit "
               "button yourself.")
 MISSED_NOTE = "Before you press Submit, answer these in the tab (the app couldn't find them): "
-IN_PROGRESS = ("opening", "looking up", "prefilling", "ready", "filling", "next page", "captcha")
+IN_PROGRESS = ("opening", "looking up", "prefilling", "ready", "filling", "next page", "captcha",
+               "following your instruction")
 PREPARING = ("opening", "looking up", "prefilling", "next page")
 FINISHED = ("done", "manual", "error", "dropped")
 FAILED = ("manual", "error")

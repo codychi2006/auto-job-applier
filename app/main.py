@@ -455,6 +455,21 @@ def review_recheck(request: Request, job_id: int):
     return back("/review")
 
 
+@app.post("/review/{job_id}/tell")
+async def review_tell(request: Request, job_id: int):
+    """C tells Claude what to do on the page (a form waiting for review, or a page the app paused on). What Claude
+    does is saved as a rule for that site and page, repeated by the app itself next time."""
+    form = await request.form()
+    run = runner.current()
+    try:
+        if run is None:
+            raise runner.NotReady("This form isn't waiting for you.")
+        await run_in_threadpool(run.tell, job_id, str(form.get("text", "")))
+    except runner.NotReady as e:
+        return _error(request, str(e), 409)
+    return back(f"/review/{job_id}")
+
+
 @app.post("/review/{job_id}/drop")
 def review_drop(request: Request, job_id: int):
     run = runner.current()

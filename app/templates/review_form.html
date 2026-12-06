@@ -1,9 +1,16 @@
-{% extends "base.html" %}{% block body %}
+{% extends "base.html" %}{% macro tell(job) %}<form method="post" action="/review/{{ job.id }}/tell" class="stack card">
+<label for="tell_{{ job.id }}"><b>Tell Claude what to do on this page</b> <small>(for example: “click Add work experience”, “use Autofill with Resume”)</small></label>
+<textarea id="tell_{{ job.id }}" name="text" rows="2" required></textarea>
+<div class="row"><button>Do it</button><small>Claude does it in the tab (never Submit, never a password box) and the app saves it as a rule for this site: next time it sees this page it does the same by itself.</small></div>
+</form>{% endmacro %}
+{% block body %}
 <h2>{{ job.title }} · {{ job.company }}{% if slot.page > 1 %} <small>(page {{ slot.page }})</small>{% endif %}</h2>
 {% set ap = slot.auto_pages %}{% if ap %}<div class="card">{% if ap|length == 1 %}Page {{ ap[0] }} was{% else %}Pages {{ ap[:-1]|join(', ') }} and {{ ap[-1] }} were{% endif %} filled and saved automatically (only answers you've confirmed). Check {{ 'it' if ap|length == 1 else 'them' }} in the tab before you press Submit.</div>{% endif %}
 {% if notice %}<div class="card bad">{{ notice }}</div>{% endif %}
 {% if account %}<div class="card">The app created an account on <b>{{ account.host }}</b> for this application. Email: <b>{{ account.email }}</b> · Password: <code>{{ account.password }}</code>. It's also listed on the <a href="/profile">Profile page</a>.</div>{% endif %}
+{% if slot.told and slot.state in ('ready', 'done') %}<div class="card">{{ slot.told }}</div>{% endif %}
 {% if slot.state == 'ready' %}
+{{ tell(job) }}
 {% for p in slot.problems %}<div class="card bad">{{ p }}</div>{% endfor %}
 {% if slot.missed %}<div class="card bad">The app couldn't find these questions on this page. Answer them in the tab:
 <ul>{% for m in slot.missed %}<li>{{ m.question }}{% if m.required %} <b>(required)</b>{% endif %}{% if m.question in slot.learned %} <small>· the app will find this one on this site by itself next time</small>{% endif %}</li>{% endfor %}</ul></div>{% endif %}
@@ -39,6 +46,10 @@
 {% elif slot.state in ('error', 'manual') %}
 <div class="card bad">{% if slot.state == 'manual' %}This one has to be filled by hand. It's in For later on the <a href="/review">Review page</a>.{% else %}{{ slot.error }}
 <form method="post" action="/jobs/{{ job.id }}/continue" class="row"><button class="primary">Continue</button><small>Fixed it in the browser tab? This picks up from the tab as it is now.</small></form>{% endif %}</div>
+{% if slot.state == 'error' %}{{ tell(job) }}{% endif %}
+{% elif slot.state == 'following your instruction' %}
+<p class="card">Claude is doing what you asked in the tab…</p>
+<script>setTimeout(()=>location.reload(), 1500)</script>
 {% elif slot.state == 'captcha' %}
 <div class="card bad"><p><b>{{ slot.error }}</b></p><p><small>The tab is in front in the app's browser window.</small></p></div>
 <script>setTimeout(()=>location.reload(), 2000)</script>

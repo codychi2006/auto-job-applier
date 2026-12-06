@@ -248,3 +248,54 @@ def test_tell_on_paused_page_runs_steps_and_carries_on(tmp_db, monkeypatch):
     run.tell(jid, "click add work experience")
     wait_for(lambda: states(run).get(jid) == "ready")
     assert fake.steps and tmp_db.get_job(jid)["prep_error"] is None
+
+
+# ---- Task 5: web ----
+from tests.test_web import FakeSession as WebSession, _no_ai, _plan, client, wait_review  # noqa: E402,F401
+from tests.conftest import make_job  # noqa: E402
+
+
+def test_review_has_tell_box_and_posts_instruction(client, tmp_db, monkeypatch):
+    _no_ai(monkeypatch)
+    tmp_db.upsert_job(make_job())
+    jid = tmp_db.list_jobs()[0]["id"]
+    monkeypatch.setattr(filler, "session", lambda: WebSession(_plan()))
+    client.post(f"/jobs/{jid}/prepare", follow_redirects=False)
+    r = wait_review(client, jid)
+    assert f'action="/review/{jid}/tell"' in r.text and "Tell Claude what to do" in r.text
+    told = []
+    monkeypatch.setattr(runner.Run, "tell", lambda self, j, text: told.append((j, text)) or "Claude did: x.")
+    r = client.post(f"/review/{jid}/tell", data={"text": "click Add work experience"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == f"/review/{jid}" and told == [(jid, "click Add work experience")]
+
+    def refuse(self, j, text):
+        raise runner.NotReady("Nothing done. There's no “X” button on this page.")
+    monkeypatch.setattr(runner.Run, "tell", refuse)
+    r = client.post(f"/review/{jid}/tell", data={"text": "click X"})
+    assert r.status_code == 409 and "no “X” button" in r.text
+
+
+def test_profile_lists_told_rules(client, tmp_db):
+    tmp_db.save_page_pattern("jobs.x.com", "fp", "told", "steps", None, "add my work experience", source="told",
+                             steps=[{"do": "click", "target": "Add work experience", "value": None, "profile_key": None},
+                                    {"do": "type", "target": "Email", "value": None, "profile_key": "email"},
+                                    {"do": "upload_resume", "target": "Resume", "value": None, "profile_key": None}])
+    r = client.get("/profile")
+    assert "add my work experience" in r.text and "clicks “Add work experience”" in r.text
+    assert "types your email into “Email”" in r.text and "uploads your resume" in r.text
+    assert "you told Claude" in r.text
+
+
+def test_later_links_to_tell_claude_for_a_paused_page(client, tmp_db, monkeypatch):
+    claude_says(monkeypatch)
+    monkeypatch.setattr(runner, "classify_page", lambda *a, **k: (_ for _ in ()).throw(ai.AIError("off")))
+    fake = Tellable()
+    fake.next_page = lambda job_id: ("unknown", [])
+    fake.act_on_page = lambda *a, **k: ("unknown", [])
+    jid, run = start(tmp_db, fake)
+    wait_for(lambda: states(run).get(jid) == "ready")
+    run.save_review(jid, {f"a_{jid}_0": "blue"})
+    wait_for(lambda: states(run).get(jid) == "error")
+    assert f'href="/review/{jid}">Tell Claude what to do' in client.get("/review").text
+    r = client.get(f"/review/{jid}")
+    assert f'action="/review/{jid}/tell"' in r.text and "Continue" in r.text
