@@ -1,0 +1,11 @@
+<html><body><div id="v">
+<h2>Sign in to apply</h2>
+<button type="button" onclick="email()">Sign in with email</button>
+<button type="button">Sign in with Google</button>
+</div>
+<script>
+// "Sign in with email" draws an email + password form whose button is worded "Submit" (seen on real sites).
+function email() { setTimeout(() => { document.getElementById('v').innerHTML = '<h2>Sign in</h2>' +
+  '<label for="e">Email</label><input id="e" type="email"><label for="p">Password</label>' +
+  '<input id="p" type="password"><button type="submit">Submit</button>'; }, 300); }
+</script></body></html>
