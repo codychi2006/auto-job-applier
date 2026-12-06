@@ -1132,6 +1132,37 @@ MARK_JS = r"""
 """
 
 
+FILL_MARK_JS = r"""
+(want) => {
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const label = el => {
+    if (el.id) { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l) return clean(l.innerText); }
+    const l = el.closest('label'); if (l) return clean(l.innerText);
+    return clean(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.name || '');
+  };
+  document.querySelectorAll('[data-aja-fill]').forEach(e => e.removeAttribute('data-aja-fill'));
+  for (const el of document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]), textarea')) {
+    if (!visible(el) || el.disabled) continue;
+    if (label(el).slice(0, 80) === want) { el.setAttribute('data-aja-fill', '1'); return el.type || 'text'; }
+  }
+  return null;
+}
+"""
+
+
+def fill_by_label(page, fills) -> None:
+    """Type each value into the visible box with that label (as page_snapshot reports it). Never a password box
+    (ValueError); a label that isn't on the page is skipped."""
+    for label, value in fills:
+        kind = page.evaluate(FILL_MARK_JS, label)
+        if kind is None:
+            continue
+        if kind == "password":
+            raise ValueError("Won't type into a password box.")
+        page.fill('[data-aja-fill="1"]', value, timeout=5000)
+
+
 def click_and_follow(page, button: str, wait_ms: int = 20000):
     """Click the visible control with exactly this text, then see what comes like next_page does.
     Raises ValueError for a Submit-like control. Returns (outcome, page, fields)."""
@@ -1766,23 +1797,28 @@ class BrowserSession:
         """A short summary of the job's tab for Claude (see page_snapshot)."""
         return self.call(lambda ctx: page_snapshot(self._page(job_id)))
 
-    def act_on_page(self, job_id: int, action: str, button: str | None = None):
+    def act_on_page(self, job_id: int, action: str, button: str | None = None, fills=(), on_create=None):
         """Do what was decided for an unrecognized page. Returns (outcome, fields) like next_page.
-        "click": press the control with that exact text (never a Submit-like one, ValueError).
-        "sign_in": sign in with a password the app already saved for this site; never creates an account."""
+        "click": type fills [(label, value)] (never into a password box), then press the control with that exact
+        text (never a Submit-like one, ValueError).
+        "sign_in": sign in with a password the app already saved for this site.
+        "create_account": like sign_in, but creates the account when no saved password works; on_create(password)
+        saves the generated password before the click, as at Apply time."""
         if action == "click" and is_final_text(button or ""):
             raise ValueError(f"Won't press “{button}”: only you submit applications.")
 
         def go(ctx):
             page = self._page(job_id)
             if action == "click":
+                fill_by_label(page, fills)
                 outcome, page, fields = click_and_follow(page, button or "")
-            elif action == "sign_in":
+            elif action in ("sign_in", "create_account"):
                 host, email = site_host(page.url), account_email()
                 pws = known_passwords(host)
-                if not email or not pws:
+                creating = action == "create_account" and on_create is not None
+                if not email or not (pws or creating):
                     return "stuck", []
-                page, fields = sign_in(page, email, pws, None)
+                page, fields = sign_in(page, email, pws, on_create if creating else None)
                 outcome = "next" if fields and not needs_sign_in(fields) else "stuck"
             else:
                 raise ValueError(f"Unknown action {action!r}")

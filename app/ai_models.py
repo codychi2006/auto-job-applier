@@ -119,9 +119,16 @@ class FieldMeaning(BaseModel):
     kind: Literal["short", "writing"]
 
 
+class PageFill(BaseModel):
+    input: str        # the box's label, exactly as in the page summary
+    profile_key: str  # which Profile detail goes in it
+
+
 class PageVerdict(BaseModel):
     """What an application page the app doesn't recognize is, and what to do on it."""
-    kind: Literal["sign_in", "email_step", "continue", "verification", "confirmation", "error", "other"]
-    action: Literal["click", "sign_in", "ask"]
+    kind: Literal["sign_in", "create_account", "email_step", "continue", "verification", "confirmation", "error",
+                  "other"]
+    action: Literal["click", "sign_in", "create_account", "ask"]
     button: str | None = None
     note: str
+    fills: list[PageFill] = []

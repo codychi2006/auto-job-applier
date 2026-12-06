@@ -237,3 +237,38 @@ def test_profile_lists_and_forgets_remembered_pages(tmp_db):
     assert "jobs.x.com" in html and "Email step before questions" in html and "Go on" in html
     c.post("/page-patterns/forget", data={"host": "jobs.x.com", "fingerprint": "fp1"})
     assert tmp_db.page_pattern("jobs.x.com", "fp1") is None
+
+
+# ==== Act and learn: fill from the Profile, create accounts, remember what C did ====
+def test_act_fills_then_clicks(session):
+    _open(session, "email_gate2.html")
+    outcome, fields = session.act_on_page(1, "click", "Begin", fills=[("Your email", "me@x.com")])
+    assert outcome == "next" and [f.label for f in fields] == ["Why do you want to work here?"]
+    assert session.call(lambda ctx: session._pages[1].evaluate("() => window.TYPED")) == "me@x.com"
+
+
+def test_act_never_fills_a_password_box(session):
+    _open(session, "email_gate2.html")
+    with pytest.raises(ValueError):
+        session.act_on_page(1, "click", "Begin", fills=[("Password", "hunter2")])
+
+
+def test_classify_page_names_profile_keys_not_values(tmp_db):
+    from app import ai
+    from app.ai_models import PageFill, PageVerdict
+    from tests.fakeai import FakeClient
+    v = PageVerdict(kind="email_step", action="click", button="Begin", note="Email step",
+                    fills=[PageFill(input="Your email", profile_key="email")])
+    fake = FakeClient(default=v)
+    assert ai.classify_page(_snap(), ["email", "first_name"], client=fake) == v
+    sent = fake.calls[0]["messages"][0]["content"]
+    assert "email, first_name" in sent
+
+
+def test_page_pattern_keeps_fills_and_source(tmp_db):
+    tmp_db.save_page_pattern("a.com", "fp", "email_step", "click", "Begin", "Email", fills=[["Your email", "email"]],
+                             source="you")
+    p = tmp_db.page_pattern("a.com", "fp")
+    assert p["fills"] == [["Your email", "email"]] and p["source"] == "you"
+    tmp_db.save_page_pattern("a.com", "fp2", "continue", "click", "Go", "x")
+    assert tmp_db.page_pattern("a.com", "fp2")["fills"] == [] and tmp_db.page_pattern("a.com", "fp2")["source"] == "claude"
