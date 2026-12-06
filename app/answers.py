@@ -29,7 +29,7 @@ def normalize(text: str) -> str:
 
 def rule_kind(text: str, field_type: str) -> str:
     from .ai import _WRITING
-    if field_type in ("select", "radio", "checkbox", "listbox", "combobox", "number", "date", "email", "tel", "url", "file"):
+    if field_type in ("select", "radio", "checkbox", "listbox", "combobox", "checkbox_group", "number", "date", "date_parts", "month", "email", "tel", "url", "file"):
         return "short"
     return "writing" if (field_type == "textarea" or _WRITING.search(text)) else "short"
 

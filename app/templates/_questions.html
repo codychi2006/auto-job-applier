@@ -12,6 +12,12 @@ Resume upload: {{ 'yes' if plan.resume_selector else 'no file field found' }}.</
    <textarea id="a_{{key}}" name="a_{{key}}" rows="6">{{ lk.answer or '' }}</textarea>
    <input type="hidden" id="d_{{key}}" name="drafted_{{key}}" value="">
    <button type="button" onclick='draftIt("{{jid}}", "{{key}}", {{ q.field.label|tojson }})'>Draft with Claude</button>
+ {% elif q.field.field_type == 'checkbox_group' %}{% set picked = (lk.answer or '').split('; ') %}
+   <small>Tick all that apply.</small>
+   {% for o in q.field.options %}<label class="pick"><input type="checkbox" name="a_{{key}}" value="{{ o }}" {{ 'checked' if o in picked }}> {{ o }}</label>{% endfor %}
+   {% if lk.answer %}<small>Saved answer pre-ticked. It goes into the form when you save.</small>{% endif %}
+ {% elif q.field.field_type in ('date', 'month', 'date_parts') %}{% set mo = q.field.field_type == 'month' or (q.field.field_type == 'date_parts' and 'D' not in q.field.parts) %}
+   <input type="{{ 'month' if mo else 'date' }}" name="a_{{key}}" value="{{ lk.answer|iso_date(mo, q.field.parts) }}">{% if lk.answer %}<small>Saved answer.</small>{% endif %}
  {% elif q.field.options %}
    <select name="a_{{key}}"><option value="">--</option>{% for o in q.field.options %}<option {{ 'selected' if o == lk.answer }}>{{ o }}</option>{% endfor %}</select>
    {% if lk.answer %}<small>Saved answer pre-selected. It goes into the form when you save.</small>{% endif %}

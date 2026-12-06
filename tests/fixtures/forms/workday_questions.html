@@ -1,0 +1,62 @@
+<!doctype html><html><body>
+<h2>Application Questions 1 of 2</h2>
+<!-- A Workday checkbox group: a ReactVirtualized list draws only the rows in view. -->
+<div data-automation-id="formField-reloc">
+<fieldset data-automation-id="q1-CheckboxGroup" aria-required="true">
+  <legend><span>Are you interested in relocating? If so, where?</span><abbr>*</abbr></legend>
+  <div class="ReactVirtualized__Grid" id="vgrid" style="height:100px;overflow-y:auto;position:relative">
+    <div id="vinner" style="position:relative"></div>
+  </div>
+</fieldset>
+</div>
+<!-- A Workday date box, dd/mm/yyyy with a calendar button: typed keys only (pasted values are thrown away). -->
+<div data-automation-id="formField-availDate">
+  <label for="d-day">When are you available to start?<abbr>*</abbr></label>
+  <div data-automation-id="dateInputWrapper">
+    <input data-automation-id="dateSectionDay-input" id="d-day" role="spinbutton" aria-label="Day" aria-required="true" size="2">
+    <input data-automation-id="dateSectionMonth-input" id="d-month" role="spinbutton" aria-label="Month" size="2">
+    <input data-automation-id="dateSectionYear-input" id="d-year" role="spinbutton" aria-label="Year" size="4">
+    <button data-automation-id="dateIcon" type="button">Calendar</button>
+  </div>
+</div>
+<div data-automation-id="formField-gradDate">
+  <label>Expected graduation date</label>
+  <div data-automation-id="dateInputWrapper">
+    <input data-automation-id="dateSectionMonth-input" id="g-month" role="spinbutton" aria-label="Month" size="2">
+    <input data-automation-id="dateSectionYear-input" id="g-year" role="spinbutton" aria-label="Year" size="4">
+  </div>
+</div>
+<label for="native">Earliest start date</label><input type="date" id="native">
+<label><input type="checkbox" id="consent"> I agree to the privacy policy</label>
+<script>
+const OPTS = ['Atlanta, GA', 'Bellevue, WA', 'Chicago, IL', 'Dallas, TX', 'Denver, CO', 'Kansas City, MO',
+              'New York, NY', 'Overland Park, KS', 'Seattle, WA', 'Remote'];
+const ROW = 25, checked = new Set(window.PRECHECK || []);
+const grid = document.getElementById('vgrid'), inner = document.getElementById('vinner');
+inner.style.height = (OPTS.length * ROW) + 'px';
+function draw() {
+  const first = Math.floor(grid.scrollTop / ROW), last = Math.min(OPTS.length, first + Math.ceil(100 / ROW) + 1);
+  inner.innerHTML = '';
+  for (let i = first; i < last; i++) {
+    const row = document.createElement('div');
+    row.style.cssText = `position:absolute;top:${i * ROW}px;height:${ROW}px`;
+    row.innerHTML = `<input type="checkbox" id="opt-${i}" ${checked.has(OPTS[i]) ? 'checked' : ''}><label for="opt-${i}">${OPTS[i]}</label>`;
+    row.querySelector('input').addEventListener('change', e => { e.target.checked ? checked.add(OPTS[i]) : checked.delete(OPTS[i]); });
+    inner.appendChild(row);
+  }
+}
+grid.addEventListener('scroll', draw); draw();
+window.picked = () => OPTS.filter(o => checked.has(o));
+// Controlled date sections: digits typed build the value; any other change is reverted.
+for (const el of document.querySelectorAll('[data-automation-id^="dateSection"]')) {
+  let v = '';
+  const max = /Year/.test(el.dataset.automationId) ? 4 : 2;
+  el.addEventListener('focus', () => { v = ''; });
+  el.addEventListener('keydown', e => {
+    if (/^\d$/.test(e.key)) { e.preventDefault(); v = (v + e.key).slice(-max); el.value = v; }
+    else if (e.key === 'Backspace') { e.preventDefault(); v = ''; el.value = ''; }
+  });
+  el.addEventListener('input', () => { el.value = v; });
+}
+</script>
+</body></html>

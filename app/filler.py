@@ -94,10 +94,49 @@ SCAN_JS = r"""
   };
   const sec = el => (el.closest('[data-aja-section]') || {dataset: {}}).dataset.ajaSection || '';  // inside Education / Work Experience
   const blank = /^(select( one)?|choose( one)?|please select|--.*|)$/i;  // a dropdown showing no choice yet
-  const out = []; const seenRadio = new Set();
+  const out = []; const seenRadio = new Set(); const grouped = new Set(); const seenDate = new Set();
+  // Checkbox groups: one question (the legend) whose answers are its ticked boxes. A fieldset / group holding only
+  // checkboxes, 2 or more (Workday's "-CheckboxGroup" draws its options in a virtual list, so 1 drawn is enough).
+  const boxLabel = c => clean(((c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || c.closest('label') || {}).innerText || c.getAttribute('aria-label') || c.value);
+  const groupHead = g => {
+    const lg = g.querySelector('legend'); if (lg) return clean(lg.innerText);
+    const lb = g.getAttribute('aria-labelledby');
+    if (lb) { const t = lb.split(' ').map(id => document.getElementById(id)).filter(Boolean).map(x => x.innerText).join(' '); if (clean(t)) return clean(t); }
+    return clean(g.getAttribute('aria-label'));
+  };
+  const groups = Array.from(base.querySelectorAll('fieldset, [role=group]')).reverse();  // innermost first
+  for (const g of groups) {
+    const ctrls = Array.from(g.querySelectorAll('input:not([type=hidden]), select, textarea'));
+    const boxes = ctrls.filter(c => c.type === 'checkbox');
+    const wd = /-CheckboxGroup$/.test(g.getAttribute('data-automation-id') || '');
+    if (!boxes.length || boxes.length !== ctrls.length || (boxes.length < 2 && !wd) || boxes.some(c => grouped.has(c))) continue;
+    const head = groupHead(g);
+    if (!head || !shown(g)) continue;
+    boxes.forEach(c => grouped.add(c));
+    out.push({selector: sel(g), label: head, field_type: 'checkbox_group', labelled: true, section: sec(boxes[0]),
+              required: g.getAttribute('aria-required') === 'true' || star(g.querySelector('legend') && g.querySelector('legend').innerText) || boxes.some(marked),
+              options: boxes.map(boxLabel), value: boxes.filter(c => c.checked).map(boxLabel).join('; ')});
+  }
+  // Workday's date box: separate Day / Month / Year sections (in the site's order) make one date question.
+  const DATE_PART = /^dateSection(Day|Month|Year)-input$/;
   for (const el of base.querySelectorAll('input, select, textarea')) {
     const type = el.tagName === 'INPUT' ? (el.type || 'text').toLowerCase() : el.tagName.toLowerCase();
     if (['hidden', 'submit', 'button', 'image', 'reset'].includes(type) || el.disabled || !visible(el)) continue;
+    if (grouped.has(el)) continue;
+    if (DATE_PART.test(el.getAttribute('data-automation-id') || '')) {
+      const wrap = el.closest('[data-automation-id="dateInputWrapper"]') || el.parentElement;
+      if (seenDate.has(wrap)) continue; seenDate.add(wrap);
+      const parts = Array.from(wrap.querySelectorAll('input')).filter(x => DATE_PART.test(x.getAttribute('data-automation-id') || ''));
+      const lf = el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      const fs = el.closest('fieldset'); const lg = fs && fs.querySelector('legend');
+      const human = (lf && strip(lf.innerText)) || fieldLabel(el) || (lg && strip(lg.innerText)) || '';
+      const full = parts.every(x => x.value);
+      out.push({selector: sel(el), label: human || 'Date', field_type: 'date_parts', labelled: !!human, section: sec(el),
+                parts: parts.map(x => x.getAttribute('data-automation-id')[11]).join(''),
+                required: parts.some(marked) || dropReq(el) || !!(lf && star(lf.innerText)),
+                options: [], value: full ? parts.map(x => x.value).join('/') : ''});
+      continue;
+    }
     if (type === 'radio') {
       if (seenRadio.has(el.name)) continue; seenRadio.add(el.name);
       const group = Array.from(document.querySelectorAll(`input[type=radio][name="${el.name}"]`));
@@ -156,6 +195,7 @@ class Field:
     labelled: bool = True   # False when the only "label" is the HTML name attribute
     section: str = ""       # "education" / "work": filled from the library by sections.py, never asked
     value: str = ""         # what the site already shows (Autofill with Resume, an earlier attempt): left as is
+    parts: str = ""         # date_parts: the date box's sections in the site's order, e.g. "DMY", "MY"
 
 
 @dataclass
@@ -192,7 +232,8 @@ ROOT_JS = r"""
 """
 
 
-CHOICE_TYPES = ("select", "radio", "checkbox", "listbox", "combobox")
+CHOICE_TYPES = ("select", "radio", "checkbox", "listbox", "combobox", "checkbox_group")
+MULTI_SEP = "; "  # a checkbox group's answer: its ticked options joined
 DROPDOWNS = ("listbox", "combobox")
 
 OPTIONS_JS = r"""
@@ -386,6 +427,14 @@ def _read_choices(page, f: Field, max_groups: int = 20) -> list[str]:
 def enrich_options(page, fields: list) -> list:
     """Open each custom dropdown to read its choices (they only exist while it's open), then close it."""
     for f in fields:
+        if f.field_type == "checkbox_group":  # the whole list, and ticks on rows that weren't drawn yet
+            try:
+                rows = _walk_group(page, f)
+                f.options = [r["text"] for r in rows] or f.options
+                f.value = MULTI_SEP.join(r["text"] for r in rows if r["checked"]) or f.value
+            except Exception:
+                pass
+            continue
         if f.field_type in DROPDOWNS and not f.options and not f.value:
             try:
                 f.options = _read_choices(page, f)
@@ -435,6 +484,140 @@ def _choose(page, f: Field, value: str) -> None:
             opts = page.evaluate(OPTIONS_JS)
     if page.evaluate(OPTIONS_JS):  # multi-select lists stay open after a pick
         _close_dropdown(page)
+
+
+GROUP_JS = r"""
+([sel, mode]) => {
+  // A checkbox group's drawn boxes (marked data-aja-gopt=i). mode "top" scrolls its list back to the start, "next"
+  // moves it on one screen: virtual lists (Workday) only draw the rows in view, so the caller walks the list.
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const g = document.querySelector(sel);
+  if (!g) return null;
+  const boxes = Array.from(g.querySelectorAll('input[type=checkbox]'));
+  document.querySelectorAll('[data-aja-gopt]').forEach(e => e.removeAttribute('data-aja-gopt'));
+  const rows = boxes.map((c, i) => { c.setAttribute('data-aja-gopt', String(i));
+    const l = (c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || c.closest('label');
+    return {text: clean((l || {}).innerText || c.getAttribute('aria-label') || c.value), checked: c.checked}; });
+  let box = boxes[0] && boxes[0].parentElement;
+  while (box && box !== g && !(box.scrollHeight > box.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+  if (box === g && !(g.scrollHeight > g.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(g).overflowY))) box = null;
+  let moved = false;
+  if (box && mode === 'top') box.scrollTop = 0;
+  if (box && mode === 'next') { const before = box.scrollTop; box.scrollTop = before + Math.max(20, box.clientHeight * 0.8); moved = box.scrollTop > before; }
+  return {rows, moved};
+}
+"""
+
+
+def _walk_group(page, f: Field, visit=None) -> list[dict]:
+    """Every box of a checkbox group, from the top of its list down. visit(rows) runs on each screen's drawn rows
+    (marked data-aja-gopt) before the list moves on."""
+    page.evaluate(GROUP_JS, [f.selector, "top"])
+    page.wait_for_timeout(150)
+    seen, out = set(), []
+    for _ in range(200):
+        info = page.evaluate(GROUP_JS, [f.selector, "read"])
+        if not info:
+            break
+        for r in info["rows"]:
+            if r["text"] not in seen:
+                seen.add(r["text"])
+                out.append(r)
+        if visit:
+            visit(info["rows"])
+        if not page.evaluate(GROUP_JS, [f.selector, "next"])["moved"]:
+            break
+        page.wait_for_timeout(150)
+    return out
+
+
+def _tick_group(page, f: Field, value: str) -> None:
+    """Tick each chosen option (scrolling a virtual list to reach it). Never unticks anything."""
+    want = []
+    for item in [x.strip() for x in value.split(MULTI_SEP.strip()) if x.strip()]:
+        i = _best_option(f.options, item) if f.options else None
+        want.append((f.options[i] if i is not None else item).lower())
+    left = set(want)
+
+    def visit(rows):
+        for i, r in enumerate(rows):
+            t = r["text"].lower()
+            if t in left:
+                left.discard(t)
+                if not r["checked"]:
+                    el = f'[data-aja-gopt="{i}"]'
+                    try:
+                        page.check(el, timeout=2000)
+                    except Exception:  # styled box hidden behind its label
+                        page.eval_on_selector(el, "e => { const l = e.id && document.querySelector(`label[for=\"${CSS.escape(e.id)}\"]`); "
+                                                  "(l || e).click(); if (!e.checked) e.click(); }")
+    _walk_group(page, f, visit)
+    if left:
+        raise ChoiceNotFound("no box for " + ", ".join(f"“{x}”" for x in sorted(left)))
+
+
+_MONTHS = {m: i + 1 for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"))}
+
+
+def parse_date(text: str, order: str = "MDY") -> tuple[int | None, int | None, int | None]:
+    """(day, month, year) from an answer: "15/05/2027", "2027-05-15", "May 15, 2027", "05/2027", "2027".
+    An ambiguous 03/04/2027 is read in the date box's own order (order: its sections, e.g. "DMY")."""
+    t = (text or "").strip().lower()
+    m = re.fullmatch(r"(\d{4})-(\d{1,2})(?:-(\d{1,2}))?", t)
+    if m:
+        return (int(m.group(3)) if m.group(3) else None), int(m.group(2)), int(m.group(1))
+    m = re.fullmatch(r"(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})", t)
+    if m:
+        a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        day_first = a > 12 or (b <= 12 and order.find("D") != -1 and order.find("D") < order.find("M"))
+        return (a, b, y) if day_first else (b, a, y)
+    m = re.fullmatch(r"(\d{1,2})[/.\-](\d{4})", t)
+    if m:
+        return None, int(m.group(1)), int(m.group(2))
+    year = re.search(r"\b(19|20)\d{2}\b", t)
+    month = next((n for name, n in _MONTHS.items() if re.search(rf"\b{name}[a-z]*\.?", t)), None)
+    if not year:
+        return None, None, None
+    rest = t.replace(year.group(0), " ")
+    day = re.search(r"\b(\d{1,2})(st|nd|rd|th)?\b", rest) if month else None
+    return (int(day.group(1)) if day else None), month, int(year.group(0))
+
+
+def type_into(page, selector: str, text: str) -> None:
+    """Type into a box the way a person does (Workday's date sections throw away pasted values); fill as a fallback."""
+    page.click(selector, timeout=3000)
+    page.keyboard.press("ControlOrMeta+A")
+    page.keyboard.type(text, delay=30)
+    if page.input_value(selector, timeout=2000).lstrip("0") != text.lstrip("0"):
+        page.fill(selector, text, timeout=3000)
+
+
+DATE_PARTS_JS = r"""
+(sel) => {
+  document.querySelectorAll('[data-aja-dp]').forEach(e => e.removeAttribute('data-aja-dp'));
+  const el = document.querySelector(sel);
+  if (!el) return [];
+  const wrap = el.closest('[data-automation-id="dateInputWrapper"]') || el.parentElement;
+  return Array.from(wrap.querySelectorAll('input')).filter(x => /^dateSection(Day|Month|Year)-input$/.test(x.getAttribute('data-automation-id') || ''))
+    .map((x, i) => { x.setAttribute('data-aja-dp', String(i)); return x.getAttribute('data-automation-id')[11]; });
+}
+"""
+
+
+def _fill_date(page, f: Field, value: str) -> None:
+    order = f.parts or "MDY"
+    day, month, year = parse_date(value, order)
+    if not year:
+        raise ValueError(f"not a date: {value!r}")
+    if f.field_type == "date":
+        page.fill(f.selector, f"{year:04d}-{month or 1:02d}-{day or 1:02d}", timeout=3000)
+        return
+    if f.field_type == "month":
+        page.fill(f.selector, f"{year:04d}-{month or 1:02d}", timeout=3000)
+        return
+    text = {"D": f"{day or 1:02d}", "M": f"{month or 1:02d}", "Y": f"{year:04d}"}
+    for i, p in enumerate(page.evaluate(DATE_PARTS_JS, f.selector)):
+        type_into(page, f'[data-aja-dp="{i}"]', text[p])
 
 
 def scan_form(page, root: str | None = None) -> list[Field]:
@@ -868,6 +1051,16 @@ def fit_lookup(q) -> None:
     lk, f = q.lookup, q.field
     if lk is None or not lk.answer or f.field_type not in CHOICE_TYPES or not f.options:
         return
+    if f.field_type == "checkbox_group":  # each saved pick onto this form's boxes; picks it doesn't have are dropped
+        picks = []
+        for item in [x.strip() for x in lk.answer.split(MULTI_SEP.strip()) if x.strip()]:
+            i = _best_option(f.options, item)
+            if i is not None and f.options[i] not in picks:
+                picks.append(f.options[i])
+        fitted = MULTI_SEP.join(picks) or None
+        if fitted != lk.answer:
+            q.lookup = dataclasses.replace(lk, answer=fitted, auto=bool(lk.auto and fitted))
+        return
     v = lk.answer.strip().lower()
     in_group = [o for o in f.options if SEP in o and o.split(SEP)[0].strip().lower() == v]
     if in_group:  # saved "Website" but the form has Website > (several choices): one fits, else C picks
@@ -946,6 +1139,10 @@ def _set(page, f: Field, value: str) -> None:
                 return
     elif f.field_type in DROPDOWNS:
         _choose(page, f, value)
+    elif f.field_type == "checkbox_group":
+        _tick_group(page, f, value)
+    elif f.field_type in ("date", "month", "date_parts"):
+        _fill_date(page, f, value)
     elif f.field_type == "checkbox":
         want = value.strip().lower() in ("yes", "true", "checked", "1", "on")
         try:
@@ -1002,7 +1199,10 @@ def prefill_values(plan: FillPlan) -> dict:
 def read_values(page, fields: list) -> dict:
     out = {}
     for f in fields:
-        if f.field_type in ("radio", "checkbox", "file", "listbox"):
+        if f.field_type in ("radio", "checkbox", "file", "listbox", "checkbox_group"):
+            continue
+        if f.field_type == "date_parts":
+            out.update(read_current(page, [f]))
             continue
         try:
             out[f.selector] = page.input_value(f.selector, timeout=3000)
@@ -1013,6 +1213,15 @@ def read_values(page, fields: list) -> dict:
 
 def clear_values(page, fields: list) -> None:
     for f in fields:
+        if f.field_type == "date_parts":  # each section, by key (Workday throws away a pasted "")
+            for i, _ in enumerate(page.evaluate(DATE_PARTS_JS, f.selector)):
+                try:
+                    page.click(f'[data-aja-dp="{i}"]', timeout=3000)
+                    page.keyboard.press("ControlOrMeta+A")
+                    page.keyboard.press("Backspace")
+                except Exception:
+                    pass
+            continue
         if f.field_type not in CHOICE_TYPES and f.field_type != "file":
             try:
                 page.fill(f.selector, "", timeout=3000)
@@ -1074,7 +1283,8 @@ _TOOLBAR_JS = r"""
 
 
 # One field's current value as C would answer it ({selector, type} -> text), or null if it isn't on the page.
-# Radios give the checked option's label, checkboxes "Yes" or "", selects the chosen option's text.
+# Radios give the checked option's label, checkboxes "Yes" or "", selects the chosen option's text, checkbox groups
+# the ticked options joined by "; " (drawn rows only), split dates "15/05/2027" in the box's own order.
 READ_JS = r"""
 (f) => {
   const clean = s => (s || '').replace(/\s+/g, ' ').trim();
@@ -1087,6 +1297,13 @@ READ_JS = r"""
     const el = document.querySelector(f.selector);
     if (!el) return null;
     if (f.type === 'checkbox') return el.checked ? 'Yes' : '';
+    if (f.type === 'checkbox_group') return Array.from(el.querySelectorAll('input[type=checkbox]')).filter(c => c.checked)
+      .map(c => clean(((c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || c.closest('label') || {}).innerText || c.value)).join('; ');
+    if (f.type === 'date_parts') {
+      const wrap = el.closest('[data-automation-id="dateInputWrapper"]') || el.parentElement;
+      const parts = Array.from(wrap.querySelectorAll('input')).filter(x => /^dateSection(Day|Month|Year)-input$/.test(x.getAttribute('data-automation-id') || ''));
+      return parts.every(x => x.value) ? parts.map(x => x.value).join('/') : '';
+    }
     if (el.tagName === 'SELECT') {
       const o = el.options[el.selectedIndex];
       if (!o || el.value === '' || (el.selectedIndex === 0 && /^(select|choose|--|please)/i.test(clean(o.text)))) return '';
@@ -1108,7 +1325,14 @@ def read_current(page, fields) -> dict:
     """What each field holds now, choice fields included (see READ_JS)."""
     spec = [{"selector": f.selector, "type": f.field_type} for f in fields if f.field_type != "file"]
     vals = page.evaluate("fs => fs.map(f => [f.selector, (" + READ_JS.strip() + ")(f)])", spec)
-    return {sel: v for sel, v in vals if v is not None}
+    out = {sel: v for sel, v in vals if v is not None}
+    for f in fields:  # a virtual list only draws some rows: walk it for ticks further down
+        if f.field_type == "checkbox_group" and f.selector in out:
+            try:
+                out[f.selector] = MULTI_SEP.join(r["text"] for r in _walk_group(page, f) if r["checked"])
+            except Exception:
+                pass
+    return out
 
 
 def mark_for_review(page, selectors) -> None:
