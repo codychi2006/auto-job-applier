@@ -999,19 +999,30 @@ def _next_info(page):
         return None
 
 
+def _still_the_form(page) -> bool:
+    try:
+        return looks_like_application(scan_form_anywhere(page))
+    except Exception:  # navigating
+        return False
+
+
 def next_page(page, wait_ms: int = 20000, hops: int = 3):
     """After a page is filled: click Next / Save and Continue and scan what comes. Never clicks a submit button.
 
     Returns (outcome, page, fields): "next" with the new page's fields, "final" when only Submit is left,
-    "none" when there is no next button (one-page form), "stuck" when the site didn't move on (errors).
+    "none" when there is no next button but the page is still the application form (one-page form with an oddly
+    worded Submit), "unknown" when the page is none of these (a sign-in or email step, a page that can't be read),
+    "stuck" when the site didn't move on (errors). Only "final" and "none" may count as finished.
 
     Between steps Workday clears the page and shows only a spinner, then draws the footer before the questions.
     Neither of those is the next page: wait for its questions (or the Submit-only page) before deciding."""
     info = _next_info(page)
     if info is None:
-        return "none", page, []
+        return "unknown", page, []
     if not info["next"]:
-        return ("final" if info["final"] else "none"), page, []
+        if info["final"]:
+            return "final", page, []
+        return ("none" if _still_the_form(page) else "unknown"), page, []
     for _ in range(hops):
         before = _page_sig(page, scan_form_anywhere(page))
         pages_before = list(page.context.pages)
@@ -1019,33 +1030,130 @@ def next_page(page, wait_ms: int = 20000, hops: int = 3):
             page.click('[data-aja-next="1"]', force=True, timeout=5000)  # force: Workday's click_filter overlay
         except Exception:
             return "stuck", page, []
-        waited, fields, changed = 0, [], False
-        while waited < wait_ms:
-            page.wait_for_timeout(500)
-            waited += 500
-            new = [p for p in page.context.pages if p not in pages_before]
-            if new:
-                page, pages_before = new[-1], list(page.context.pages)
-                page.wait_for_load_state("domcontentloaded")
-            try:
-                fields = scan_form_anywhere(page)
-            except Exception:  # navigating
-                continue
-            if _page_sig(page, fields) == before:
-                continue
-            changed = True
-            if fields:
-                return "next", page, wait_until_stable(page, scan_form_anywhere(page))  # let the rest draw
-            info = _next_info(page)
-            if info and info["final"] and not info["next"]:
-                return "final", page, []
-        if not changed:
-            return "stuck", page, []
+        outcome, page, fields = _after_click(page, before, pages_before, wait_ms)
+        if outcome != "changed":
+            return outcome, page, fields
         # a page with nothing to fill (e.g. instructions): move past it, or stop at the submit page
         info = _next_info(page)
         if not info or not info["next"]:
-            return ("final" if info and info["final"] else "stuck"), page, []
+            return ("final" if info and info["final"] else "unknown"), page, []
     return "stuck", page, []
+
+
+def _after_click(page, before, pages_before, wait_ms):
+    """Wait for what a click brings. Returns (outcome, page, fields): "next" with the new page's fields, "final"
+    for the Submit-only page, "changed" for a different page with nothing to fill, "stuck" when nothing changed."""
+    waited, changed = 0, False
+    while waited < wait_ms:
+        page.wait_for_timeout(500)
+        waited += 500
+        new = [p for p in page.context.pages if p not in pages_before]
+        if new:
+            page, pages_before = new[-1], list(page.context.pages)
+            page.wait_for_load_state("domcontentloaded")
+        try:
+            fields = scan_form_anywhere(page)
+        except Exception:  # navigating
+            continue
+        if _page_sig(page, fields) == before:
+            continue
+        changed = True
+        if fields:
+            return "next", page, wait_until_stable(page, scan_form_anywhere(page))  # let the rest draw
+        info = _next_info(page)
+        if info and info["final"] and not info["next"]:
+            return "final", page, []
+    return ("changed" if changed else "stuck"), page, []
+
+
+# ---- pages the app doesn't recognize: a short summary for Claude, and a layout fingerprint to remember ----
+SNAPSHOT_JS = r"""
+() => {
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const take = (sel, n, f) => [...document.querySelectorAll(sel)].filter(visible).map(f).filter(Boolean).slice(0, n);
+  const label = el => {
+    if (el.id) { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l) return clean(l.innerText); }
+    const l = el.closest('label'); if (l) return clean(l.innerText);
+    return clean(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.name || '');
+  };
+  return {
+    title: clean(document.title).slice(0, 120),
+    headings: take('h1, h2, h3, [role=heading]', 8, el => clean(el.innerText).slice(0, 120)),
+    buttons: [...new Set(take('button, a[href], [role=button], input[type=submit], input[type=button]', 40,
+      el => clean(el.tagName === 'INPUT' ? el.value : (el.innerText || el.getAttribute('aria-label'))).slice(0, 60)))].slice(0, 20),
+    inputs: take('input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select', 20,
+      el => [label(el).slice(0, 80), el.tagName === 'INPUT' ? (el.type || 'text') : el.tagName.toLowerCase()]),
+    text: clean(document.body ? document.body.innerText : '').slice(0, 600),
+  };
+}
+"""
+FINAL_WORDS = re.compile(r"submit|send|apply|finish|complete", re.I)
+
+
+def is_final_text(text: str) -> bool:
+    """A control the app must never press for C (Submit, Apply, Send, Finish, Complete)."""
+    return bool(FINAL_WORDS.search(text or ""))
+
+
+def page_snapshot(page) -> dict:
+    """Title, headings, button texts and input labels/types of the page; never what is typed in the inputs."""
+    from urllib.parse import urlparse
+    snap = page.evaluate(SNAPSHOT_JS)
+    snap["host"] = site_host(page.url)
+    snap["path"] = urlparse(page.url).path[:120]
+    return snap
+
+
+def page_fingerprint(snap: dict) -> str:
+    """Same layout on the same site = same fingerprint (digits, order and wording of body text don't matter)."""
+    import hashlib
+
+    def norm(t):
+        return re.sub(r"\d+", "", (t or "").lower()).strip()
+    parts = [snap.get("host", ""), norm((snap.get("headings") or [""])[0]),
+             "|".join(sorted(norm(b) for b in snap.get("buttons") or [])),
+             "|".join(sorted(t for _, t in snap.get("inputs") or []))]
+    return hashlib.sha1("\n".join(parts).encode()).hexdigest()[:16]
+
+
+MARK_JS = r"""
+(want) => {
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  document.querySelectorAll('[data-aja-act]').forEach(e => e.removeAttribute('data-aja-act'));
+  for (const el of document.querySelectorAll('button, a[href], [role=button], input[type=submit], input[type=button]')) {
+    if (!visible(el) || el.disabled) continue;
+    const t = clean(el.tagName === 'INPUT' ? el.value : (el.innerText || el.getAttribute('aria-label'))).slice(0, 60);
+    if (t === want) { el.setAttribute('data-aja-act', '1'); return true; }
+  }
+  return false;
+}
+"""
+
+
+def click_and_follow(page, button: str, wait_ms: int = 20000):
+    """Click the visible control with exactly this text, then see what comes like next_page does.
+    Raises ValueError for a Submit-like control. Returns (outcome, page, fields)."""
+    if is_final_text(button):
+        raise ValueError(f"Won't press “{button}”: only you submit applications.")
+    if not page.evaluate(MARK_JS, button):
+        return "stuck", page, []
+    before = _page_sig(page, scan_form_anywhere(page))
+    pages_before = list(page.context.pages)
+    try:
+        page.click('[data-aja-act="1"]', force=True, timeout=5000)
+    except Exception:
+        return "stuck", page, []
+    outcome, page, fields = _after_click(page, before, pages_before, wait_ms)
+    if outcome != "changed":
+        return outcome, page, fields
+    info = _next_info(page)
+    if info and info["next"]:
+        return next_page(page, wait_ms=wait_ms)
+    if info and info["final"]:
+        return "final", page, []
+    return ("none" if _still_the_form(page) else "unknown"), page, []
 
 
 US_STATES = {
@@ -1649,6 +1757,36 @@ class BrowserSession:
             outcome, page, fields = next_page(page)
             if self._pages.get(job_id) is not page:
                 self._pages[job_id] = page
+            if outcome == "next":
+                enrich_options(page, fields)
+            return outcome, fields
+        return self.call(go, timeout=300)
+
+    def snapshot_page(self, job_id: int) -> dict:
+        """A short summary of the job's tab for Claude (see page_snapshot)."""
+        return self.call(lambda ctx: page_snapshot(self._page(job_id)))
+
+    def act_on_page(self, job_id: int, action: str, button: str | None = None):
+        """Do what was decided for an unrecognized page. Returns (outcome, fields) like next_page.
+        "click": press the control with that exact text (never a Submit-like one, ValueError).
+        "sign_in": sign in with a password the app already saved for this site; never creates an account."""
+        if action == "click" and is_final_text(button or ""):
+            raise ValueError(f"Won't press “{button}”: only you submit applications.")
+
+        def go(ctx):
+            page = self._page(job_id)
+            if action == "click":
+                outcome, page, fields = click_and_follow(page, button or "")
+            elif action == "sign_in":
+                host, email = site_host(page.url), account_email()
+                pws = known_passwords(host)
+                if not email or not pws:
+                    return "stuck", []
+                page, fields = sign_in(page, email, pws, None)
+                outcome = "next" if fields and not needs_sign_in(fields) else "stuck"
+            else:
+                raise ValueError(f"Unknown action {action!r}")
+            self._pages[job_id] = page
             if outcome == "next":
                 enrich_options(page, fields)
             return outcome, fields

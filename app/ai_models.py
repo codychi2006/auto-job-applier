@@ -117,3 +117,11 @@ class ChoicePick(BaseModel):
 class FieldMeaning(BaseModel):
     question: str
     kind: Literal["short", "writing"]
+
+
+class PageVerdict(BaseModel):
+    """What an application page the app doesn't recognize is, and what to do on it."""
+    kind: Literal["sign_in", "email_step", "continue", "verification", "confirmation", "error", "other"]
+    action: Literal["click", "sign_in", "ask"]
+    button: str | None = None
+    note: str

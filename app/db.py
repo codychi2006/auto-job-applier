@@ -33,6 +33,10 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS site_accounts (
     host TEXT PRIMARY KEY, email TEXT, password TEXT, created_at TEXT, job_id INTEGER
 );
+CREATE TABLE IF NOT EXISTS page_patterns (
+    host TEXT NOT NULL, fingerprint TEXT NOT NULL, kind TEXT, action TEXT, button TEXT, note TEXT,
+    uses INTEGER DEFAULT 0, created_at TEXT, PRIMARY KEY (host, fingerprint)
+);
 CREATE TABLE IF NOT EXISTS experiences (
     id INTEGER PRIMARY KEY, kind TEXT DEFAULT 'work', title TEXT NOT NULL, org TEXT,
     start TEXT, end TEXT, bullets TEXT, skills TEXT, on_resume INTEGER DEFAULT 1, resume_id INTEGER,
@@ -182,6 +186,34 @@ def site_account_for_job(job_id: int) -> dict | None:
 def site_accounts() -> list[dict]:
     with db() as c:
         return [dict(r) for r in c.execute("SELECT * FROM site_accounts ORDER BY created_at DESC")]
+
+
+# ---- pages the app didn't recognize, and what was decided for them (per site and page layout) ----
+def save_page_pattern(host: str, fingerprint: str, kind: str, action: str, button, note: str) -> None:
+    with db() as c:
+        c.execute("INSERT OR REPLACE INTO page_patterns (host, fingerprint, kind, action, button, note, uses, "
+                  "created_at) VALUES (?,?,?,?,?,?,0,?)", (host, fingerprint, kind, action, button, note, now()))
+
+
+def page_pattern(host: str, fingerprint: str) -> dict | None:
+    with db() as c:
+        r = c.execute("SELECT * FROM page_patterns WHERE host = ? AND fingerprint = ?", (host, fingerprint)).fetchone()
+        return dict(r) if r else None
+
+
+def page_patterns() -> list[dict]:
+    with db() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM page_patterns ORDER BY host, created_at DESC")]
+
+
+def use_page_pattern(host: str, fingerprint: str) -> None:
+    with db() as c:
+        c.execute("UPDATE page_patterns SET uses = uses + 1 WHERE host = ? AND fingerprint = ?", (host, fingerprint))
+
+
+def forget_page_pattern(host: str, fingerprint: str) -> None:
+    with db() as c:
+        c.execute("DELETE FROM page_patterns WHERE host = ? AND fingerprint = ?", (host, fingerprint))
 
 
 # ---- jobs ----
