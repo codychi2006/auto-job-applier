@@ -1,0 +1,16 @@
+<html><body><form>
+<!-- Greenhouse job-boards dropdown (react-select): a combobox input plus react-select's invisible required-check input. -->
+<div class="select__container"><label id="q1-label" for="q1">Will you require visa sponsorship?*</label>
+  <div class="select-shell" style="position:relative">
+    <div class="select__control"><div class="select__placeholder">Select...</div>
+      <input class="select__input" id="q1" role="combobox" aria-autocomplete="list" aria-labelledby="q1-label" aria-required="true" value=""></div>
+    <input required name="question_1" tabindex="-1" aria-hidden="true" value="" style="opacity:0;pointer-events:none;position:absolute;bottom:0;left:0;right:0;width:100%">
+  </div></div>
+<div class="select__container"><label id="q2-label" for="q2">Preferred coding language*</label>
+  <div class="select-shell" style="position:relative">
+    <div class="select__control"><div class="select__placeholder">Select...</div>
+      <input class="select__input" id="q2" role="combobox" aria-autocomplete="list" aria-labelledby="q2-label" value=""></div>
+    <div style="opacity:0"><input required name="question_2" tabindex="-1" value=""></div>
+  </div></div>
+<div class="field"><label for="gh">GitHub Profile</label><input id="gh" name="github"></div>
+</form></body></html>

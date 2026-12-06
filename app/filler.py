@@ -98,6 +98,14 @@ SCAN_JS = r"""
       for (let p = n.previousElementSibling; p; p = p.previousElementSibling) { const t = clean(p.innerText); if (t) return t.slice(0, 300); }
     return '';
   };
+  // Inputs no person can see or reach: hidden from screen readers, or invisible and skipped by Tab.
+  const helper = el => {
+    if (['radio', 'checkbox', 'file', 'hidden'].includes(el.type)) return false;  // styled boxes hide their real input
+    if (el.getAttribute('aria-hidden') === 'true') return true;
+    if (el.getAttribute('tabindex') !== '-1') return false;
+    for (let n = el, d = 0; n && d < 4; n = n.parentElement, d++) if (getComputedStyle(n).opacity === '0') return true;
+    return false;
+  };
   const sec = el => (el.closest('[data-aja-section]') || {dataset: {}}).dataset.ajaSection || '';  // inside Education / Work Experience
   const blank = /^(select( one)?|choose( one)?|please select|--.*|)$/i;  // a dropdown showing no choice yet
   const out = []; const seenRadio = new Set(); const grouped = new Set(); const seenDate = new Set();
@@ -127,6 +135,7 @@ SCAN_JS = r"""
   const DATE_PART = /^dateSection(Day|Month|Year)-input$/;
   for (const el of base.querySelectorAll('input, select, textarea')) {
     const type = el.tagName === 'INPUT' ? (el.type || 'text').toLowerCase() : el.tagName.toLowerCase();
+    if (helper(el)) continue;  // react-select's invisible required-check input and the like: not a question
     if (['hidden', 'submit', 'button', 'image', 'reset'].includes(type) || el.disabled || !visible(el)) continue;
     if (grouped.has(el)) continue;
     if (DATE_PART.test(el.getAttribute('data-automation-id') || '')) {
