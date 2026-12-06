@@ -16,6 +16,7 @@ classify_page = ai.classify_page  # module attribute so tests can stand in for C
 missed_questions = ai.missed_questions
 CAPTCHA_WAIT_S = 900  # how long a form waits for C to solve a CAPTCHA before it pauses with Continue
 CAPTCHA_POLL_S = 2
+YOU_WAIT_S = 1800  # how long a paused unexpected page is watched for C to handle it
 CAPTCHA_WAIT = "Solve the CAPTCHA in the browser window; the app carries on by itself once it's gone."
 CAPTCHA_TIMEOUT = ("The CAPTCHA in the browser window wasn't solved within 15 minutes. Solve it there, then press "
                    "Continue.")
@@ -34,9 +35,11 @@ def learn_from(snap: dict, events: list[dict], profile: dict) -> dict | None:
         v = _norm(profile.get(key)).lower()
         if v and v not in by_value:
             by_value[v] = key
-    typed, click = {}, None
+    typed, ticked, click = {}, {}, None
     for e in events:
-        if e.get("type") == "input" and e.get("input_type") != "password" and types.get(e.get("label")) not in (
+        if e.get("type") == "input" and types.get(e.get("label")) == "checkbox":
+            ticked[e["label"]] = bool(e.get("checked"))
+        elif e.get("type") == "input" and e.get("input_type") != "password" and types.get(e.get("label")) not in (
                 None, "password"):
             typed[e["label"]] = _norm(e.get("value")).lower()
         elif e.get("type") == "click" and e.get("text") in buttons and not filler.is_final_text(e["text"]):
@@ -46,7 +49,8 @@ def learn_from(snap: dict, events: list[dict], profile: dict) -> dict | None:
         return None
     if "password" in types.values():
         return {"kind": "sign_in", "action": "sign_in", "button": None, "fills": [], "note": "Sign-in page"}
-    fills = [[label, by_value[v]] for label, v in typed.items() if v in by_value]
+    fills = [[label, filler.TICK] for label, on in ticked.items() if on]
+    fills += [[label, by_value[v]] for label, v in typed.items() if v in by_value]
     return {"kind": "continue", "action": "click", "button": click, "fills": fills,
             "note": f"Learned from you: press “{click}”"}
 
@@ -60,8 +64,8 @@ SIGN_IN_FAILED = ("Couldn't get past this site's sign-in. If it asked you to ver
 NEXT_STUCK = ("The site didn't move to the next page, so it probably flagged something on this page. Fix it in the "
               "app's browser tab, click the site's Next / Save and Continue button yourself, then press Continue.")
 UNEXPECTED_PAGE = ("Needs you: the app reached a page it doesn't recognize (for example a sign-in or an email step), "
-                   "so it stopped instead of marking this done. Finish that step in the app's browser tab, then press "
-                   "Continue.")
+                   "so it stopped instead of marking this done. Do that step in the app's browser tab: the app "
+                   "notices, learns it for next time and carries on by itself (or press Continue).")
 FINAL_PAGE = ("That was the last page before Submit. Check every page in the tab and press the site's Submit "
               "button yourself.")
 MISSED_NOTE = "Before you press Submit, answer these in the tab (the app couldn't find them): "
@@ -102,6 +106,8 @@ class Slot:
     sections: object = None   # SectionReport for this page's Education / Work Experience, or None
     extras: set = dfield(default_factory=set)  # library project/leadership ids C ticked to add as jobs
     missed: list = dfield(default_factory=list)      # questions Claude saw on this page that the scan didn't find
+    fields: list = dfield(default_factory=list)      # what the last scan of this page found
+    recheck_note: str | None = None                  # what "Check this page again" did, for Review
     missed_all: list = dfield(default_factory=list)  # the same, for every page of this application
     learned: list = dfield(default_factory=list)     # of this page's misses, those remembered for the site
 
@@ -208,10 +214,9 @@ class Run:
             return found
 
     def recheck(self, job_id) -> None:
-        """Review's "Check this page again": scan the tab again and have Claude re-read every field, replacing the
-        saved readings, so a fixed reading is used on its own next time. The form comes back to Review when done."""
-        if self._no_ai or self._interpret is None:
-            raise NotReady("Claude isn't available right now, so the page can't be checked again.")
+        """Review's "Check this page again". First the normal retry: scan the tab again and plan it like a fresh page
+        (saved readings and answers; Claude only for wordings never seen). Only when that finds the page unchanged
+        does Claude re-read every field, replacing the saved readings so the fix is used on its own next time."""
         with self._cond:
             slot = next((s for s in self._slots if s.job_id == job_id), None)
             if slot is None or slot.state != "ready":
@@ -223,6 +228,20 @@ class Run:
             with self._cond:
                 slot.state = "ready"
             raise NotReady(f"Couldn't read the tab again: {e}")
+        sig = lambda fs: sorted((f.selector, f.field_type, f.label, tuple(f.options or ())) for f in fs)
+        before = {f.selector for f in slot.fields}
+        if sig(fields) != sig(slot.fields):
+            new = len([f for f in fields if f.selector not in before])
+            slot.recheck_note = (f"Found {new} new question{'s' if new != 1 else ''} on a normal retry." if new
+                                 else "The page changed since the last scan; it was read again the normal way.")
+            return self._plan(slot, fields)
+        if self._no_ai or self._interpret is None:
+            slot.recheck_note = "Nothing new on a normal retry, and Claude isn't available to re-read the page."
+            with self._cond:
+                slot.state = "ready"
+                self._cond.notify_all()
+            return
+        slot.recheck_note = "Nothing new on a normal retry, so Claude re-read the page."
         self._plan(slot, fields, force=True)
 
     def drop(self, job_id) -> None:
@@ -317,6 +336,8 @@ class Run:
 
     def _open(self, slot: Slot, job):
         if dict(job).get("_continue"):
+            with self._cond:
+                self._captchas.pop(job["id"], None)
             self._learn(job["id"])
         try:
             opener = self._session().open_job
@@ -336,6 +357,8 @@ class Run:
             return self._pause(slot, NO_FORM, "open")
         if filler.needs_sign_in(fields):
             return self._pause(slot, SIGN_IN_FAILED if filler.account_email() else SIGN_IN, "open")
+        if filler.is_gate(fields):  # e.g. a sign-in choice page with a privacy box: not questions
+            return self._after(slot, *self._resolve(slot.job_id, "unknown", []), resume="open", new_page=False)
         self._plan(slot, fields)
 
     def _next(self, job_id):
@@ -346,6 +369,11 @@ class Run:
             outcome, fields = step(job_id) if step else ("none", [])
         except Exception as e:
             return self._fail(slot, f"Couldn't move to the next page: {e}")
+        self._after(slot, *self._resolve(job_id, outcome, fields), resume="next")
+
+    def _resolve(self, job_id, outcome, fields):
+        """While the page is one the app doesn't recognize: take up to MAX_ASSISTS remembered / Claude steps.
+        Returns (outcome, fields, note)."""
         note = None
         for _ in range(MAX_ASSISTS if hasattr(self._session(), "act_on_page") else 0):
             if outcome != "unknown":
@@ -356,19 +384,31 @@ class Run:
                 break
             if not acted:
                 break  # handed to C (Claude's note says why), or no answer to act on
+        return outcome, fields, note
+
+    def _after(self, slot, outcome, fields, note, resume, new_page=True):
+        """Act on where the application is now: prepare its questions, finish, or stop for C."""
+        job_id = slot.job_id
         if outcome == "stuck":
-            return self._pause(slot, NEXT_STUCK, "next")
+            return self._pause(slot, NEXT_STUCK, resume)
         if outcome == "unknown":
             msg = UNEXPECTED_PAGE + (f" Claude thinks this is: {note}" if note else "")
-            if self._pause(slot, msg, "next", fail=False):
+            if self._pause(slot, msg, resume, fail=False):
                 return
             self._watch(job_id)
-            return self._fail(slot, msg)
+            self._fail(slot, msg)
+            if job_id in _PAUSED:  # notice when C has handled it, then carry on without Continue
+                now = time.monotonic()
+                with self._cond:
+                    self._captchas[job_id] = [now + YOU_WAIT_S, now + CAPTCHA_POLL_S, "you"]
+                    self._cond.notify_all()
+            return
         if outcome == "next":
             if filler.needs_sign_in(fields):
                 return self._fail(slot, SIGN_IN_FAILED)
             with self._cond:
-                slot.page += 1
+                if new_page:
+                    slot.page += 1
                 slot.prefilled = {}
             return self._plan(slot, fields)
         with self._cond:
@@ -402,7 +442,43 @@ class Run:
             self._cond.notify_all()
         return True
 
+    def _check_you(self, job_id, wait):
+        """A paused unexpected page: has C handled it (the page changed)? Then learn it and carry on."""
+        snap = _PAUSED.get(job_id)
+        try:
+            now_fp = filler.page_fingerprint(self._session().snapshot_page(job_id))
+        except Exception:  # tab closed: stop watching
+            with self._cond:
+                self._captchas.pop(job_id, None)
+            return
+        now = time.monotonic()
+        if snap is None or now_fp == filler.page_fingerprint(snap):
+            with self._cond:
+                if snap is None or now >= wait[0]:
+                    self._captchas.pop(job_id, None)
+                else:
+                    wait[1] = now + CAPTCHA_POLL_S
+            return
+        with self._cond:
+            self._captchas.pop(job_id, None)
+            slot = next((s for s in self._slots if s.job_id == job_id), None)
+            if slot is None or slot.state != "error":
+                return
+            slot.state, slot.error = "next page", None
+            self._cond.notify_all()
+        db.update_job(job_id, prep_error=None)
+        self._learn(job_id)
+        try:
+            outcome, fields = self._session().read_tab(job_id)
+        except Exception as e:
+            return self._fail(slot, f"Couldn't read the page: {e}")
+        self._after(slot, *self._resolve(job_id, outcome, fields), resume="next")
+
     def _check_captcha(self, job_id):
+        with self._cond:
+            wait = self._captchas.get(job_id)
+        if wait is not None and wait[2] == "you":
+            return self._check_you(job_id, wait)
         with self._cond:
             wait = self._captchas.get(job_id)
             slot = self.slot(job_id)
@@ -482,12 +558,13 @@ class Run:
             except Exception:
                 return "unknown", [], None, False
             kind, action, button, note = v.kind, v.action, v.button, v.note
-            fills = [(f.input, f.profile_key) for f in v.fills]
+            fills = [(f.input, filler.TICK if f.profile_key == "check" else f.profile_key) for f in v.fills]
         if action == "create_account" and filler.has_account(host):
             action = "sign_in"  # never a second account: it would lose the first password
         types = {label: t for label, t in snap.get("inputs") or []}
-        values = [(label, profile.get(key, "")) for label, key in fills]
-        fills_ok = all(label in types and types[label] != "password" and value for label, value in values)
+        values = [(label, filler.TICK if key == filler.TICK else profile.get(key, "")) for label, key in fills]
+        fills_ok = all(label in types and value and ((value == filler.TICK) == (types[label] == "checkbox"))
+                       and types[label] != "password" for label, value in values)
         email = filler.account_email()
         safe = fills_ok and (
             (action == "click" and button in (snap.get("buttons") or []) and not filler.is_final_text(button))
@@ -517,7 +594,7 @@ class Run:
 
     def _plan(self, slot: Slot, fields, force: bool = False):
         plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None)
-        slot.plan = plan
+        slot.plan, slot.fields = plan, list(fields)
         pending = [q for q in plan.questions if not q.no_memory]
         check = self._checks_missed()
         with self._cond:

@@ -370,7 +370,7 @@ def test_recorder_captures_typing_and_click_across_navigation(session):
         page.wait_for_timeout(1500)
     session.call(by_hand)
     events = session.recorded(1)
-    assert {"type": "input", "label": "Work email", "input_type": "email", "value": "me@x.com"} in events
+    assert {"type": "input", "label": "Work email", "input_type": "email", "value": "me@x.com", "checked": False} in events
     assert {"type": "click", "text": "Keep going"} in events
     assert "secret-pw" not in str(events)
     assert session.recorded(1) == []  # read once

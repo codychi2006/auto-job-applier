@@ -1,0 +1,13 @@
+<html><body><div id="v"></div>
+<script>
+// OCLC-like: choose how to sign in; the privacy box must be ticked first.
+const v = document.getElementById('v');
+v.innerHTML = '<h2>How do you want to sign in?</h2><button>Sign in with Google</button>' +
+  '<label><input type="checkbox" id="pp"> I confirm that I have read and understand the privacy statement</label>' +
+  '<button onclick="go()">Sign in with email</button>';
+function go() {
+  if (!document.getElementById('pp').checked) return;
+  setTimeout(() => { v.innerHTML = '<label for="w">Why do you want to work here?</label><textarea id="w"></textarea>' +
+    '<button>Submit</button>'; }, 300);
+}
+</script></body></html>

@@ -793,6 +793,15 @@ def looks_like_application(fields: list[Field]) -> bool:
     return any(f.field_type == "file" or name.search(f.label) for f in fields)
 
 
+_CONSENT = re.compile(r"agree|consent|privacy|terms|confirm|acknowledg|certif|policy|read and understand", re.I)
+
+
+def is_gate(fields: list[Field]) -> bool:
+    """A page whose only boxes are consent checkboxes (e.g. a sign-in choice page with "I have read the privacy
+    statement"): not a page of application questions."""
+    return bool(fields) and all(f.field_type == "checkbox" and _CONSENT.search(f.label or "") for f in fields)
+
+
 def needs_sign_in(fields: list[Field]) -> bool:
     """Sites like Workday put a sign-in / create-account page between the Apply button and the form."""
     return any(f.field_type == "password" for f in fields)
@@ -1103,7 +1112,11 @@ def _after_click(page, before, pages_before, wait_ms):
             continue
         changed = True
         if fields:
-            return "next", page, wait_until_stable(page, scan_form_anywhere(page))  # let the rest draw
+            fields = wait_until_stable(page, scan_form_anywhere(page))  # let the rest draw
+            if not is_gate(fields):
+                return "next", page, fields
+            info = _next_info(page)  # consent boxes alone: questions only on the Submit page ("I certify ...")
+            return ("next", page, fields) if info and info["final"] and not info["next"] else ("unknown", page, [])
         info = _next_info(page)
         if info and info["final"] and not info["next"]:
             return "final", page, []
@@ -1287,12 +1300,15 @@ FILL_MARK_JS = r"""
   };
   document.querySelectorAll('[data-aja-fill]').forEach(e => e.removeAttribute('data-aja-fill'));
   for (const el of document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]), textarea')) {
-    if (!visible(el) || el.disabled) continue;
+    if ((!visible(el) && el.type !== 'checkbox') || el.disabled) continue;  // styled checkboxes hide the real box
     if (label(el).slice(0, 80) === want) { el.setAttribute('data-aja-fill', '1'); return el.type || 'text'; }
   }
   return null;
 }
 """
+
+
+TICK = "!check"  # a fill value meaning "tick this checkbox"
 
 
 def fill_by_label(page, fills) -> None:
@@ -1304,7 +1320,12 @@ def fill_by_label(page, fills) -> None:
             continue
         if kind == "password":
             raise ValueError("Won't type into a password box.")
-        page.fill('[data-aja-fill="1"]', value, timeout=5000)
+        if (value == TICK) != (kind == "checkbox"):
+            raise ValueError(f"“{label}” is a {kind} box.")
+        if value == TICK:
+            page.check('[data-aja-fill="1"]', force=True, timeout=5000)
+        else:
+            page.fill('[data-aja-fill="1"]', value, timeout=5000)
 
 
 RECORD_JS = r"""
@@ -1328,7 +1349,8 @@ RECORD_JS = r"""
     const el = ev.target;
     if (!el || !el.matches || !el.matches('input, textarea')) return;
     const type = el.type || 'text';
-    send({type: 'input', label: label(el).slice(0, 80), input_type: type, value: type === 'password' ? '' : (el.value || '')});
+    send({type: 'input', label: label(el).slice(0, 80), input_type: type,
+          value: (type === 'password' || type === 'checkbox' || type === 'radio') ? '' : (el.value || ''), checked: !!el.checked});
   }, true);
 })()
 """
@@ -2059,6 +2081,23 @@ class BrowserSession:
             return outcome, fields
         return self.call(go, timeout=300)
 
+    def read_tab(self, job_id: int):
+        """After C handled a page in the tab: what is there now. Returns (outcome, fields) like next_page:
+        "next" with questions to prepare, "final" for the Submit-only page, else "unknown"."""
+        def go(ctx):
+            page = self._page(job_id)
+            fields = scan_form_anywhere(page)
+            if fields:
+                fields = wait_until_stable(page, scan_form_anywhere(page))
+            if fields and not is_gate(fields) and not needs_sign_in(fields):
+                enrich_options(page, fields)
+                return "next", fields
+            info = _next_info(page)
+            if info and info["final"] and not info["next"]:
+                return "final", []
+            return "unknown", []
+        return self.call(go, timeout=120)
+
     def captcha_shown(self, job_id: int) -> bool:
         return self.call(lambda ctx: has_captcha(self._page(job_id)))
 
@@ -2104,10 +2143,10 @@ class BrowserSession:
         return self.call(go)
 
     def rescan(self, job_id: int) -> list:
-        """The job's tab's fields as they are now, dropdown choices included."""
+        """The job's tab's fields once the page stops changing, dropdown choices included."""
         def go(ctx):
             page = self._page(job_id)
-            return enrich_options(page, self._remembered(page, scan_form_anywhere(page)))
+            return enrich_options(page, self._remembered(page, wait_until_stable(page, scan_form_anywhere(page))))  # late pieces too
         return self.call(go, timeout=300)
 
     def read_job(self, job_id: int, fields: list) -> dict:
