@@ -141,6 +141,7 @@ def test_refill_adds_nothing(page):
     adds = page.evaluate("() => window.ADDS")
     again = sections.fill_sections(page, EDU, JOBS)
     assert page.evaluate("() => window.ADDS") == adds and again.filled == [] and again.unmatched == []
+    assert again.kinds == ["education", "work"]  # Review still offers extras on this page
 
 
 def test_no_sections_noop(page):

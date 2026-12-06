@@ -129,9 +129,10 @@ class SectionReport:
     unmatched: list = field(default_factory=list)  # blocks on the form that match nothing in the library
     problems: list = field(default_factory=list)   # what couldn't be filled
     notes: list = field(default_factory=list)      # e.g. Company set to "Personal Project"
+    kinds: list = field(default_factory=list)      # sections on the page: "education", "work"
 
     def any(self) -> bool:
-        return bool(self.filled or self.fixed or self.unmatched or self.problems or self.notes)
+        return bool(self.kinds or self.filled or self.fixed or self.unmatched or self.problems or self.notes)
 
 
 SECTION_ATTR = "data-aja-section"
@@ -305,6 +306,7 @@ def fill_sections(page, education: list, work: list) -> SectionReport:
     that match nothing, and press Add for the rest. Never deletes, never overwrites a filled field."""
     report = SectionReport()
     found = _find(page)
+    report.kinds = [k for k in ("education", "work") if found.get(k)]
     for kind, entries in (("education", education), ("work", work)):
         sec = found.get(kind)
         if not sec or not entries:
