@@ -109,14 +109,19 @@ def _upload(client, url, name, body):
     return client.post(url, files={"file": (name, body, "text/plain")}, follow_redirects=False)
 
 
-def test_extract_route_queues_drafts(web, tmp_db):
+def test_extract_saves_entries_to_library(web, tmp_db):
+    """Extracted entries go straight into the library (kept across restarts), linked to their resume."""
     client, main, calls = web
     _upload(client, "/resumes", "a.txt", b"first resume")
     rid = tmp_db.list_resumes()[0]["id"]
-    main.LIBRARY_DRAFTS.clear()
-    r = client.post(f"/resumes/{rid}/extract", follow_redirects=False)
-    assert r.status_code == 303 and main.LIBRARY_DRAFTS[rid][0]["title"] == "Role from first resume"
-    assert "a.txt" in client.get("/library").text
+    rows = tmp_db.list_experiences()
+    assert [(e["title"], e["resume_id"], e["on_resume"], e["bullets"], e["skills"]) for e in rows] == \
+        [("Role from first resume", rid, 1, "Did x", "Go")]
+    assert main.LIBRARY_DRAFTS == {}
+    tmp_db.save_experience(_exp("Manual"))
+    r = client.post(f"/resumes/{rid}/extract", follow_redirects=False)  # again: rewrites only this resume's entries
+    assert r.status_code == 303
+    assert sorted(e["title"] for e in tmp_db.list_experiences()) == ["Manual", "Role from first resume"]
     assert client.post("/resumes/999/extract").status_code == 404
 
 
@@ -131,7 +136,7 @@ def test_replace_route_swaps_file_and_text(web, tmp_db):
     assert (new["filename"], new["text"]) == ("a_fixed.txt", "fixed resume")
     assert Path(new["path"]).exists() and not Path(old["path"]).exists()
     assert len(tmp_db.list_resumes()) == 1
-    assert main.LIBRARY_DRAFTS[old["id"]][0]["title"] == "Role from fixed resume"
+    assert [e["title"] for e in tmp_db.list_experiences()] == ["Role from fixed resume"]
 
 
 def test_replace_bad_file_leaves_resume(web, tmp_db):
@@ -153,6 +158,7 @@ def test_import_rewrites_linked_entries(web, tmp_db):
     rid = tmp_db.list_resumes()[0]["id"]
     tmp_db.save_experience(_exp("Manual"))
     tmp_db.save_experience(_exp("Stale", resume_id=rid))
+    main.LIBRARY_DRAFTS[rid] = [{"kind": "work", "title": "Role", "org": "", "start": "", "end": ""}]
     client.post("/library/import", data={"resume_id": rid, "keep_0": "on", "title_0": "Edited title",
                                          "bullets_0": "Did x", "skills_0": "Go"})
     rows = {e["title"]: e for e in tmp_db.list_experiences()}
@@ -166,6 +172,7 @@ def test_import_none_kept_clears_linked(web, tmp_db):
     _upload(client, "/resumes", "a.txt", b"first resume")
     rid = tmp_db.list_resumes()[0]["id"]
     tmp_db.save_experience(_exp("Stale", resume_id=rid))
+    main.LIBRARY_DRAFTS[rid] = [{"kind": "work", "title": "Role", "org": "", "start": "", "end": ""}]
     client.post("/library/import", data={"resume_id": rid})
     assert tmp_db.list_experiences() == []
 
@@ -175,24 +182,24 @@ def test_import_without_pending_drafts_keeps_entries(web, tmp_db):
     _upload(client, "/resumes", "a.txt", b"first resume")
     rid = tmp_db.list_resumes()[0]["id"]
     form = {"resume_id": rid, "keep_0": "on", "title_0": "Saved"}
+    main.LIBRARY_DRAFTS[rid] = [{"kind": "work", "title": "Role", "org": "", "start": "", "end": ""}]
     client.post("/library/import", data=form)
     client.post("/library/import", data=form)  # double-click / re-POST / server restarted
     assert [e["title"] for e in tmp_db.list_experiences()] == ["Saved"]
 
 
-def test_replace_drops_stale_drafts_when_extraction_fails(web, tmp_db, monkeypatch):
+def test_replace_keeps_library_when_extraction_fails(web, tmp_db, monkeypatch):
     from app import ai
     client, main, calls = web
     _upload(client, "/resumes", "a.txt", b"first resume")
     rid = tmp_db.list_resumes()[0]["id"]
-    assert rid in main.LIBRARY_DRAFTS
 
     def boom(text, client=None):
         raise ai.AIError("no key")
     monkeypatch.setattr(ai, "extract_library", boom)
     monkeypatch.setattr(main, "run_bg", lambda name, fn, *a: None)  # extraction never finishes
     _upload(client, f"/resumes/{rid}/replace", "a2.txt", b"fixed resume")
-    assert rid not in main.LIBRARY_DRAFTS
+    assert [e["title"] for e in tmp_db.list_experiences()] == ["Role from first resume"]  # never emptied
 
 
 def test_extraction_redoes_if_file_replaced_mid_run(web, tmp_db, monkeypatch):
@@ -210,7 +217,7 @@ def test_extraction_redoes_if_file_replaced_mid_run(web, tmp_db, monkeypatch):
         return real(text)
     monkeypatch.setattr(ai, "extract_library", slow)
     client.post(f"/resumes/{rid}/extract")
-    assert main.LIBRARY_DRAFTS[rid][0]["title"] == "Role from fixed resume"
+    assert [e["title"] for e in tmp_db.list_experiences()] == ["Role from fixed resume"]
 
 
 def test_replace_survives_locked_old_file(web, tmp_db, monkeypatch):
@@ -226,7 +233,7 @@ def test_replace_survives_locked_old_file(web, tmp_db, monkeypatch):
         return real_unlink(self, missing_ok=missing_ok)
     monkeypatch.setattr(Path, "unlink", locked)
     r = _upload(client, f"/resumes/{rid}/replace", "a2.txt", b"fixed resume")
-    assert r.status_code == 303 and main.LIBRARY_DRAFTS[rid][0]["title"] == "Role from fixed resume"
+    assert r.status_code == 303 and [e["title"] for e in tmp_db.list_experiences()] == ["Role from fixed resume"]
 
 
 def test_active_experiences_with_no_resume(tmp_db):

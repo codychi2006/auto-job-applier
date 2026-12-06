@@ -334,3 +334,23 @@ def test_workday_resume_already_uploaded_is_skipped(page):
     f = next(f for f in fields if f.field_type == "file")
     assert f.value == "Resume.pdf"
     assert filler.plan_fill(fields, {}, lambda label, ft: None).resume_selector is None
+
+
+def test_section_that_draws_late_still_filled(page):
+    _open(page, frag="#late")
+    report = sections.fill_sections(page, SHORT, [])
+    assert report.filled == ["MIT"] and page.input_value("#sc-1") == "MIT"
+
+
+def test_fill_wiped_by_a_rerender_is_redone(page):
+    _open(page, frag="#wipe")
+    sections.fill_sections(page, SHORT, [])
+    page.wait_for_timeout(800)
+    assert page.input_value("#sc-1") == "MIT" and page.evaluate("() => window.ADDS") == 1
+
+
+def test_section_found_but_library_empty_says_so(page):
+    _open(page)
+    report = sections.fill_sections(page, [], [], None, None)
+    assert any("Education" in n and "Library" in n for n in report.notes)
+    assert any("Work Experience" in n for n in report.notes)

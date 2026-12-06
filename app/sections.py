@@ -475,6 +475,24 @@ def websites_for(profile: dict) -> list:
 
 def fill_sections(page, education: list, work: list, skills: list | None = None,
                   websites: list | None = None) -> SectionReport:
+    """Fill the sections (see _fill_pass). Workday draws them late after Autofill with Resume and can redraw a block
+    once its data loads, wiping what was typed: wait up to 2s for them, and check the fill held."""
+    wanted = {k for k, v in (("education", education), ("work", work), ("websites", websites)) if v}
+    for _ in range(4):  # until every section there are entries for is drawn, at most 2s
+        if wanted <= set(_find(page)):
+            break
+        page.wait_for_timeout(500)
+    report = _fill_pass(page, education, work, skills, websites)
+    if report.filled or report.fixed:
+        page.wait_for_timeout(1200)
+        again = _fill_pass(page, education, work, None, websites)
+        report.filled += [x for x in again.filled if x not in report.filled]
+        report.problems += [x for x in again.problems if x not in report.problems]
+    return report
+
+
+def _fill_pass(page, education: list, work: list, skills: list | None = None,
+               websites: list | None = None) -> SectionReport:
     """Fill the page's Education and Work Experience sections: fix entries already there (close match), list ones
     that match nothing, and press Add for the rest. Never deletes, never overwrites a filled field."""
     report = SectionReport()
@@ -482,6 +500,11 @@ def fill_sections(page, education: list, work: list, skills: list | None = None,
     report.kinds = [k for k in ("education", "work", "websites") if found.get(k)]
     for kind, entries in (("education", education), ("work", work), ("websites", websites or [])):
         sec = found.get(kind)
+        if sec and not entries and kind != "websites":
+            name = {"education": "Education", "work": "Work Experience"}[kind]
+            report.notes.append(f"Found a {name} section, but your library has no {name} entries marked “on resume” "
+                                f"for your current resume, so nothing was added. Check the Library page (entries come "
+                                f"from the newest or default resume).")
         if not sec or not entries:
             continue
         left = list(entries)

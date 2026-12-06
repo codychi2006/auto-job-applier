@@ -646,9 +646,21 @@ def _start_extract(rid: int, text: str, filename: str):
             if current["text"] == text:
                 break
             text, filename = current["text"], current["filename"]  # file replaced mid-run: read the new one
-        LIBRARY_DRAFTS[rid] = items
-        return f"{len(items)} experience drafts from {filename} ready to review on the Library page."
+        # Saved straight into the library (linked to this resume), so it survives restarts; edit or delete entries
+        # on the Library page. Re-extracting or replacing the resume rewrites only this resume's entries.
+        LIBRARY_DRAFTS.pop(rid, None)
+        db.replace_resume_experiences(rid, [_entry_row(d) for d in items])
+        prescore.rescore_all()
+        return f"{len(items)} experience entries from {filename} saved to your Library."
     run_bg(f"library #{rid}", drafts)  # per resume, so a second resume isn't silently skipped
+
+
+def _entry_row(d: dict) -> dict:
+    """An extracted draft as a library row (bullets one per line, skills comma separated)."""
+    join = lambda v, sep: sep.join(x for x in v if x) if isinstance(v, (list, tuple)) else (v or "")
+    return {**{k: d.get(k, "") for k in ("kind", "title", "org", "start", "end", "degree", "field_of_study", "gpa",
+                                          "location")},
+            "bullets": join(d.get("bullets"), "\n"), "skills": join(d.get("skills"), ", "), "on_resume": 1}
 
 
 def _resume_or_404(rid: int):
