@@ -42,6 +42,15 @@ cover letter uploads, Education / Work Experience entries, questions already ans
 - **Auto-continue**: `_can_continue` is false when `slot.missed` is non-empty.
 - **Finished card**: when `missed_all` is non-empty, the done note lists them: "Before you press Submit, answer
   these in the tab (the app couldn't fill them): …".
+- **Learned per site (C's follow-up ask: "remember" means the app parses it itself next time, no AI):** for each
+  miss, the app looks for the question on the page by its wording (`filler.locate_fields`: the element whose text
+  is the question, then the nearest block holding controls). If found, `(host, question, required)` is saved in a
+  new `question_rules` table. On every later page of that site, `BrowserSession` adds remembered questions the
+  scan didn't find (`filler.with_remembered`); an unlabelled field found that way takes the question as its label.
+  A block of 2+ short choice buttons (Yes / No) becomes a new `buttons` field type, filled by clicking the button
+  with the answer's text. Review marks which misses were learned; the Profile page lists them with Forget.
+- **Re-check hook:** `Run.check_missed(job_id)` runs the same check on demand; the "Check this page again" button
+  (built in the odd-fields thread) calls it.
 - **Root cause for Nooks**: fixed separately in the scanner once the debug save shows which widgets were missed.
 
 ## Left to the builder

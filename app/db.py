@@ -37,6 +37,10 @@ CREATE TABLE IF NOT EXISTS page_patterns (
     host TEXT NOT NULL, fingerprint TEXT NOT NULL, kind TEXT, action TEXT, button TEXT, note TEXT,
     uses INTEGER DEFAULT 0, created_at TEXT, PRIMARY KEY (host, fingerprint)
 );
+CREATE TABLE IF NOT EXISTS question_rules (
+    host TEXT NOT NULL, question TEXT NOT NULL, required INTEGER DEFAULT 0, created_at TEXT,
+    PRIMARY KEY (host, question)
+);
 CREATE TABLE IF NOT EXISTS experiences (
     id INTEGER PRIMARY KEY, kind TEXT DEFAULT 'work', title TEXT NOT NULL, org TEXT,
     start TEXT, end TEXT, bullets TEXT, skills TEXT, on_resume INTEGER DEFAULT 1, resume_id INTEGER,
@@ -199,6 +203,25 @@ def page_pattern(host: str, fingerprint: str) -> dict | None:
     with db() as c:
         r = c.execute("SELECT * FROM page_patterns WHERE host = ? AND fingerprint = ?", (host, fingerprint)).fetchone()
         return dict(r) if r else None
+
+
+def save_question_rule(host: str, question: str, required: bool) -> None:
+    """A question the scan missed on this site: looked for by its wording on every page of the site from now on."""
+    with db() as c:
+        c.execute("INSERT OR REPLACE INTO question_rules (host, question, required, created_at) VALUES (?,?,?,?)",
+                  (host, question, int(bool(required)), now()))
+
+
+def question_rules(host: str | None = None) -> list[dict]:
+    with db() as c:
+        if host is None:
+            return [dict(r) for r in c.execute("SELECT * FROM question_rules ORDER BY host, created_at")]
+        return [dict(r) for r in c.execute("SELECT * FROM question_rules WHERE host = ? ORDER BY created_at", (host,))]
+
+
+def forget_question_rule(host: str, question: str) -> None:
+    with db() as c:
+        c.execute("DELETE FROM question_rules WHERE host = ? AND question = ?", (host, question))
 
 
 def page_patterns() -> list[dict]:

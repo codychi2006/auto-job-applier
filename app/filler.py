@@ -246,7 +246,7 @@ ROOT_JS = r"""
 """
 
 
-CHOICE_TYPES = ("select", "radio", "checkbox", "listbox", "combobox", "checkbox_group")
+CHOICE_TYPES = ("select", "radio", "checkbox", "listbox", "combobox", "checkbox_group", "buttons")
 MULTI_SEP = "; "  # a checkbox group's answer: its ticked options joined
 DROPDOWNS = ("listbox", "combobox")
 
@@ -1117,6 +1117,106 @@ def page_fingerprint(snap: dict) -> str:
     return hashlib.sha1("\n".join(parts).encode()).hexdigest()[:16]
 
 
+QUESTION_TEXT_MAX = 8000
+QUESTION_TEXT_JS = r"""
+(max) => {
+  // The visible text of the application form: the open dialog, else the <form> holding the most fields, else the
+  // page. innerText never includes what is typed into inputs.
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const count = el => el.querySelectorAll('input:not([type=hidden]), select, textarea, [role=combobox], [role=radio], [role=checkbox], button').length;
+  let root = [...document.querySelectorAll('[role=dialog], dialog[open]')].find(d => visible(d) && count(d)) || null;
+  if (!root) {
+    const forms = [...document.querySelectorAll('form')].filter(visible).sort((a, b) => count(b) - count(a));
+    root = forms.length && count(forms[0]) ? forms[0] : document.body;
+  }
+  return (root ? root.innerText : '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim().slice(0, max);
+}
+"""
+
+
+LOCATE_JS = r"""
+(q) => {
+  // A question the scan missed, found by its wording: the smallest visible element whose own text is the question,
+  // then the nearest enclosing block holding its controls. Marks that block data-aja-q="1".
+  // -> {kind: 'inputs'} | {kind: 'buttons', options: [...]} | null
+  const clean = s => (s || '').replace(/\*/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const want = clean(q);
+  if (!want) return null;
+  document.querySelectorAll('[data-aja-q]').forEach(e => e.removeAttribute('data-aja-q'));
+  const ctrl = 'input:not([type=hidden]):not([type=submit]):not([type=button]), select, textarea, [role=combobox], [role=radio], [role=checkbox]';
+  const skip = /submit|send|apply|finish|complete|next|continue|back|previous|upload|add|delete|remove|cancel/i;
+  const choices = box => [...box.querySelectorAll('button, [role=button]')].filter(b => visible(b) && !b.disabled)
+    .map(b => (b.innerText || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim())
+    .filter(t => t && t.length <= 40 && !skip.test(t));
+  const own = el => clean([...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(' '));
+  const label = [...document.body.querySelectorAll('*')].find(el => visible(el) && !['SCRIPT', 'STYLE'].includes(el.tagName) &&
+    (own(el) === want || clean(el.innerText) === want));
+  if (!label) return null;
+  for (let box = label, d = 0; box && box !== document.body && d < 6; box = box.parentElement, d++) {
+    const inputs = [...box.querySelectorAll(ctrl)].filter(e => visible(e) || e.type === 'radio' || e.type === 'checkbox');
+    if (inputs.length) { box.setAttribute('data-aja-q', '1'); return {kind: 'inputs'}; }
+    const opts = choices(box);
+    if (opts.length >= 2) { box.setAttribute('data-aja-q', '1'); return {kind: 'buttons', options: opts}; }
+  }
+  return null;
+}
+"""
+QUESTION_BOX = '[data-aja-q="1"]'
+
+
+def locate_fields(page, question: str, required: bool = False) -> list[Field]:
+    """The fields of a question the scan missed, found by its wording; [] when it isn't on the page. A set of
+    choice buttons (Yes / No) becomes one "buttons" field, re-found by its wording when filled."""
+    got = page.evaluate(LOCATE_JS, question)
+    if not got:
+        return []
+    if got["kind"] == "buttons":
+        return [Field(QUESTION_BOX, question, "buttons", required=required, options=got["options"], context=question)]
+    fields = scan_form(page, root=QUESTION_BOX)
+    if len(fields) == 1:  # the one answer box of this question: ask it in the page's words
+        fields[0].label, fields[0].labelled = question, True
+        fields[0].required = fields[0].required or required
+    return fields
+
+
+def with_remembered(page, fields: list, rules: list) -> list:
+    """Add the questions remembered for this site (db.question_rules) that the scan didn't find on this page."""
+    have = {f.label.strip().lower() for f in fields}
+    sels = {f.selector for f in fields}
+    out = list(fields)
+    for r in rules:
+        if r["question"].strip().lower() in have:
+            continue
+        try:
+            located = locate_fields(page, r["question"], bool(r["required"]))
+        except Exception:
+            continue
+        for f in located:  # found, but with no words of its own: give it the remembered question
+            old = next((o for o in out if o.selector == f.selector and not o.labelled), None)
+            if old is not None and len(located) == 1:
+                old.label, old.labelled, old.required, old.context = f.label, True, f.required, ""
+        extra = [f for f in located if f.selector not in sels]
+        out += extra
+        sels |= {f.selector for f in extra}
+    return out
+
+
+def _press_choice(page, f: Field, value: str) -> None:
+    if not page.evaluate(LOCATE_JS, f.context or f.label):
+        raise ChoiceNotFound(f"Couldn't find “{f.label}” on the page anymore.")
+    for b in page.query_selector_all(f"{QUESTION_BOX} button, {QUESTION_BOX} [role=button]"):
+        if (b.inner_text() or "").strip().lower() == value.strip().lower():
+            b.click(timeout=3000)
+            return
+    raise ChoiceNotFound(f"“{value}” isn't one of the choices for “{f.label}”.")
+
+
+def question_text(page) -> str:
+    """The form's visible text for Claude's missed-questions check (no input values), at most 8,000 characters."""
+    return page.evaluate(QUESTION_TEXT_JS, QUESTION_TEXT_MAX)
+
+
 MARK_JS = r"""
 (want) => {
   const clean = s => (s || '').replace(/\s+/g, ' ').trim();
@@ -1342,6 +1442,8 @@ def _set(page, f: Field, value: str) -> None:
                 return
     elif f.field_type in DROPDOWNS:
         _choose(page, f, value)
+    elif f.field_type == "buttons":
+        _press_choice(page, f, value)
     elif f.field_type == "checkbox_group":
         _tick_group(page, f, value)
     elif f.field_type in ("date", "month", "date_parts"):
@@ -1402,7 +1504,7 @@ def prefill_values(plan: FillPlan) -> dict:
 def read_values(page, fields: list) -> dict:
     out = {}
     for f in fields:
-        if f.field_type in ("radio", "checkbox", "file", "listbox", "checkbox_group"):
+        if f.field_type in ("radio", "checkbox", "file", "listbox", "checkbox_group", "buttons"):
             continue
         if f.field_type == "date_parts":
             out.update(read_current(page, [f]))
@@ -1704,6 +1806,7 @@ class BrowserSession:
         def go_and_read_choices(ctx):
             fields = go(ctx)
             if fields and not needs_sign_in(fields):
+                fields = self._remembered(self._pages[job["id"]], fields)
                 enrich_options(self._pages[job["id"]], fields)
             return fields
         return self.call(go_and_read_choices, timeout=300)
@@ -1758,6 +1861,7 @@ class BrowserSession:
             if self._pages.get(job_id) is not page:
                 self._pages[job_id] = page
             if outcome == "next":
+                fields = self._remembered(page, fields)
                 enrich_options(page, fields)
             return outcome, fields
         return self.call(go, timeout=300)
@@ -1765,6 +1869,27 @@ class BrowserSession:
     def snapshot_page(self, job_id: int) -> dict:
         """A short summary of the job's tab for Claude (see page_snapshot)."""
         return self.call(lambda ctx: page_snapshot(self._page(job_id)))
+
+    def locate_question(self, job_id: int, question: str) -> str | None:
+        """Whether a question Claude says the scan missed can be found on the tab by its wording: the site's host
+        when it can (so it can be remembered for that site), else None."""
+        def go(ctx):
+            page = self._page(job_id)
+            return site_host(page.url) if locate_fields(page, question) else None  # "" for a local file
+        return self.call(go)
+
+    def _remembered(self, page, fields: list) -> list:
+        """The scan plus the questions remembered for this site."""
+        from . import db
+        try:
+            rules = db.question_rules(site_host(page.url))
+        except Exception:
+            return fields
+        return with_remembered(page, fields, rules) if rules else fields
+
+    def page_text(self, job_id: int) -> str:
+        """The visible text of the job's application form (see question_text)."""
+        return self.call(lambda ctx: question_text(self._page(job_id)))
 
     def act_on_page(self, job_id: int, action: str, button: str | None = None):
         """Do what was decided for an unrecognized page. Returns (outcome, fields) like next_page.
@@ -1788,6 +1913,7 @@ class BrowserSession:
                 raise ValueError(f"Unknown action {action!r}")
             self._pages[job_id] = page
             if outcome == "next":
+                fields = self._remembered(page, fields)
                 enrich_options(page, fields)
             return outcome, fields
         return self.call(go, timeout=300)

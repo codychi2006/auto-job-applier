@@ -125,3 +125,13 @@ class PageVerdict(BaseModel):
     action: Literal["click", "sign_in", "ask"]
     button: str | None = None
     note: str
+
+
+class MissedQuestion(BaseModel):
+    question: str
+    required: bool
+
+
+class MissedQuestions(BaseModel):
+    """Questions on an application page that the app's scan didn't find."""
+    questions: list[MissedQuestion]

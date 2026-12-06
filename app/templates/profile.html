@@ -25,5 +25,10 @@
 <table><tr><th>Site</th><th>What it is</th><th>What the app does</th><th>Used</th><th></th></tr>
 {% for p in page_patterns %}<tr><td>{{ p.host }}</td><td>{{ p.note }}</td><td>{% if p.action == 'click' %}Clicks “{{ p.button }}”{% elif p.action == 'sign_in' %}Signs in with the saved password{% else %}Stops and asks you{% endif %}</td><td>{{ p.uses }}</td>
 <td><form method="post" action="/page-patterns/forget"><input type="hidden" name="host" value="{{ p.host }}"><input type="hidden" name="fingerprint" value="{{ p.fingerprint }}"><button>Forget</button></form></td></tr>{% endfor %}</table>{% endif %}
+{% if question_rules %}<h3>Questions the app has learned</h3>
+<p><small>Questions its scan missed on a site at first. It now looks for them by their wording on that site, without asking Claude.</small></p>
+<table><tr><th>Site</th><th>Question</th><th></th></tr>
+{% for r in question_rules %}<tr><td>{{ r.host }}</td><td>{{ r.question }}{% if r.required %} <b>*</b>{% endif %}</td>
+<td><form method="post" action="/question-rules/forget"><input type="hidden" name="host" value="{{ r.host }}"><input type="hidden" name="question" value="{{ r.question }}"><button>Forget</button></form></td></tr>{% endfor %}</table>{% endif %}
 <form method="post" action="/test-connection" class="row"><button>Test connection</button><small>Sends one tiny request through the connection above.</small></form>
 {% endblock %}

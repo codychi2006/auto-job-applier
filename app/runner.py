@@ -12,6 +12,7 @@ from . import ai, answers, db, filler
 from .sections import entries_for, skills_for, websites_for
 
 classify_page = ai.classify_page  # module attribute so tests can stand in for Claude
+missed_questions = ai.missed_questions
 MAX_ASSISTS = 3  # assisted steps (remembered or Claude's) on unrecognized pages, per Next
 
 NO_FORM = ("Couldn't find the application form on the job page. Its tab is still open in the app's browser: "
@@ -28,6 +29,7 @@ UNEXPECTED_PAGE = ("Needs you: the app reached a page it doesn't recognize (for 
                    "Continue.")
 FINAL_PAGE = ("That was the last page before Submit. Check every page in the tab and press the site's Submit "
               "button yourself.")
+MISSED_NOTE = "Before you press Submit, answer these in the tab (the app couldn't find them): "
 IN_PROGRESS = ("opening", "looking up", "prefilling", "ready", "filling", "next page")
 PREPARING = ("opening", "looking up", "prefilling", "next page")
 FINISHED = ("done", "manual", "error", "dropped")
@@ -64,6 +66,9 @@ class Slot:
     auto_pages: list = dfield(default_factory=list)  # pages saved and continued without a Review stop
     sections: object = None   # SectionReport for this page's Education / Work Experience, or None
     extras: set = dfield(default_factory=set)  # library project/leadership ids C ticked to add as jobs
+    missed: list = dfield(default_factory=list)      # questions Claude saw on this page that the scan didn't find
+    missed_all: list = dfield(default_factory=list)  # the same, for every page of this application
+    learned: list = dfield(default_factory=list)     # of this page's misses, those remembered for the site
 
     def __post_init__(self):
         self.extras = _EXTRAS.setdefault(self.job_id, self.extras)  # kept across Continue / Try again
@@ -302,6 +307,9 @@ class Run:
             return self._plan(slot, fields)
         with self._cond:
             slot.note = FINAL_PAGE if outcome == "final" else None
+            if slot.missed_all:
+                slot.note = " ".join(filter(None, [slot.note, MISSED_NOTE + "; ".join(
+                    m.question for m in slot.missed_all) + "."]))
             slot.state = "done"
             self._cond.notify_all()
 
@@ -349,12 +357,21 @@ class Run:
         plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None)
         slot.plan = plan
         pending = [q for q in plan.questions if not q.no_memory]
+        check = self._checks_missed()
         with self._cond:
             slot.state = "looking up"
-        if not pending:
+            slot.missed = []
+        if not pending and not check:
             return self._queue_prefill(slot)
-        left = [len(pending)]
+        left = [len(pending) + (1 if check else 0)]
         lock = threading.Lock()
+
+        def done_one():
+            with lock:
+                left[0] -= 1
+                last = left[0] == 0
+            if last:
+                self._queue_prefill(slot)
 
         def run_one(q):
             try:
@@ -362,13 +379,59 @@ class Run:
                 q.lookup = self._lookup_one(q.text, q.field.field_type)
                 self._fit(q)
             finally:
-                with lock:
-                    left[0] -= 1
-                    last = left[0] == 0
-                if last:
-                    self._queue_prefill(slot)
+                done_one()
+
+        def run_check():
+            try:
+                self._check_missed(slot, fields)
+            finally:
+                done_one()
+        if check:
+            self._pool.submit(run_check)
         for q in pending:
             self._pool.submit(run_one, q)
+
+    def _checks_missed(self) -> bool:
+        return not self._no_ai and self._interpret is not None and hasattr(self._session(), "page_text")
+
+    def _check_missed(self, slot: Slot, fields) -> list:
+        """Ask Claude which questions on the page the scan missed; any failure means no flags. A miss the app can
+        find on the page by its wording is remembered for the site, so the scan finds it there next time."""
+        session = self._session()
+        try:
+            text = session.page_text(slot.job_id)
+            found = [(f.label, f.field_type) for f in fields]
+            found += [(q.ask, q.field.field_type) for q in slot.plan.questions if q.ask]
+            got = missed_questions(text, found)
+        except ai.AIStop as e:
+            self._stop_ai(e)
+            return []
+        except Exception:
+            return []
+        known = {(label or "").strip().lower() for label, _ in found}
+        missed = [m for m in got.questions if m.question.strip().lower() not in known]
+        learned = []
+        for m in missed if hasattr(session, "locate_question") else []:
+            try:
+                host = session.locate_question(slot.job_id, m.question)
+            except Exception:
+                host = None
+            if host:
+                db.save_question_rule(host, m.question, m.required)
+                learned.append(m.question)
+        with self._cond:
+            slot.missed = missed
+            slot.missed_all.extend(m for m in missed if m.question not in {x.question for x in slot.missed_all})
+            slot.learned = learned
+        return missed
+
+    def check_missed(self, job_id: int) -> list:
+        """Check the job's page for questions the scan missed again (e.g. from a Review button), now."""
+        slot = self.slot(job_id)
+        if slot is None or slot.plan is None or not hasattr(self._session(), "page_text"):
+            return []
+        fields = [q.field for q in slot.plan.questions] + list(slot.plan.known_fields) + list(slot.plan.already)
+        return self._check_missed(slot, fields)
 
     def _stop_ai(self, e) -> None:
         self._no_ai = True
@@ -484,7 +547,7 @@ class Run:
         """Move on without a Review stop only when every required question has a trusted answer (profile, or a
         saved answer confirmed 3 times) and nothing failed to fill."""
         plan = slot.plan
-        if plan is None or plan.manual or slot.problems or slot.sections is not None:
+        if plan is None or plan.manual or slot.problems or slot.sections is not None or slot.missed:
             return False  # Education / Work Experience entries wait for C (they may tick extras to add)
         return all(not q.no_memory and q.lookup is not None and q.lookup.auto and q.lookup.answer
                    for q in plan.questions if q.field.required)

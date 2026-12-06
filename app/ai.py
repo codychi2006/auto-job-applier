@@ -4,7 +4,8 @@ import threading
 
 from . import db, resumeskills
 from .ai_models import (BatchScores, ConnectionCheck, ResumeSummary, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
-                        QuestionMatch, ResumeFeedback, AiTone, ChoicePick, FieldMeaning, PageVerdict)
+                        QuestionMatch, ResumeFeedback, AiTone, ChoicePick, FieldMeaning, PageVerdict,
+                        MissedQuestions)
 from .config import MODEL
 
 ALLOWED_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
@@ -416,6 +417,23 @@ def classify_page(snap: dict, client=None) -> PageVerdict:
             f"Headings: {' | '.join(snap.get('headings') or [])}\nButtons: {' | '.join(snap.get('buttons') or [])}\n"
             f"Inputs: {inputs}\nText: {snap.get('text', '')}")
     return _call(PageVerdict, PAGE_INSTRUCTIONS, user, client=client, max_tokens=2000, model=score_model())
+
+
+MISSED_INSTRUCTIONS = (
+    "You check a job-application filler's work. You get the visible text of one page of an application form and "
+    "the list of fields the filler found on it. List every question on the page that the candidate is expected to "
+    "answer but that is not in the found list. Count a question as found when a found field asks the same thing in "
+    "other words. Leave out: resume or cover letter uploads, Education and Work Experience entries, questions that "
+    "already show a chosen answer, buttons, headings, instructions, and legal or privacy text with nothing to "
+    "answer. question: the question as the page words it. required: true when the page marks it required (for "
+    "example with an asterisk). Return an empty list when nothing is missing.")
+
+
+def missed_questions(page_text: str, found, client=None) -> MissedQuestions:
+    """The questions on this page the scan missed. found: (label, field type) of each field the app found."""
+    listed = "\n".join(f"- {label} [{ftype}]" for label, ftype in found) or "(none)"
+    user = f"Fields the filler found:\n{listed}\n\nPage text:\n{page_text}"
+    return _call(MissedQuestions, MISSED_INSTRUCTIONS, user, client=client, max_tokens=4000, model=score_model())
 
 
 def test_connection(client=None) -> str:
