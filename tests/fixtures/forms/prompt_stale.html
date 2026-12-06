@@ -1,0 +1,24 @@
+<html><head><style>.pop{border:1px solid #ccc;position:absolute;background:#fff;width:220px}</style></head><body>
+<!-- Workday School prompt: clicking shows a stale list (recent picks) that typing doesn't change; only Enter
+     searches. data-enter="off" on body: Enter does nothing (the results never change). -->
+<div data-automation-id="formField-school"><label for="sc">School</label>
+  <div data-automation-id="multiSelectContainer"><ul data-automation-id="selectedItemList" id="chips"></ul>
+  <input data-automation-id="searchBox" id="sc" placeholder="Search"></div></div>
+<div id="pop"></div>
+<script>
+const ALL = ['Stony Brook University', 'Stony Brook Medicine', 'Boston University'];
+const sc = document.getElementById('sc'), pop = document.getElementById('pop');
+const show = items => {
+  pop.innerHTML = '<div class="pop">' + items.map(t =>
+    `<div data-automation-id="promptOption" data-automation-label="${t}">${t}</div>`).join('') + '</div>';
+  pop.querySelectorAll('[data-automation-label]').forEach(el => el.onclick = () => {
+    document.getElementById('chips').innerHTML = `<li><div data-automation-id="selectedItem" role="option">${el.dataset.automationLabel}</div></li>`;
+    sc.value = ''; pop.innerHTML = ''; });
+};
+sc.addEventListener('click', () => show(['Recent: Mathematics', 'Recent: Physics']));
+sc.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { pop.innerHTML = ''; return; }
+  if (e.key !== 'Enter' || document.body.dataset.enter === 'off') return;
+  setTimeout(() => show(ALL.filter(t => t.toLowerCase().includes(sc.value.toLowerCase()))), 1200);
+});
+</script></body></html>

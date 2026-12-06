@@ -92,6 +92,12 @@ SCAN_JS = r"""
     if (grp && grp.getAttribute('aria-required') === 'true') return true;
     return false;
   };
+  // Text just before an unlabelled field ("Please feel free to write in your GPA below"): what it asks for.
+  const near = el => {
+    for (let n = el, d = 0; n && d < 4; n = n.parentElement, d++)
+      for (let p = n.previousElementSibling; p; p = p.previousElementSibling) { const t = clean(p.innerText); if (t) return t.slice(0, 300); }
+    return '';
+  };
   const sec = el => (el.closest('[data-aja-section]') || {dataset: {}}).dataset.ajaSection || '';  // inside Education / Work Experience
   const blank = /^(select( one)?|choose( one)?|please select|--.*|)$/i;  // a dropdown showing no choice yet
   const out = []; const seenRadio = new Set();
@@ -131,7 +137,8 @@ SCAN_JS = r"""
       type === 'file' ? (() => { const c = el.closest('[data-automation-id="attachments-FileUpload"], [data-automation-id^="formField"]');  // already uploaded
         return c ? Array.from(c.querySelectorAll('[data-automation-id="file-upload-item-name"]')).map(x => clean(x.innerText)).join(', ') : ''; })() :
       (el.value || '');
-    out.push({selector: sel(el), label, field_type: type, required: marked(el), options, labelled: !!human, section: sec(el), value});
+    out.push({selector: sel(el), label, field_type: type, required: marked(el), options, labelled: !!human, section: sec(el), value,
+              context: human ? '' : near(el)});
   }
   // Custom dropdowns: a button that opens a listbox (Workday's "Select One"), or a non-input combobox.
   for (const el of base.querySelectorAll('button[aria-haspopup=listbox], [role=combobox]:not(input)')) {
@@ -156,6 +163,7 @@ class Field:
     labelled: bool = True   # False when the only "label" is the HTML name attribute
     section: str = ""       # "education" / "work": filled from the library by sections.py, never asked
     value: str = ""         # what the site already shows (Autofill with Resume, an earlier attempt): left as is
+    context: str = ""       # text just before a field with no label of its own: what it asks for
 
 
 @dataclass
@@ -163,6 +171,12 @@ class PlanQuestion:
     field: Field
     lookup: object  # answers.Lookup
     no_memory: bool = False  # unlabelled field: never saved or auto-filled
+    ask: str = ""            # the plain question Claude made of an odd label (shown on Review, saved under)
+    fitted_from: str | None = None  # the saved answer, when it was fitted onto one of this form's choices
+
+    @property
+    def text(self) -> str:
+        return self.ask or self.field.label
 
 
 @dataclass
@@ -408,23 +422,84 @@ def _best_option(options: list[str], value: str) -> int | None:
     return None
 
 
-def _choose(page, f: Field, value: str) -> None:
+_picker = {"fn": None, "cache": {}}
+
+
+def set_choice_picker(fn) -> None:
+    """fn(question, answer, choices) -> one of choices or None (Claude); None turns the AI fallback off."""
+    _picker["fn"], _picker["cache"] = fn, {}
+
+
+def ai_pick(question: str, answer: str, options, strict: bool = False) -> str | None:
+    """The choice Claude says means the same as answer, or None (no picker, no confident match, or an error)."""
+    fn, opts = _picker["fn"], [o for o in options if o]
+    if fn is None or not opts or not (answer or "").strip():
+        return None
+    key = (question, answer, tuple(opts), strict)
+    if key not in _picker["cache"]:
+        try:
+            got = fn(question, answer, opts, strict=True) if strict else fn(question, answer, opts)
+        except Exception:
+            got = None
+        _picker["cache"][key] = got if got in opts else None
+    return _picker["cache"][key]
+
+
+SEARCH_BOX_JS = """e => e.getAttribute('data-automation-id') === 'searchBox' || !!e.closest(
+  '[data-automation-id="multiSelectContainer"], [data-automation-id="multiselectInputContainer"], [data-uxi-widget-type="multiselect"]')"""
+
+
+def _wait_for_options(page, before: list[str] | None, max_ms: int = 3000) -> list[dict]:
+    """Options once some show (before=None) or once they differ from before; what's showing after max_ms otherwise."""
+    opts = []
+    for _ in range(max(1, max_ms // 250)):
+        opts = page.evaluate(OPTIONS_JS)
+        if opts and (before is None or [o["text"] for o in opts] != before):
+            return opts
+        page.wait_for_timeout(250)
+    return opts
+
+
+def _search(page, f: Field, value: str) -> list[dict]:
+    """Type value into a search box and return its results. Workday search boxes only search on Enter (whatever list
+    is showing before that is stale), so they always get Enter; others get it only if typing shows nothing."""
+    try:
+        searchy = bool(page.eval_on_selector(f.selector, SEARCH_BOX_JS))
+    except Exception:
+        searchy = False
+    page.fill(f.selector, value, timeout=3000)
+    if searchy:
+        page.wait_for_timeout(300)
+        before = [o["text"] for o in page.evaluate(OPTIONS_JS)]
+        page.press(f.selector, "Enter")
+        return _wait_for_options(page, before)
+    opts = _wait_for_options(page, None)
+    if not opts:  # a free-text box just takes the text
+        page.press(f.selector, "Enter")
+        opts = _wait_for_options(page, None, 1500)
+    return opts
+
+
+def _choose(page, f: Field, value: str, use_ai: bool = True) -> None:
     """Pick value in a custom dropdown: open it, click through "Group > Choice" levels, then the matching choice.
-    A search box with a plain value is typed into first so the site narrows the list."""
+    A search box with a plain value is typed into first so the site narrows the list. When no choice matches the
+    words, Claude (ai_pick) may name the one that means the same."""
     steps = [x for x in value.split(SEP) if x.strip()] or [value]
     opts = _open_dropdown(page, f)
     if f.field_type == "combobox" and len(steps) == 1:
-        page.fill(f.selector, value, timeout=3000)
-        page.wait_for_timeout(800)
-        opts = page.evaluate(OPTIONS_JS)
-        if not opts:  # Workday prompts search on Enter; a free-text box just takes the text
-            page.keyboard.press("Enter")
-            page.wait_for_timeout(800)
-            opts = page.evaluate(OPTIONS_JS)
-            if not opts:
-                return
+        opts = _search(page, f, value)
+        if not opts:
+            return
     for n, step in enumerate(steps):
         i = _find_option(page, opts, step)
+        if i is None and use_ai and len(steps) == 1:
+            searched = f.field_type == "combobox"
+            names = ([o["text"] for o in _all_option_texts(page, page.evaluate(OPTIONS_JS))]
+                     if searched or not f.options else list(f.options))
+            pick = ai_pick(f.label, step, names)
+            if pick is not None and pick != step:
+                _close_dropdown(page)
+                return _choose(page, f, pick, use_ai=False)
         if i is None:
             saved = snapshot(page, f"dropdown-{f.label}")
             _close_dropdown(page)
@@ -861,12 +936,16 @@ def degree_candidates(v: str) -> list[str]:
     return [v]
 
 
-def fit_lookup(q) -> None:
+def fit_lookup(q, picker=None) -> None:
     """The form wins: a saved answer for a choice question is mapped onto this form's own choices ("LinkedIn" ->
-    "Job Board > LinkedIn", "Yes" -> "Yes, I am authorized"); when none fits, it is dropped so C picks one."""
+    "Job Board > LinkedIn", "Yes" -> "Yes, I am authorized"); when the words don't match, picker(question, answer,
+    choices) (Claude) may find the choice that means the same ("3.85" -> "3.75 - 4.00"); when none fits, it is
+    dropped so C picks one. fitted_from keeps the saved answer, so accepting the fit confirms it."""
     import dataclasses
     lk, f = q.lookup, q.field
     if lk is None or not lk.answer or f.field_type not in CHOICE_TYPES or not f.options:
+        return
+    if lk.answer in f.options:
         return
     v = lk.answer.strip().lower()
     in_group = [o for o in f.options if SEP in o and o.split(SEP)[0].strip().lower() == v]
@@ -875,7 +954,15 @@ def fit_lookup(q) -> None:
     else:
         i = _best_option(f.options, lk.answer)
         fitted = f.options[i] if i is not None else None
+        if fitted is None and picker is not None:
+            try:
+                fitted = picker(q.text, lk.answer, f.options)
+            except Exception:
+                fitted = None
+            fitted = fitted if fitted in f.options else None
     if fitted != lk.answer:
+        if fitted and q.fitted_from is None:
+            q.fitted_from = lk.answer
         q.lookup = dataclasses.replace(lk, answer=fitted, auto=bool(lk.auto and fitted))
 
 
@@ -919,7 +1006,7 @@ def plan_fill(fields: list[Field], profile: dict, lookup, skip_filled: bool = Tr
                 plan.known[f.selector] = v
                 plan.known_fields.append(f)
                 continue
-        if not f.labelled:
+        if not f.labelled and not f.context:
             from .answers import Lookup, rule_kind
             plan.questions.append(PlanQuestion(f, Lookup(None, rule_kind(f.label, f.field_type), None, False),
                                                no_memory=True))
