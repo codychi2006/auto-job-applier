@@ -59,5 +59,10 @@ function addChipEdu(school, degree, field) {
   document.getElementById('dg-' + ne).innerText = degree;
 }
 if (location.hash === '#chips') addChipEdu('Massachusetts Institute of Technology', "Bachelor's Degree", 'Computer Science');
+// Workday after Autofill with Resume: the section draws late, and a re-render wipes what was typed once.
+if (location.hash === '#late') { document.querySelector('[data-automation-id=educationSection]').style.display = 'none';
+  setTimeout(() => { document.querySelector('[data-automation-id=educationSection]').style.display = ''; }, 1000); }
+if (location.hash === '#wipe') { let wiped = false; document.addEventListener('input', () => { if (wiped) return; wiped = true;
+  setTimeout(() => document.querySelectorAll('#eb input').forEach(i => i.value = ''), 600); }); }
 window.ADDS = 0;
 </script></body></html>
