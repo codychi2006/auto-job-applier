@@ -55,6 +55,7 @@ class Slot:
     page: int = 1             # which page of a multi-page application is being filled
     note: str | None = None   # shown when done, e.g. "last page before Submit"
     problems: list = dfield(default_factory=list)  # fields the app couldn't fill on this page
+    auto_pages: list = dfield(default_factory=list)  # pages saved and continued without a Review stop
     sections: object = None   # SectionReport for this page's Education / Work Experience, or None
     extras: set = dfield(default_factory=set)  # library project/leadership ids C ticked to add as jobs
 
@@ -173,7 +174,7 @@ class Run:
     def snapshot(self) -> dict:
         with self._cond:
             slots = [{"job_id": s.job_id, "title": s.title, "company": s.company, "state": s.state,
-                      "error": s.error, "page": s.page} for s in self._slots]
+                      "error": s.error, "page": s.page, "auto_pages": list(s.auto_pages)} for s in self._slots]
             slots += [{"job_id": j["id"], "title": j["title"], "company": j["company"], "state": "queued",
                        "error": None, "page": 1} for j in self._extra]
         return {"slots": slots, "active": self.active, "notice": self.notice, "stopped": self.stopped,
@@ -362,6 +363,22 @@ class Run:
             else:
                 slot.state = "ready"
             self._cond.notify_all()
+        if not resume_only and self._can_continue(slot):
+            slot.auto_pages.append(slot.page)
+            try:
+                self.save_review(job_id, {})  # clears unconfirmed guesses, fills, then clicks Next
+            except NotReady:  # C pressed Save first
+                slot.auto_pages.remove(slot.page)
+
+    @staticmethod
+    def _can_continue(slot) -> bool:
+        """Move on without a Review stop only when every required question has a trusted answer (profile, or a
+        saved answer confirmed 3 times) and nothing failed to fill."""
+        plan = slot.plan
+        if plan is None or plan.manual or slot.problems or slot.sections is not None:
+            return False  # Education / Work Experience entries wait for C (they may tick extras to add)
+        return all(not q.no_memory and q.lookup is not None and q.lookup.auto and q.lookup.answer
+                   for q in plan.questions if q.field.required)
 
     # ---- review ----
     def save_review(self, job_id: int, form: dict, cover_path=None) -> None:

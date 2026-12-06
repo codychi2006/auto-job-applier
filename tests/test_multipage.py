@@ -61,7 +61,7 @@ class Pages(FakeSession):
 
 def test_runner_prepares_each_page_then_finishes(tmp_db):
     ids = seed(tmp_db, 1)
-    fake = Pages([("next", [Field("#n", "Notice period", "text")]), ("final", [])], fields=[COLOR])
+    fake = Pages([("next", [Field("#n", "Notice period", "text", required=True)]), ("final", [])], fields=[COLOR])
     run = make_run(tmp_db, ids, 1, fake)
     wait_for(lambda: states(run).get(ids[0]) == "ready")
     run.save_review(ids[0], {f"a_{ids[0]}_0": "blue"})

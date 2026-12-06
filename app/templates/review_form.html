@@ -1,5 +1,6 @@
 {% extends "base.html" %}{% block body %}
 <h2>{{ job.title }} · {{ job.company }}{% if slot.page > 1 %} <small>(page {{ slot.page }})</small>{% endif %}</h2>
+{% set ap = slot.auto_pages %}{% if ap %}<div class="card">{% if ap|length == 1 %}Page {{ ap[0] }} was{% else %}Pages {{ ap[:-1]|join(', ') }} and {{ ap[-1] }} were{% endif %} filled and saved automatically (only answers you've confirmed). Check {{ 'it' if ap|length == 1 else 'them' }} in the tab before you press Submit.</div>{% endif %}
 {% if notice %}<div class="card bad">{{ notice }}</div>{% endif %}
 {% if account %}<div class="card">The app created an account on <b>{{ account.host }}</b> for this application. Email: <b>{{ account.email }}</b> · Password: <code>{{ account.password }}</code>. It's also listed on the <a href="/profile">Profile page</a>.</div>{% endif %}
 {% if slot.state == 'ready' %}

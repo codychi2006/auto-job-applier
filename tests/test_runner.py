@@ -7,8 +7,8 @@ from app import ai, answers, runner
 from app.filler import TAB_CLOSED, Field
 from tests.conftest import make_job
 
-COLOR = Field("#c", "Favorite color", "text")
-WHY = Field("#w", "Why do you want to work here?", "textarea")
+COLOR = Field("#c", "Favorite color", "text", required=True)
+WHY = Field("#w", "Why do you want to work here?", "textarea", required=True)
 
 
 def no_ai(label, ftype):
@@ -115,7 +115,7 @@ def test_prefill_uses_prefill_values(tmp_db):
 
 def test_lookups_run_in_parallel(tmp_db):
     tmp_db.set_setting("parallel_lookups", "3")
-    fields = [Field(f"#f{i}", f"Question {i}", "text") for i in range(6)]
+    fields = [Field(f"#f{i}", f"Question {i}", "text", required=True) for i in range(6)]
     lock, now, peak, release = threading.Lock(), [0], [0], threading.Event()
 
     def slow(label, ftype):
