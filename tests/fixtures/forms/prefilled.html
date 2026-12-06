@@ -1,0 +1,15 @@
+<html><body>
+<!-- A page Workday already filled (Autofill with Resume, or an earlier attempt): filled fields stay as they are. -->
+<form>
+<label for="fn">First Name *</label><input id="fn" value="Cody">
+<label for="ln">Last Name *</label><input id="ln">
+<label for="cn">Country</label><select id="cn"><option value="">Select One</option><option selected>United States of America</option><option>Canada</option></select>
+<label for="st">State</label><select id="st"><option value="">Select One</option><option>New York</option></select>
+<div data-automation-id="formField-phoneType"><label>Phone Device Type *</label><button id="pt" aria-haspopup="listbox">Mobile</button></div>
+<div data-automation-id="formField-source"><label>How Did You Hear About Us? *</label><button id="src" aria-haspopup="listbox">Select One</button></div>
+<fieldset><legend>Are you authorized to work in the US?</legend>
+  <label><input type="radio" name="auth" value="yes" checked> Yes</label><label><input type="radio" name="auth" value="no"> No</label></fieldset>
+<fieldset><legend>Will you need sponsorship?</legend>
+  <label><input type="radio" name="sp" value="yes"> Yes</label><label><input type="radio" name="sp" value="no"> No</label></fieldset>
+<label for="why">Why us?</label><textarea id="why">Because.</textarea>
+</form></body></html>

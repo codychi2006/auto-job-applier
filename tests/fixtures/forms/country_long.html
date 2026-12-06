@@ -1,0 +1,28 @@
+<html><head><style>.pop{border:1px solid #ccc;position:absolute;background:#fff}</style></head><body>
+<!-- Workday-like Country list: draws only the rows in view, and loads the next batch a moment after you reach the end. -->
+<div data-automation-id="formField-country"><label>Country *</label>
+  <button id="ct" aria-haspopup="listbox" onclick="openList()">Select One</button></div>
+<div id="pop"></div>
+<script>
+const ALL = Array.from({length: 245}, (_, i) => 'Country ' + String(i).padStart(3, '0')).concat(['United States of America', 'Zimbabwe']);
+let loaded = 50;
+const pop = document.getElementById('pop');
+document.addEventListener('keydown', e => { if (e.key === 'Escape') pop.innerHTML = ''; });
+function openList() {
+  pop.innerHTML = '<div class="pop" role="listbox" id="vl" style="height:140px;width:240px;overflow-y:auto"><div id="vin" style="position:relative"></div></div>';
+  const vl = document.getElementById('vl'), vin = document.getElementById('vin');
+  let pending = false;
+  const draw = () => {
+    vin.style.height = (loaded * 20) + 'px';
+    const first = Math.floor(vl.scrollTop / 20);
+    vin.innerHTML = ALL.slice(first, Math.min(first + 8, loaded)).map((t, k) =>
+      `<div role="option" style="position:absolute;top:${(first + k) * 20}px;height:20px">${t}</div>`).join('');
+    vin.querySelectorAll('[role=option]').forEach(el => el.onclick = () => { document.getElementById('ct').innerText = el.innerText; pop.innerHTML = ''; });
+    if (!pending && loaded < ALL.length && vl.scrollTop + vl.clientHeight >= vl.scrollHeight - 2) {
+      pending = true;
+      setTimeout(() => { loaded = Math.min(ALL.length, loaded + 50); pending = false; draw(); }, 700);
+    }
+  };
+  vl.onscroll = draw; draw();
+}
+</script></body></html>

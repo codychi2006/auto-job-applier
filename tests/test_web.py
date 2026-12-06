@@ -304,3 +304,15 @@ def test_review_hides_sections_when_page_has_none(client, tmp_db):
     run = make_run(tmp_db, ids, 1, FakeSession(fields=[COLOR]))
     wait_for(lambda: states(run).get(ids[0]) == "ready")
     assert "extra_" not in wait_review(client, ids[0]).text
+
+
+def test_review_lists_fields_already_filled_on_site(client, tmp_db):
+    from app.filler import Field
+    from tests.test_runner import COLOR, FakeSession, make_run, seed, states, wait_for
+    done = Field("#cn", "Country", "listbox", value="United States of America")
+    ids = seed(tmp_db, 1)
+    run = make_run(tmp_db, ids, 1, FakeSession(fields=[COLOR, done]))
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    html = wait_review(client, ids[0]).text
+    assert "Already filled on the site" in html and "United States of America" in html
+    assert [q.field.label for q in run.slot(ids[0]).plan.questions] == [COLOR.label]

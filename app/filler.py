@@ -93,6 +93,7 @@ SCAN_JS = r"""
     return false;
   };
   const sec = el => (el.closest('[data-aja-section]') || {dataset: {}}).dataset.ajaSection || '';  // inside Education / Work Experience
+  const blank = /^(select( one)?|choose( one)?|please select|--.*|)$/i;  // a dropdown showing no choice yet
   const out = []; const seenRadio = new Set();
   for (const el of base.querySelectorAll('input, select, textarea')) {
     const type = el.tagName === 'INPUT' ? (el.type || 'text').toLowerCase() : el.tagName.toLowerCase();
@@ -103,6 +104,7 @@ SCAN_JS = r"""
       const fs = el.closest('fieldset'); const legend = fs && fs.querySelector('legend');
       out.push({selector: `input[type=radio][name="${el.name}"]`, label: clean(legend ? legend.innerText : el.name),
                 field_type: 'radio', required: group.some(marked) || !!(legend && star(legend.innerText)), labelled: !!legend, section: sec(el),
+                value: (() => { const c = group.find(r => r.checked); return c ? clean((c.closest('label') || {}).innerText || c.value) : ''; })(),
                 options: group.map(r => clean((r.closest('label') || (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)) || {}).innerText || r.value))});
       continue;
     }
@@ -113,11 +115,14 @@ SCAN_JS = r"""
     if (type !== 'select' && (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete') === 'list' || searchy)) {
       const box = el.closest('[data-automation-id^="formField"], [data-automation-id="multiSelectContainer"]');
       if (searchy && box && box.querySelector('[data-automation-id=selectedItem]')) continue;  // already answered (Workday chip): never retype
-      out.push({selector: sel(el), label, field_type: 'combobox', required: marked(el) || dropReq(el), options: [], labelled: !!human, section: sec(el)});
+      out.push({selector: sel(el), label, field_type: 'combobox', required: marked(el) || dropReq(el), options: [], labelled: !!human, section: sec(el),
+                value: searchy ? '' : (el.value || '')});
       continue;  // type-to-search box (react-select, Workday prompts): options show up once it's opened
     }
     const options = type === 'select' ? Array.from(el.options).filter(o => o.value !== '' && !/^(--|select)/i.test(o.text.trim())).map(o => clean(o.text)) : [];
-    out.push({selector: sel(el), label, field_type: type, required: marked(el), options, labelled: !!human, section: sec(el)});
+    const value = type === 'select' ? (el.selectedIndex >= 0 && el.value !== '' && !blank.test(clean(el.options[el.selectedIndex].text)) ? clean(el.options[el.selectedIndex].text) : '') :
+      ['checkbox', 'file'].includes(type) ? '' : (el.value || '');
+    out.push({selector: sel(el), label, field_type: type, required: marked(el), options, labelled: !!human, section: sec(el), value});
   }
   // Custom dropdowns: a button that opens a listbox (Workday's "Select One"), or a non-input combobox.
   for (const el of base.querySelectorAll('button[aria-haspopup=listbox], [role=combobox]:not(input)')) {
@@ -125,7 +130,7 @@ SCAN_JS = r"""
     if (el.querySelector('input')) continue;  // the input inside was scanned above
     const human = dropLabel(el);
     out.push({selector: sel(el), label: human || 'Choose one', field_type: 'listbox', required: marked(el) || dropReq(el),
-              options: [], labelled: !!human, section: sec(el)});
+              options: [], labelled: !!human, section: sec(el), value: blank.test(clean(el.innerText)) ? '' : clean(el.innerText)});
   }
   return out;
 }
@@ -141,6 +146,7 @@ class Field:
     options: list[str] = dfield(default_factory=list)
     labelled: bool = True   # False when the only "label" is the HTML name attribute
     section: str = ""       # "education" / "work": filled from the library by sections.py, never asked
+    value: str = ""         # what the site already shows (Autofill with Resume, an earlier attempt): left as is
 
 
 @dataclass
@@ -158,6 +164,7 @@ class FillPlan:
     resume_selector: str | None = None
     cover_selector: str | None = None
     manual: bool = False
+    already: list = dfield(default_factory=list)        # Field already answered on the site: skipped
 
 
 # The open dialog (LinkedIn Easy Apply, Handshake apply modal) that holds form fields, if any.
@@ -246,16 +253,32 @@ def _scroll_options(page) -> bool:
     return moved
 
 
+def _scroll_more(page, patient: bool = False) -> bool:
+    """Scroll the open list on. At its end, a long list (patient) gets up to 2 seconds to load its next batch
+    (Workday's Country list loads 50 at a time)."""
+    if _scroll_options(page):
+        return True
+    for _ in range(5 if patient else 0):
+        page.wait_for_timeout(400)
+        try:
+            page.evaluate(OPTIONS_JS)  # the list redrew: mark its rows again so the scroll box can be found
+        except Exception:
+            return False
+        if _scroll_options(page):
+            return True
+    return False
+
+
 def _all_option_texts(page, first: list[dict]) -> list[dict]:
     """Every choice of the open list, scrolling through lists that only draw what's in view."""
     seen, out = set(), []
     opts = first
-    for _ in range(40):
+    for _ in range(400):
         for o in opts:
             if o["text"] not in seen:
                 seen.add(o["text"])
                 out.append(o)
-        if not _scroll_options(page):
+        if not _scroll_more(page, patient=len(out) >= 20):
             break
         opts = page.evaluate(OPTIONS_JS)
     return out
@@ -267,10 +290,13 @@ def _find_option(page, opts: list[dict], value: str) -> int | None:
     i = _best_option([o["text"] for o in opts], value)
     if i is not None:
         return i
-    for _ in range(40):
-        if not _scroll_options(page):
+    seen = len(opts)
+    for _ in range(400):
+        if not _scroll_more(page, patient=seen >= 20):
             break
-        i = _best_option([o["text"] for o in page.evaluate(OPTIONS_JS)], value)
+        now = page.evaluate(OPTIONS_JS)
+        seen += len(now)
+        i = _best_option([o["text"] for o in now], value)
         if i is not None:
             return i
     try:
@@ -351,7 +377,7 @@ def _read_choices(page, f: Field, max_groups: int = 20) -> list[str]:
 def enrich_options(page, fields: list) -> list:
     """Open each custom dropdown to read its choices (they only exist while it's open), then close it."""
     for f in fields:
-        if f.field_type in DROPDOWNS and not f.options:
+        if f.field_type in DROPDOWNS and not f.options and not f.value:
             try:
                 f.options = _read_choices(page, f)
             except Exception:
@@ -860,11 +886,14 @@ def _profile_choice(f, profile: dict) -> str | None:
     return None
 
 
-def plan_fill(fields: list[Field], profile: dict, lookup) -> FillPlan:
+def plan_fill(fields: list[Field], profile: dict, lookup, skip_filled: bool = True) -> FillPlan:
     """Pure: decide what is known from the profile and what must be asked. lookup(label, field_type) -> Lookup."""
     plan = FillPlan()
     for f in fields:
         if f.section:  # Education / Work Experience entry: filled from the library, not asked
+            continue
+        if skip_filled and f.value.strip():  # already answered on the site (resume autofill, an earlier attempt): never re-asked
+            plan.already.append(f)
             continue
         if f.field_type == "file":
             if _COVER.search(f.label) and not plan.cover_selector:
