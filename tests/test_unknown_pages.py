@@ -225,3 +225,15 @@ def test_claude_error_asks_once_then_pauses(tmp_db, monkeypatch):
     calls = _claude(monkeypatch, exc=RuntimeError("timeout"))
     jid, run = _go(tmp_db, Unknown())
     assert tmp_db.get_job(jid)["prep_error"] == runner.UNEXPECTED_PAGE and len(calls) == 1
+
+
+# ---- Task 5: Profile page lists remembered pages, with Forget ----
+def test_profile_lists_and_forgets_remembered_pages(tmp_db):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    tmp_db.save_page_pattern("jobs.x.com", "fp1", "email_step", "click", "Go on", "Email step before questions")
+    c = TestClient(app)
+    html = c.get("/profile").text
+    assert "jobs.x.com" in html and "Email step before questions" in html and "Go on" in html
+    c.post("/page-patterns/forget", data={"host": "jobs.x.com", "fingerprint": "fp1"})
+    assert tmp_db.page_pattern("jobs.x.com", "fp1") is None
