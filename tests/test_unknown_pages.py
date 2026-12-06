@@ -117,8 +117,9 @@ class Unknown(FakeSession):
     def snapshot_page(self, job_id):
         return dict(self.snap)
 
-    def act_on_page(self, job_id, action, button=None):
-        self.done.append((action, button))
+    def act_on_page(self, job_id, action, button=None, fills=(), on_create=None):
+        self.done.append((action, button) if not fills and on_create is None else (action, button, list(fills),
+                                                                                       on_create is not None))
         return self.acts.pop(0) if self.acts else ("unknown", [])
 
 
@@ -135,8 +136,8 @@ def _go(tmp_db, fake):
 def _claude(monkeypatch, verdict=None, exc=None):
     calls = []
 
-    def fake(snap):
-        calls.append(snap)
+    def fake(snap, keys=()):
+        calls.append((snap, list(keys)))
         if exc:
             raise exc
         return verdict
@@ -177,11 +178,11 @@ def test_button_not_on_page_is_refused(tmp_db, monkeypatch):
     assert states(run)[jid] == "error" and fake.done == []
 
 
-def test_ask_pauses_with_claudes_note_and_is_remembered(tmp_db, monkeypatch):
+def test_ask_pauses_with_claudes_note_and_is_not_remembered(tmp_db, monkeypatch):
     _claude(monkeypatch, PageVerdict(kind="verification", action="ask", note="Verify your email"))
     jid, run = _go(tmp_db, Unknown())
     assert tmp_db.get_job(jid)["prep_error"] == runner.UNEXPECTED_PAGE + " Claude thinks this is: Verify your email"
-    assert tmp_db.page_pattern("jobs.x.com", filler.page_fingerprint(SNAP))["action"] == "ask"
+    assert tmp_db.page_pattern("jobs.x.com", filler.page_fingerprint(SNAP)) is None
 
 
 def test_claude_unavailable_gives_plain_pause(tmp_db, monkeypatch):
@@ -272,3 +273,85 @@ def test_page_pattern_keeps_fills_and_source(tmp_db):
     assert p["fills"] == [["Your email", "email"]] and p["source"] == "you"
     tmp_db.save_page_pattern("a.com", "fp2", "continue", "click", "Go", "x")
     assert tmp_db.page_pattern("a.com", "fp2")["fills"] == [] and tmp_db.page_pattern("a.com", "fp2")["source"] == "claude"
+
+
+# ---- runner: fills, create account ----
+from app.ai_models import PageFill  # noqa: E402
+
+GATE = _snap(host="jobs.x.com", buttons=["Begin"], inputs=[["Your email", "email"], ["Password", "password"]])
+
+
+def _profile_run(tmp_db, fake, profile):
+    ids = seed(tmp_db, 1)
+    run = make_run(tmp_db, ids, 1, fake)
+    run._profile = lambda: profile
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    run.save_review(ids[0], {f"a_{ids[0]}_0": "blue"})
+    wait_for(lambda: states(run).get(ids[0]) in ("done", "error"))
+    return ids[0], run
+
+
+def test_claude_fill_and_click_uses_profile_values(tmp_db, monkeypatch):
+    calls = _claude(monkeypatch, PageVerdict(kind="email_step", action="click", button="Begin", note="Email step",
+                                             fills=[PageFill(input="Your email", profile_key="email")]))
+    fake = Unknown(snap=GATE)
+    jid, run = _profile_run(tmp_db, fake, {"email": "me@x.com", "phone": ""})
+    assert states(run)[jid] == "done"
+    assert fake.done == [("click", "Begin", [("Your email", "me@x.com")], False)]
+    assert calls[0][1] == ["email"]  # only keys C has filled in; values never go to Claude
+    assert tmp_db.page_pattern("jobs.x.com", filler.page_fingerprint(GATE))["fills"] == [["Your email", "email"]]
+
+
+def test_fill_with_empty_profile_value_pauses(tmp_db, monkeypatch):
+    _claude(monkeypatch, PageVerdict(kind="email_step", action="click", button="Begin", note="Phone step",
+                                     fills=[PageFill(input="Your email", profile_key="phone")]))
+    fake = Unknown(snap=GATE)
+    jid, run = _profile_run(tmp_db, fake, {"email": "me@x.com"})
+    assert states(run)[jid] == "error" and fake.done == []
+
+
+def test_fill_into_password_or_missing_box_pauses(tmp_db, monkeypatch):
+    for label in ("Password", "Nickname"):
+        _claude(monkeypatch, PageVerdict(kind="email_step", action="click", button="Begin", note="x",
+                                         fills=[PageFill(input=label, profile_key="email")]))
+        fake = Unknown(snap=GATE)
+        jid, run = _profile_run(tmp_db, fake, {"email": "me@x.com"})
+        assert states(run)[jid] == "error" and fake.done == []
+        runner.close()
+
+
+def test_create_account_saves_password_through_on_create(tmp_db, monkeypatch):
+    monkeypatch.setattr(filler, "known_passwords", lambda host: [])
+    monkeypatch.setattr(filler, "account_email", lambda: "me@x.com")
+    _claude(monkeypatch, PageVerdict(kind="create_account", action="create_account", note="Create an account"))
+    fake = Unknown(snap=GATE)
+    jid, run = _profile_run(tmp_db, fake, {"email": "me@x.com"})
+    assert states(run)[jid] == "done" and fake.done == [("create_account", None, [], True)]
+
+
+def test_create_account_when_one_exists_signs_in(tmp_db, monkeypatch):
+    monkeypatch.setattr(filler, "known_passwords", lambda host: ["pw"])
+    monkeypatch.setattr(filler, "account_email", lambda: "me@x.com")
+    tmp_db.save_site_account("jobs.x.com", "me@x.com", "pw")
+    _claude(monkeypatch, PageVerdict(kind="create_account", action="create_account", note="Create an account"))
+    fake = Unknown(snap=GATE)
+    jid, run = _profile_run(tmp_db, fake, {"email": "me@x.com"})
+    assert states(run)[jid] == "done" and fake.done == [("sign_in", None)]
+
+
+def test_create_account_without_email_pauses(tmp_db, monkeypatch):
+    monkeypatch.setattr(filler, "known_passwords", lambda host: [])
+    monkeypatch.setattr(filler, "account_email", lambda: "")
+    _claude(monkeypatch, PageVerdict(kind="create_account", action="create_account", note="Create an account"))
+    fake = Unknown(snap=GATE)
+    jid, run = _profile_run(tmp_db, fake, {})
+    assert states(run)[jid] == "error" and fake.done == []
+
+
+def test_remembered_fills_replay_without_claude(tmp_db, monkeypatch):
+    _claude(monkeypatch, exc=AssertionError("Claude called"))
+    tmp_db.save_page_pattern("jobs.x.com", filler.page_fingerprint(GATE), "email_step", "click", "Begin", "Email",
+                             fills=[["Your email", "email"]], source="you")
+    fake = Unknown(snap=GATE)
+    jid, run = _profile_run(tmp_db, fake, {"email": "me@x.com"})
+    assert states(run)[jid] == "done" and fake.done == [("click", "Begin", [("Your email", "me@x.com")], False)]

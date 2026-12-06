@@ -306,20 +306,24 @@ class Run:
             self._cond.notify_all()
 
     def _assist(self, job_id):
-        """On a page the app doesn't recognize: use what was decided for this site and layout before, else ask
-        Claude. Acts only on a safe click (a button really on the page, never Submit-like) or a sign-in with a
-        saved password. Returns (outcome, fields, note, acted); note is Claude's line for C when it didn't act."""
+        """On a page the app doesn't recognize: use what was decided for this site and layout before (by Claude or
+        learned from C), else ask Claude. Acts when it can check the step is safe: boxes on the page (never a
+        password box) filled from the Profile, a button really on the page (never Submit-like), a sign-in with a
+        saved password, or creating an account with the account email. Returns (outcome, fields, note, acted); note
+        is Claude's line for C when it didn't act. "Ask" answers aren't remembered, so Claude gets another look."""
         session = self._session()
         snap = session.snapshot_page(job_id)
         host, fp = snap.get("host", ""), filler.page_fingerprint(snap)
+        profile = {k: _norm(v) for k, v in (self._profile() or {}).items() if _norm(v)}
         known = db.page_pattern(host, fp)
         if known:
             kind, action, button, note = known["kind"], known["action"], known["button"], known["note"]
+            fills = [tuple(f) for f in known["fills"]]
         else:
             if self._no_ai:
                 return "unknown", [], None, False
             try:
-                v = classify_page(snap)
+                v = classify_page(snap, [k for k, _ in db.PROFILE_FIELDS if k in profile])
             except ai.AIStop as e:
                 self._no_ai = True
                 if not self.notice:
@@ -328,13 +332,29 @@ class Run:
             except Exception:
                 return "unknown", [], None, False
             kind, action, button, note = v.kind, v.action, v.button, v.note
-        safe = ((action == "click" and button in (snap.get("buttons") or []) and not filler.is_final_text(button))
-                or (action == "sign_in" and bool(filler.known_passwords(host))))
+            fills = [(f.input, f.profile_key) for f in v.fills]
+        if action == "create_account" and filler.has_account(host):
+            action = "sign_in"  # never a second account: it would lose the first password
+        types = {label: t for label, t in snap.get("inputs") or []}
+        values = [(label, profile.get(key, "")) for label, key in fills]
+        fills_ok = all(label in types and types[label] != "password" and value for label, value in values)
+        email = filler.account_email()
+        safe = fills_ok and (
+            (action == "click" and button in (snap.get("buttons") or []) and not filler.is_final_text(button))
+            or (action == "sign_in" and bool(filler.known_passwords(host)))
+            or (action == "create_account" and bool(email)))
         if not safe:
-            if not known:
-                db.save_page_pattern(host, fp, kind, "ask", None, note)
+            if known:
+                db.forget_page_pattern(host, fp)
             return "unknown", [], note, False
-        outcome, fields = session.act_on_page(job_id, action, button if action == "click" else None)
+        if action == "click":
+            outcome, fields = session.act_on_page(job_id, "click", button, fills=values) if values else \
+                session.act_on_page(job_id, "click", button)
+        elif action == "create_account":
+            outcome, fields = session.act_on_page(
+                job_id, "create_account", on_create=lambda pw: filler.remember_account(host, email, pw, job_id))
+        else:
+            outcome, fields = session.act_on_page(job_id, "sign_in")
         if outcome == "stuck":  # it didn't move the page: don't trust this answer again
             if known:
                 db.forget_page_pattern(host, fp)
@@ -342,7 +362,7 @@ class Run:
         if known:
             db.use_page_pattern(host, fp)
         else:
-            db.save_page_pattern(host, fp, kind, action, button, note)
+            db.save_page_pattern(host, fp, kind, action, button, note, fills=[list(f) for f in fills])
         return outcome, fields, None, True
 
     def _plan(self, slot: Slot, fields):
