@@ -782,12 +782,18 @@ def _profile_candidates(label: str, profile: dict) -> list[str]:
         if not v:
             return []
         if key == "degree":
-            for pat, word in ((r"^b\.?\s?[sae]|bachelor", "Bachelor"), (r"^m\.?\s?[sabe]|master", "Master"),
-                              (r"ph\.?\s?d|doctor", "Doctor"), (r"^a\.?\s?[sa]\b|associate", "Associate")):
-                if re.search(pat, v, re.I):
-                    return [v, word]
+            return degree_candidates(v)
         return [v]
     return []
+
+
+def degree_candidates(v: str) -> list[str]:
+    """A degree as written plus its plain word, so "B.S." can pick "Bachelor's Degree"."""
+    for pat, word in ((r"^b\.?\s?[sae]|bachelor", "Bachelor"), (r"^m\.?\s?[sabe]|master", "Master"),
+                      (r"ph\.?\s?d|doctor", "Doctor"), (r"^a\.?\s?[sa]\b|associate", "Associate")):
+        if re.search(pat, v, re.I):
+            return [v, word]
+    return [v]
 
 
 def fit_lookup(q) -> None:
