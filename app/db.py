@@ -63,6 +63,16 @@ CREATE INDEX IF NOT EXISTS questions_norm ON questions(norm_text);
 CREATE TABLE IF NOT EXISTS question_aliases (
     norm_raw TEXT PRIMARY KEY, plain TEXT NOT NULL, kind TEXT, updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS choice_matches (
+    norm_answer TEXT NOT NULL, options_sig TEXT NOT NULL, strict INTEGER NOT NULL DEFAULT 0, choice TEXT,
+    question TEXT, uses INTEGER DEFAULT 0, created_at TEXT, PRIMARY KEY (norm_answer, options_sig, strict)
+);
+CREATE TABLE IF NOT EXISTS question_matches (
+    norm_text TEXT PRIMARY KEY, question_id INTEGER, kind TEXT, cands INTEGER, created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS checked_pages (
+    host TEXT NOT NULL, sig TEXT NOT NULL, created_at TEXT, PRIMARY KEY (host, sig)
+);
 CREATE TABLE IF NOT EXISTS question_log (
     id INTEGER PRIMARY KEY, question_id INTEGER, job_id INTEGER, answer TEXT,
     action TEXT, at TEXT

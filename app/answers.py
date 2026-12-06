@@ -49,19 +49,49 @@ def get(qid: int):
         return c.execute("SELECT * FROM questions WHERE id=?", (qid,)).fetchone()
 
 
-def lookup(text: str, field_type: str, matcher=_default_matcher, classifier=_default_classifier) -> Lookup:
+def _count(c, kind) -> int:
+    return c.execute("SELECT COUNT(*) FROM questions WHERE kind=?", (kind,)).fetchone()[0]
+
+
+def lookup(text: str, field_type: str, matcher=_default_matcher, classifier=_default_classifier,
+           learn: bool = True) -> Lookup:
+    """The saved question this one asks: same wording, else a remembered match (question_matches), else Claude's
+    match (matcher), remembered when learn. A remembered "none" holds until more questions of its kind are saved."""
     norm = normalize(text)
     with db.db() as c:
         row = c.execute("SELECT * FROM questions WHERE norm_text=? ORDER BY id LIMIT 1", (norm,)).fetchone()
+        link = None if row else c.execute("SELECT * FROM question_matches WHERE norm_text=?", (norm,)).fetchone()
+        if link is not None:
+            if link["question_id"] is not None:
+                row = c.execute("SELECT * FROM questions WHERE id=?", (link["question_id"],)).fetchone()
+            elif link["cands"] == _count(c, link["kind"]):
+                return Lookup(None, link["kind"], None, False)
     if row is None:
         kind = classifier(text, field_type)
         with db.db() as c:
             cands = c.execute("SELECT id, text FROM questions WHERE kind=?", (kind,)).fetchall()
         qid = matcher(text, [dict(r) for r in cands]) if cands else None
         row = get(qid) if qid else None
+        if learn:
+            with db.db() as c:
+                c.execute("INSERT OR REPLACE INTO question_matches (norm_text, question_id, kind, cands, created_at) "
+                          "VALUES (?,?,?,?,?)", (norm, row["id"] if row else None, kind, len(cands), db.now()))
         if row is None:
             return Lookup(None, kind, None, False)
     return Lookup(row["id"], row["kind"], row["answer"], bool(row["auto"]) and row["kind"] == "short")
+
+
+def question_matches() -> list[dict]:
+    """Wordings Claude matched to a saved question (or to none), with that question's text."""
+    with db.db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT m.*, q.text AS question FROM question_matches m LEFT JOIN questions q ON q.id = m.question_id "
+            "ORDER BY m.created_at DESC")]
+
+
+def forget_question_match(norm_text: str) -> None:
+    with db.db() as c:
+        c.execute("DELETE FROM question_matches WHERE norm_text=?", (norm_text,))
 
 
 @dataclass

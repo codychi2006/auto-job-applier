@@ -257,3 +257,38 @@ def test_rescan_keeps_remembered_questions(session, tmp_db):
     _open_missed(session)
     tmp_db.save_question_rule(host, AUTH, True)
     assert AUTH in [f.label for f in session.rescan(1)]
+
+
+# ---- a page Claude already read is not read again ----
+def test_checked_page_not_read_again(tmp_db, monkeypatch):
+    calls = _claude(monkeypatch, [[], []])
+    _run(tmp_db, Paged(fields=[COLOR]))
+    _run(tmp_db, Paged(fields=[COLOR]))
+    assert len(calls) == 1
+
+
+def test_learned_miss_page_not_read_again(tmp_db, monkeypatch):
+    calls = _claude(monkeypatch, [[(AUTH, True)], []])
+    _run(tmp_db, Locating(found={AUTH}, fields=[COLOR]))
+    _run(tmp_db, Locating(found={AUTH}, fields=[COLOR]))
+    assert len(calls) == 1
+
+
+def test_unlocated_miss_is_checked_again(tmp_db, monkeypatch):
+    calls = _claude(monkeypatch, [[("Pronouns", False)], [("Pronouns", False)]])
+    _run(tmp_db, Locating(fields=[COLOR]))
+    jid, run = _run(tmp_db, Locating(fields=[COLOR]))
+    assert len(calls) == 2 and [m.question for m in run.slot(jid).missed] == ["Pronouns"]
+
+
+def test_check_again_reads_a_checked_page(tmp_db, monkeypatch):
+    calls = _claude(monkeypatch, [[], [(AUTH, True)]])
+    jid, run = _run(tmp_db, Paged(fields=[COLOR]))
+    assert [m.question for m in run.check_missed(jid)] == [AUTH] and len(calls) == 2
+
+
+def test_other_fields_are_read(tmp_db, monkeypatch):
+    calls = _claude(monkeypatch, [[], []])
+    _run(tmp_db, Paged(fields=[COLOR]))
+    _run(tmp_db, Paged(fields=[COLOR, Field("#n", "Full name", "text")]))
+    assert len(calls) == 2

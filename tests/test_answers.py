@@ -155,3 +155,70 @@ def test_read_field_without_claude_is_a_question(tmp_db):
 
 
 PLAINQ = "Do you understand you can only apply for one role?"
+
+
+SAVED = "Are you legally authorized to work in the United States?"
+NEW = "Do you have the legal right to work in this country?"
+
+
+def counting_matcher(result_of):
+    calls = []
+
+    def m(text, cands):
+        calls.append(text)
+        return result_of(cands)
+    return m, calls
+
+
+def counting_classifier():
+    calls = []
+
+    def c(text, ftype):
+        calls.append(text)
+        return answers.rule_kind(text, ftype)
+    return c, calls
+
+
+def test_match_saved(tmp_db):
+    qid = answers.record(SAVED, "select", "Yes", "new", job_id=1)
+    m, mcalls = counting_matcher(lambda cands: qid)
+    c, ccalls = counting_classifier()
+    assert answers.lookup(NEW, "select", matcher=m, classifier=c).answer == "Yes"
+    r = answers.lookup(NEW, "select", matcher=m, classifier=c)
+    assert r.answer == "Yes" and r.question_id == qid
+    assert len(mcalls) == 1 and len(ccalls) == 1
+
+
+def test_match_used_without_claude(tmp_db):
+    qid = answers.record(SAVED, "select", "Yes", "new", job_id=1)
+    look(NEW, match=lambda t, c: qid)
+    assert look(NEW).answer == "Yes"
+
+
+def test_deleted_question_reasks(tmp_db):
+    qid = answers.record(SAVED, "select", "Yes", "new", job_id=1)
+    m, calls = counting_matcher(lambda cands: cands[0]["id"] if cands else None)
+    answers.lookup(NEW, "select", matcher=m, classifier=answers.rule_kind)
+    answers.delete(qid)
+    assert answers.lookup(NEW, "select", matcher=m, classifier=answers.rule_kind).answer is None
+    assert len(calls) == 1  # no candidates left: nothing to ask
+    answers.record(SAVED, "select", "No", "new", job_id=2)
+    assert answers.lookup(NEW, "select", matcher=m, classifier=answers.rule_kind).answer == "No"
+    assert len(calls) == 2
+
+
+def test_none_reasked_after_new_question(tmp_db):
+    answers.record("What is your GPA?", "text", "3.85", "new", job_id=1)
+    m, calls = counting_matcher(lambda cands: None)
+    answers.lookup(NEW, "select", matcher=m, classifier=answers.rule_kind)
+    answers.lookup(NEW, "select", matcher=m, classifier=answers.rule_kind)
+    assert len(calls) == 1
+    answers.record(SAVED, "select", "Yes", "new", job_id=2)
+    answers.lookup(NEW, "select", matcher=m, classifier=answers.rule_kind)
+    assert len(calls) == 2
+
+
+def test_no_learn_saves_nothing(tmp_db):
+    answers.record("What is your GPA?", "text", "3.85", "new", job_id=1)
+    answers.lookup(NEW, "select", matcher=lambda t, c: None, classifier=answers.rule_kind, learn=False)
+    assert answers.question_matches() == []

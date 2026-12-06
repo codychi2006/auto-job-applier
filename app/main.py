@@ -308,7 +308,7 @@ def _lookup(label, ftype):
     try:
         return answers.lookup(label, ftype)
     except Exception:  # no API key, network down, refusal: fall back to exact matching and rules
-        return answers.lookup(label, ftype, matcher=lambda t, c: None, classifier=answers.rule_kind)
+        return answers.lookup(label, ftype, matcher=lambda t, c: None, classifier=answers.rule_kind, learn=False)
 
 
 def _start_or_join(job) -> str | None:
