@@ -190,3 +190,11 @@ def test_fields_already_answered_on_the_site_are_skipped(session):
     asked = {q.field.label for q in plan.questions} | {f.label for f in plan.known_fields}
     assert asked == {"Last Name", "State", "How Did You Hear About Us?", "Will you need sponsorship?"}
     assert {f.label for f in plan.already} == filled
+
+
+def test_workday_prompt_searches_on_enter_then_picks(session):
+    job = {"id": 5, "url": (FORMS / "prompt_enter.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
+    session.open_job(job)
+    pg = lambda: session._pages[5]
+    session.call(lambda ctx: filler._choose(pg(), filler.Field("#fs", "Field of Study", "combobox"), "Computer Science"))
+    assert session.call(lambda ctx: pg().inner_text("#chips")) == "Computer Science"

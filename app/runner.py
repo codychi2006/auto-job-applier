@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
 from . import ai, answers, db, filler
-from .sections import entries_for
+from .sections import entries_for, skills_for, websites_for
 
 NO_FORM = ("Couldn't find the application form on the job page. Its tab is still open in the app's browser: "
            "get to the form there (or fill it in by hand), then press Continue.")
@@ -345,9 +345,10 @@ class Run:
         self._refresh(slot.plan)
         values = filler.prefill_values(slot.plan)
         try:
-            edu, work, _ = entries_for(db.active_experiences(), slot.extras)
+            exps = db.active_experiences()
+            edu, work, _ = entries_for(exps, slot.extras)
             problems, report = _call(self._session().prefill_job, job_id, slot.plan, values, self._resume_path(),
-                                     sections=(edu, work))
+                                     sections=(edu, work, skills_for(exps), websites_for(self._profile())))
             slot.sections = report if report is not None and report.any() else None
             slot.problems = problems + (report.problems if report is not None else [])
         except Exception as e:

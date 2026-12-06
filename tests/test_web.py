@@ -316,3 +316,14 @@ def test_review_lists_fields_already_filled_on_site(client, tmp_db):
     html = wait_review(client, ids[0]).text
     assert "Already filled on the site" in html and "United States of America" in html
     assert [q.field.label for q in run.slot(ids[0]).plan.questions] == [COLOR.label]
+
+
+def test_review_shows_skills_added_and_missing(client, tmp_db):
+    from app.sections import SectionReport
+    from tests.test_runner import COLOR, FakeSession, make_run, seed, states, wait_for
+    ids = seed(tmp_db, 1)
+    run = make_run(tmp_db, ids, 1, FakeSession(fields=[COLOR]))
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    run.slot(ids[0]).sections = SectionReport(kinds=["skills"], skills_added=["Java", "SQL"], skills_missing=["Rust"])
+    html = wait_review(client, ids[0]).text
+    assert "Skills added: Java, SQL" in html and "Rust" in html

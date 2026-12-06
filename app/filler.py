@@ -108,7 +108,13 @@ SCAN_JS = r"""
                 options: group.map(r => clean((r.closest('label') || (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)) || {}).innerText || r.value))});
       continue;
     }
-    const human = own(el) || fieldLabel(el) || clean(el.placeholder);
+    let human = own(el) || fieldLabel(el) || clean(el.placeholder);
+    if (type === 'file') {  // Workday: a generic "Upload a file" box under a "Resume/CV" heading
+      const g = el.closest('[role=group][aria-labelledby]');
+      const gh = g && document.getElementById(g.getAttribute('aria-labelledby'));
+      const head = gh ? clean(gh.innerText) : '';
+      if (/r[ée]sum[ée]|\bcv\b|cover letter/i.test(head) && !/r[ée]sum[ée]|\bcv\b|cover/i.test(human)) human = head + (human ? ': ' + human : '');
+    }
     const label = human || clean(el.name);
     const searchy = el.getAttribute('data-automation-id') === 'searchBox' ||
       !!el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id="multiselectInputContainer"], [data-uxi-widget-type="multiselect"]');
@@ -121,7 +127,10 @@ SCAN_JS = r"""
     }
     const options = type === 'select' ? Array.from(el.options).filter(o => o.value !== '' && !/^(--|select)/i.test(o.text.trim())).map(o => clean(o.text)) : [];
     const value = type === 'select' ? (el.selectedIndex >= 0 && el.value !== '' && !blank.test(clean(el.options[el.selectedIndex].text)) ? clean(el.options[el.selectedIndex].text) : '') :
-      ['checkbox', 'file'].includes(type) ? '' : (el.value || '');
+      type === 'checkbox' ? '' :
+      type === 'file' ? (() => { const c = el.closest('[data-automation-id="attachments-FileUpload"], [data-automation-id^="formField"]');  // already uploaded
+        return c ? Array.from(c.querySelectorAll('[data-automation-id="file-upload-item-name"]')).map(x => clean(x.innerText)).join(', ') : ''; })() :
+      (el.value || '');
     out.push({selector: sel(el), label, field_type: type, required: marked(el), options, labelled: !!human, section: sec(el), value});
   }
   // Custom dropdowns: a button that opens a listbox (Workday's "Select One"), or a non-input combobox.
@@ -408,9 +417,12 @@ def _choose(page, f: Field, value: str) -> None:
         page.fill(f.selector, value, timeout=3000)
         page.wait_for_timeout(800)
         opts = page.evaluate(OPTIONS_JS)
-        if not opts:
-            page.keyboard.press("Enter")  # free-text search box with no list
-            return
+        if not opts:  # Workday prompts search on Enter; a free-text box just takes the text
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(800)
+            opts = page.evaluate(OPTIONS_JS)
+            if not opts:
+                return
     for n, step in enumerate(steps):
         i = _find_option(page, opts, step)
         if i is None:

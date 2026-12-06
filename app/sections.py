@@ -121,6 +121,32 @@ def entries_for(exps, extras: set) -> tuple[list[Entry], list[Entry], list[dict]
     return edu, work, offer
 
 
+def skills_for(exps) -> list[str]:
+    """Skills from the resume: the library's Skills entry ("Languages: Python, Java" lines included), or, when there
+    is none, the skills listed on the resume's other entries. De-duplicated, in order."""
+    rows = [dict(e) for e in exps if e["on_resume"]]
+
+    def split(text):
+        out = []
+        for line in (text or "").splitlines():
+            line = line.split(":", 1)[1] if ":" in line else line
+            out += [x.strip(" .-•\t") for x in re.split(r"[,;|]", line)]
+        return [x for x in out if x]
+    found = []
+    for r in rows:
+        if r["kind"] == "skill":
+            found += split(r.get("skills")) + split(_bullets(r.get("bullets")))
+    if not found:
+        for r in rows:
+            found += split(r.get("skills"))
+    seen, out = set(), []
+    for x in found:
+        if x.lower() not in seen:
+            seen.add(x.lower())
+            out.append(x)
+    return out
+
+
 # ---- browser: find the sections, press Add, fill each entry block ----
 @dataclass
 class SectionReport:
@@ -129,10 +155,13 @@ class SectionReport:
     unmatched: list = field(default_factory=list)  # blocks on the form that match nothing in the library
     problems: list = field(default_factory=list)   # what couldn't be filled
     notes: list = field(default_factory=list)      # e.g. Company set to "Personal Project"
-    kinds: list = field(default_factory=list)      # sections on the page: "education", "work"
+    kinds: list = field(default_factory=list)      # sections on the page: "education", "work", "skills"
+    skills_added: list = field(default_factory=list)
+    skills_missing: list = field(default_factory=list)  # the site had no choice with that exact name
 
     def any(self) -> bool:
-        return bool(self.kinds or self.filled or self.fixed or self.unmatched or self.problems or self.notes)
+        return bool(self.kinds or self.filled or self.fixed or self.unmatched or self.problems or self.notes
+                    or self.skills_added or self.skills_missing)
 
 
 SECTION_ATTR = "data-aja-section"
@@ -144,38 +173,42 @@ FIND_JS = r"""
   const clean = s => (s || '').replace(/[*\s]+/g, ' ').trim();
   const shown = el => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
   const AID = {work: 'workExperienceSection', education: 'educationSection'};
-  const HEAD = {work: /^(work experience|employment( history)?|experience)$/i, education: /^education$/i};
-  const BLOCK_HEAD = {work: /^(work experience|employment|experience)\s*\d+$/i, education: /^education\s*\d+$/i};
+  const HEAD = {work: /^(work experience|employment( history)?|experience)$/i, education: /^education$/i, websites: /^(websites?|links)$/i};
+  const BLOCK_HEAD = {work: /^(work experience|employment|experience)\s*\d+$/i, education: /^education\s*\d+$/i, websites: /^(websites?|links?)\s*\d+$/i};
   const KEYS = {
-    work: [['title', 'jobTitle', /job title|position title|^title|^position/i], ['company', 'company', /company|employer|organization/i],
+    websites: [['url', 'url', /url|website|link/i]],
+    work: [['title', 'jobTitle', /job title|position title|^title|^position/i], ['company', 'company|companyName', /company|employer|organization/i],
            ['location', 'location', /location|city/i], ['current', 'currentlyWorkHere', /currently work/i],
            ['start', 'startDate', /^from|start date/i], ['end', 'endDate', /^to\b|end date/i],
-           ['description', 'description', /description|responsibilit|summary/i]],
-    education: [['school', 'school', /school|university|college|institution/i], ['degree', 'degree', /^degree/i],
-                ['field', 'fieldOfStudy', /field of study|major|discipline/i], ['gpa', 'gpa', /gpa|overall result|grade/i],
+           ['description', 'description|roleDescription', /description|responsibilit|summary/i]],
+    education: [['school', 'school|schoolName', /school|university|college|institution/i], ['degree', 'degree', /^degree/i],
+                ['field', 'fieldOfStudy', /field of study|major|discipline/i], ['gpa', 'gpa|gradeAverage', /gpa|overall result|grade/i],
                 ['start', 'firstYearAttended', /^from|start|first year/i], ['end', 'lastYearAttended', /^to\b|end|last year|graduat/i]]};
   const addBtn = box => Array.from(box.querySelectorAll('button, [role=button]')).find(b =>
     shown(b) && (/^add( another)?$/i.test(clean(b.innerText || b.getAttribute('aria-label'))) || b.getAttribute('data-automation-id') === 'Add'));
   document.querySelectorAll('[data-aja-sec],[data-aja-block],[data-aja-f],[data-aja-add]').forEach(e => {
     ['data-aja-sec', 'data-aja-block', 'data-aja-f', 'data-aja-add'].forEach(a => e.removeAttribute(a)); });
   const out = {};
-  for (const kind of ['work', 'education']) {
-    let box = document.querySelector(`[data-automation-id="${AID[kind]}"]`);
+  for (const kind of ['work', 'education', 'websites']) {
+    let box = AID[kind] ? document.querySelector(`[data-automation-id="${AID[kind]}"]`) : null;
     const byId = !!box;
+    let h = null;
     if (!box) {
-      const h = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,legend,[role=heading]')).find(x => shown(x) && HEAD[kind].test(clean(x.innerText)));
+      h = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,legend,[role=heading]')).find(x => shown(x) && HEAD[kind].test(clean(x.innerText)));
       let up = 0;  // a few levels only: never the whole page
       for (let p = h && h.parentElement; p && p !== document.body && up < 4; p = p.parentElement, up++) if (addBtn(p)) { box = p; break; }
     }
     if (!box || !shown(box)) continue;
     box.setAttribute('data-aja-sec', kind);
-    let blocks = Array.from(box.querySelectorAll(kind === 'work' ? '[data-automation-id^="workExperience-"]' : '[data-automation-id^="education-"]'));
+    let blocks = kind === 'websites' ? [] : Array.from(box.querySelectorAll(kind === 'work' ? '[data-automation-id^="workExperience-"]' : '[data-automation-id^="education-"]'));
     if (!blocks.length) {  // no automation ids: the panel around each "Work Experience 1" style heading
       blocks = Array.from(box.querySelectorAll('h1,h2,h3,h4,h5,h6,legend,[role=heading]')).filter(x => BLOCK_HEAD[kind].test(clean(x.innerText)))
         .map(h => { let p = h.parentElement; while (p && p !== box && !p.querySelector('input,textarea,select,button[aria-haspopup]')) p = p.parentElement; return p; })
         .filter((p, i, a) => p && p !== box && a.indexOf(p) === i);
     }
-    if (!byId && !blocks.length) { box.removeAttribute('data-aja-sec'); continue; }  // a heading alone isn't a section
+    // A heading alone isn't a section, unless it heads its own group with an Add button (Workday's empty sections).
+    const ownGroup = h && h.id && box.matches('[role=group]') && box.getAttribute('aria-labelledby') === h.id;
+    if (!byId && !blocks.length && !ownGroup) { box.removeAttribute('data-aja-sec'); continue; }
     const labelOf = el => {
       if (el.id) { const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (l) return clean(l.innerText); }
       const w = el.closest('label'); if (w) return clean(w.innerText);
@@ -187,7 +220,7 @@ FIND_JS = r"""
       const fields = {};
       const ctrls = Array.from(b.querySelectorAll('input:not([type=hidden]), textarea, select, button[aria-haspopup=listbox]'));
       for (const [key, aid, re] of KEYS[kind]) {
-        let wrap = b.querySelector(`[data-automation-id="${aid}"], [data-automation-id="formField-${aid}"]`);
+        let wrap = b.querySelector(aid.split('|').map(a => `[data-automation-id="${a}"], [data-automation-id="formField-${a}"]`).join(', '));
         let el = wrap && (wrap.matches('input,textarea,select,button') ? wrap : null);
         if (!el && !wrap) el = ctrls.find(c => re.test(labelOf(c)) && !c.hasAttribute('data-aja-f'));
         const tag = (e, k) => { e.setAttribute('data-aja-f', `${kind}-${i}-${k}`); };
@@ -228,6 +261,110 @@ TAG_JS = r"""
 """
 
 
+SKILLS_JS = r"""
+(attr) => {
+  // The Skills box: Workday's search-and-click chips (formField-skills), or a plain text box labelled Skills.
+  // Marks it data-aja-skill and tags it so it isn't asked as a question. -> {type, chips, value} or null.
+  const clean = s => (s || '').replace(/[*\s]+/g, ' ').trim();
+  const shown = el => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+  const LABEL = /^(((technical|key|relevant) )?skills( ?set)?|type to add skills)$/i;
+  document.querySelectorAll('[data-aja-skill]').forEach(e => e.removeAttribute('data-aja-skill'));
+  let el = null;
+  const wd = document.querySelector('[data-automation-id="formField-skills"]');
+  if (wd && shown(wd)) el = wd.querySelector('input:not([type=hidden]), textarea');
+  if (!el) for (const c of document.querySelectorAll('input[type=text], input:not([type]), textarea')) {
+    if (!shown(c)) continue;
+    const l = (c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || c.closest('label') ||
+              (c.closest('[data-automation-id^="formField"]') || {querySelector: () => null}).querySelector('label');
+    if (l && LABEL.test(clean(l.innerText))) { el = c; break; }
+  }
+  if (!el) return null;
+  el.setAttribute('data-aja-skill', '1'); el.setAttribute(attr, 'skills');
+  const box = el.closest('[data-automation-id^="formField"], [data-automation-id="multiSelectContainer"]');
+  const chipEls = box ? Array.from(box.querySelectorAll('[data-automation-id=selectedItem]')) : [];
+  const chips = el.getAttribute('data-automation-id') === 'searchBox' || !!el.closest('[data-automation-id="multiSelectContainer"]');
+  return {type: chips ? 'chips' : 'text', chips: chipEls.map(x => clean(x.innerText)), value: el.value || ''};
+}
+"""
+
+
+def _skills_box(page):
+    try:
+        return page.evaluate(SKILLS_JS, SECTION_ATTR)
+    except Exception:
+        return None
+
+
+_GENERIC = {"programming", "language", "languages", "framework", "library", "software", "development", "tool"}
+
+
+def _skill_tokens(t: str) -> frozenset:
+    """Words of a skill name, ignoring order, punctuation, a ".js" ending and words like "Programming Language".
+    "C++" and "C#" keep their symbols, so they never equal "C"."""
+    t = re.sub(r"[()]", " ", re.sub(r"\.js\b", "", (t or "").lower()))
+    words = re.findall(r"[a-z0-9][a-z0-9+#]*(?:\.[a-z0-9+#]+)*", t)
+    return frozenset(w for w in words if w not in _GENERIC)
+
+
+def same_skill(mine: str, theirs: str) -> bool:
+    """Whether a site's skill choice means the resume's skill ("C++" = "C++ Programming Language",
+    "HTML/CSS" = "CSS HTML", "Express" = "Express.js"); "Java" is never "JavaScript"."""
+    a, b = _skill_tokens(mine), _skill_tokens(theirs)
+    return bool(a) and a == b
+
+
+def _norm_skill(t: str) -> str:
+    return re.sub(r"[\s.]+$", "", (t or "").strip().lower())
+
+
+def fill_skills(page, skills: list, report) -> None:
+    """Add each skill not on the page yet. Search-and-click boxes: type it, press Enter, click the result whose name
+    means the same ("C++" picks "C++ Programming Language"; "Java" never picks "JavaScript"). A plain text box is filled only when empty."""
+    from .filler import OPTIONS_JS, _click_option, _close_dropdown
+    box = _skills_box(page)
+    if not box or not skills:
+        return
+    report.kinds.append("skills")
+    sel = '[data-aja-skill="1"]'
+    if box["type"] == "text":
+        if not box["value"].strip():
+            page.fill(sel, ", ".join(skills), timeout=3000)
+            report.skills_added += list(skills)
+        return
+    have = list(box["chips"])
+    for sk in skills:
+        if any(same_skill(sk, c) for c in have):
+            continue
+        try:
+            page.fill(sel, sk, timeout=3000)
+            page.press(sel, "Enter")
+            page.wait_for_timeout(800)
+            opts = page.evaluate(OPTIONS_JS)
+            i = next((o_i for o_i, o in enumerate(opts) if _norm_skill(o["text"]) == _norm_skill(sk)), None)
+            if i is None:  # same skill under the site's own name
+                i = next((o_i for o_i, o in enumerate(opts) if same_skill(sk, o["text"])), None)
+            if i is None:
+                report.skills_missing.append(sk)
+                _close_dropdown(page)
+                page.fill(sel, "", timeout=3000)
+                continue
+            _click_option(page, i)
+            page.wait_for_timeout(400)
+            if page.evaluate(OPTIONS_JS):  # a multi-select list stays open
+                _close_dropdown(page)
+            now = _skills_box(page) or {"chips": []}
+            got = [c for c in now["chips"] if c not in have]
+            if got:
+                report.skills_added.append(sk if same_skill(sk, got[0]) and _norm_skill(sk) == _norm_skill(got[0])
+                                           else f"{sk} (as “{got[0]}”)")
+                have += got
+            else:
+                report.skills_missing.append(sk)
+        except Exception:
+            report.skills_missing.append(sk)
+            _close_dropdown(page)
+
+
 def _find(page) -> dict:
     try:
         return page.evaluate(FIND_JS)
@@ -236,12 +373,14 @@ def _find(page) -> dict:
 
 
 def tag_sections(page) -> None:
-    """Mark every field inside an Education / Work Experience section so it isn't asked as a normal question."""
+    """Mark every field inside an Education / Work Experience section, and the Skills box, so they aren't asked
+    as normal questions."""
     if _find(page):
         page.evaluate(TAG_JS, SECTION_ATTR)
+    _skills_box(page)
 
 
-_IDENT = {"work": ("title", "company"), "education": ("school", "degree", "field")}
+_IDENT = {"work": ("title", "company"), "education": ("school", "degree", "field"), "websites": ("url",)}
 
 
 def _ident(kind, get) -> str:
@@ -318,13 +457,30 @@ def _fill_block(page, kind: str, i: int, fields: dict, e: Entry, problems: list)
                             "Fill it in the tab yourself.")
 
 
-def fill_sections(page, education: list, work: list) -> SectionReport:
+def _url(u: str) -> str:
+    return re.sub(r"^(https?://)?(www\.)?", "", (u or "").strip().lower()).rstrip("/")
+
+
+def _score(kind, text, e) -> float:
+    if kind == "websites":  # links are the same only when they point to the same page
+        return 1.0 if _url(text) == _url(e.values.get("url", "")) else 0.0
+    return similarity(text, _entry_text(e))
+
+
+def websites_for(profile: dict) -> list:
+    """LinkedIn, GitHub and personal website from the profile, as Websites entries."""
+    return [Entry("websites", {"url": u}, label=u) for u in
+            ((profile.get(k) or "").strip() for k in ("linkedin", "github", "website")) if u]
+
+
+def fill_sections(page, education: list, work: list, skills: list | None = None,
+                  websites: list | None = None) -> SectionReport:
     """Fill the page's Education and Work Experience sections: fix entries already there (close match), list ones
     that match nothing, and press Add for the rest. Never deletes, never overwrites a filled field."""
     report = SectionReport()
     found = _find(page)
-    report.kinds = [k for k in ("education", "work") if found.get(k)]
-    for kind, entries in (("education", education), ("work", work)):
+    report.kinds = [k for k in ("education", "work", "websites") if found.get(k)]
+    for kind, entries in (("education", education), ("work", work), ("websites", websites or [])):
         sec = found.get(kind)
         if not sec or not entries:
             continue
@@ -335,15 +491,15 @@ def fill_sections(page, education: list, work: list) -> SectionReport:
             if not text:
                 empty.append(i)
                 continue
-            best = max(left, key=lambda e: similarity(text, _entry_text(e)), default=None)
-            if best is not None and similarity(text, _entry_text(best)) >= MATCH:
+            best = max(left, key=lambda e: _score(kind, text, e), default=None)
+            if best is not None and _score(kind, text, best) >= MATCH:
                 left.remove(best)
                 before = {k: v["value"] for k, v in fields.items()}
                 _fill_block(page, kind, i, fields, best, report.problems)
                 after = _find(page).get(kind, {"blocks": []})["blocks"]
                 if i < len(after) and {k: v["value"] for k, v in after[i].items()} != before:
                     report.fixed.append(best.label)
-            elif best is None or all(similarity(text, _entry_text(e)) < MATCH for e in entries):
+            elif best is None or all(_score(kind, text, e) < MATCH for e in entries):
                 report.unmatched.append(", ".join(fields[k]["value"] for k in _IDENT[kind][:2]
                                                   if fields.get(k, {}).get("value")))
         for e in left:
@@ -373,4 +529,5 @@ def fill_sections(page, education: list, work: list) -> SectionReport:
             report.filled.append(e.label)
             if e.note:
                 report.notes.append(e.note)
+    fill_skills(page, skills or [], report)
     return report

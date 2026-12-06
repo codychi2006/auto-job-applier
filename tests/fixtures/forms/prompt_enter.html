@@ -1,0 +1,19 @@
+<html><head><style>.pop{border:1px solid #ccc;position:absolute;background:#fff;width:220px}</style></head><body>
+<!-- Workday's Field of Study prompt: nothing shows while typing; Enter searches; clicking a result makes a chip. -->
+<div data-automation-id="formField-fieldOfStudy"><label for="fs">Field of Study</label>
+  <div data-automation-id="multiSelectContainer"><ul data-automation-id="selectedItemList" id="chips"></ul>
+  <input data-automation-id="searchBox" id="fs" placeholder="Search"></div></div>
+<div id="pop"></div>
+<script>
+const ALL = ['Computer Engineering', 'Computer Science', 'Mathematics'];
+const fs = document.getElementById('fs'), pop = document.getElementById('pop');
+fs.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { pop.innerHTML = ''; return; }
+  if (e.key !== 'Enter') return;
+  pop.innerHTML = '<div class="pop">' + ALL.filter(t => t.toLowerCase().includes(fs.value.toLowerCase())).map(t =>
+    `<div data-automation-id="promptOption" data-automation-label="${t}">${t}</div>`).join('') + '</div>';
+  pop.querySelectorAll('[data-automation-label]').forEach(el => el.onclick = () => {
+    document.getElementById('chips').innerHTML = `<li><div data-automation-id="selectedItem" role="option">${el.dataset.automationLabel}</div></li>`;
+    fs.value = ''; pop.innerHTML = ''; });
+});
+</script></body></html>

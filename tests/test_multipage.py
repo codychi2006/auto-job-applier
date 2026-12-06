@@ -155,7 +155,7 @@ def test_prefill_passes_entries(tmp_db):
     fake = Sections(fields=[COLOR])
     run = make_run(tmp_db, ids, 1, fake)
     wait_for(lambda: states(run).get(ids[0]) == "ready")
-    kind, (edu, work) = fake.sections[0]
+    kind, (edu, work, *_) = fake.sections[0]
     assert kind == "prefill"
     assert len(edu) == 1 and [e.values["title"] for e in work] == ["Software Engineering Intern"]
 
@@ -169,7 +169,7 @@ def test_ticked_extra_filled_on_save(tmp_db):
     wait_for(lambda: states(run).get(ids[0]) == "ready")
     run.save_review(ids[0], {f"a_{ids[0]}_0": "blue", f"extra_{pid}": "on"})
     wait_for(lambda: any(k == "fill" for k, _ in fake.sections))
-    _, (edu, work) = next(s for s in fake.sections if s[0] == "fill")
+    _, (edu, work, *_) = next(s for s in fake.sections if s[0] == "fill")
     assert edu == [] and [e.values["title"] for e in work] == ["Job bot"]
     assert work[0].values["company"] == "Personal Project"
     assert run.slot(ids[0]).extras == {pid}
@@ -246,5 +246,25 @@ def test_ticked_extras_remembered_on_try_again(tmp_db):
     run2 = make_run(tmp_db, ids, 1, fake2)  # Try again / Continue start over with a fresh slot
     wait_for(lambda: states(run2).get(ids[0]) == "ready")
     assert run2.slot(ids[0]).extras == {pid}
-    _, (edu, work) = fake2.sections[0]
+    _, (edu, work, *_) = fake2.sections[0]
     assert [e.values["title"] for e in work] == ["Job bot"]
+
+
+def test_prefill_passes_resume_skills(tmp_db):
+    tmp_db.save_experience(_exp("skill", "Skills", "", skills="Python, Java"))
+    ids = seed(tmp_db, 1)
+    fake = Sections(fields=[COLOR])
+    run = make_run(tmp_db, ids, 1, fake)
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    assert fake.sections[0][1][2] == ["Python", "Java"]
+
+
+def test_prefill_passes_profile_websites(tmp_db):
+    ids = seed(tmp_db, 1)
+    fake = Sections(fields=[COLOR])
+    runner.close()
+    run = runner.start_run(1, lambda exclude: None if ids[0] in exclude else tmp_db.get_job(ids[0]), runner.no_ai_lookup,
+                           profile=lambda: {"github": "https://github.com/someone"}, resume_path=lambda: None,
+                           session=lambda: fake)
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    assert [e.values["url"] for e in fake.sections[0][1][3]] == ["https://github.com/someone"]

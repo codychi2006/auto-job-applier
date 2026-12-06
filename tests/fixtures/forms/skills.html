@@ -1,0 +1,32 @@
+<html><head><style>.pop{border:1px solid #ccc;position:absolute;background:#fff;width:220px}</style></head><body>
+<!-- Workday-like Skills: type in the search box, press Enter, click a result: it becomes a chip. -->
+<label for="fn">First Name *</label><input id="fn">
+<div data-automation-id="formField-skills"><label>Type to Add Skills</label>
+  <div data-automation-id="multiSelectContainer">
+    <ul data-automation-id="selectedItemList" role="listbox" id="chips"></ul>
+    <div data-automation-id="multiselectInputContainer"><input data-automation-id="searchBox" id="sk" placeholder="Search"></div>
+  </div></div>
+<div id="pop"></div>
+<script>
+const CATALOG = ['Python', 'Java', 'JavaScript', 'SQL', 'PostgreSQL', 'React', 'Git', 'C++ Programming Language'];
+const chips = document.getElementById('chips'), pop = document.getElementById('pop'), sk = document.getElementById('sk');
+window.CLICKS = [];
+function chip(t) { chips.insertAdjacentHTML('beforeend', `<li><div data-automation-id="selectedItem" role="option">${t}</div></li>`); }
+const have = () => Array.from(chips.querySelectorAll('[data-automation-id=selectedItem]')).map(x => x.innerText);
+sk.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { pop.innerHTML = ''; return; }
+  if (e.key !== 'Enter') return;
+  const q = sk.value.toLowerCase();
+  const hits = CATALOG.filter(t => t.toLowerCase().includes(q));
+  pop.innerHTML = '<div class="pop">' + (hits.length ? hits.map(t =>
+    `<div data-automation-id="promptOption" data-automation-label="${t}"><input type="checkbox" ${have().includes(t) ? 'checked' : ''}> ${t}</div>`).join('')
+    : '<div data-automation-id="promptOption">No Items.</div>') + '</div>';
+  pop.querySelectorAll('[data-automation-label]').forEach(el => el.onclick = () => {
+    window.CLICKS.push(el.dataset.automationLabel);
+    if (!have().includes(el.dataset.automationLabel)) chip(el.dataset.automationLabel);
+    sk.value = ''; pop.innerHTML = '';
+  });
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') pop.innerHTML = ''; });
+if (location.hash === '#python') chip('Python');
+</script></body></html>
