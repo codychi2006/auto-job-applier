@@ -1,5 +1,8 @@
 # Auto-fill Education and Work Experience from the resume
 
+Status: answers from C folded in (skip and report, mark "Personal Project" on Review, use Workday's Autofill with
+Resume). Awaiting C's approval.
+
 ## Intent
 
 Application forms, Workday's above all, have repeatable **Education** and **Work Experience** sections. You
@@ -101,6 +104,22 @@ builds for each resume.
   problems list shown on the Review page. Nothing else stops.
 - When: education and jobs are filled during **prefill** (before review), like profile values. Ticked projects
   and leadership roles are filled on **Save and fill**.
+
+### Projects and leadership roles with no company
+- Company ← the entry's `org`. If it has none, "Personal Project" for a project (or the title for leadership).
+  It's **marked on the Review page** ("Company set to 'Personal Project' for …"). *(C's choice)*
+
+### "Autofill with Resume" (Workday's start box)
+- When the Apply box offers **Autofill with Resume** and the app has a resume file for this job, pick it instead
+  of Apply Manually. (Today `_apply_candidates` ranks "Apply Manually" first. That flips when a resume is
+  available. With no resume file, Apply Manually as now.)
+- After sign-in, the autofill page has only a resume upload and a Continue/Next button. The app uploads the
+  resume (the one chosen for the job, as today's prefill does) and moves on by itself. A page whose only field is
+  a resume upload isn't shown for review. The worker uploads it and steps to the next page, like `next_page`
+  does after a save.
+- Workday then pre-fills My Information, Education and Work Experience from the resume. The app's pass afterwards
+  **fixes what's missing**: profile fields that are empty get filled (already true), and the section fill above
+  completes matched entries and adds missing ones. *(C's request: "use the resume, then fix if necessary")*
 
 ### Review page
 - An "Education" box and a "Work Experience" box list what was filled ("B.S. Computer Science, Stony Brook
