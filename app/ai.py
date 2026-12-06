@@ -4,7 +4,7 @@ import threading
 
 from . import db, resumeskills
 from .ai_models import (BatchScores, ConnectionCheck, ResumeSummary, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
-                        QuestionMatch, ResumeFeedback, AiTone)
+                        QuestionMatch, ResumeFeedback, AiTone, PageVerdict)
 from .config import MODEL
 
 ALLOWED_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
@@ -365,6 +365,23 @@ def draft_answer(question: str, job, resume_text: str, library, client=None) -> 
              "question implies otherwise. List the library ids you drew on. " + HONESTY)
     user = f"Question: {question}\n\nJob:\n{_job_text(job)}\n\nExperience library:\n{_library_text(library)}"
     return _call(DraftAnswer, instr, user, f"Resume:\n{resume_text}", client=client)
+
+
+PAGE_INSTRUCTIONS = (
+    "You help a job-application filler that reached a page it doesn't recognize. From the page summary, say what "
+    "kind of page it is and choose one action: 'click' a button that moves the application forward without "
+    "submitting it (give its exact text from the Buttons list), 'sign_in' when it is a sign-in page for the job site "
+    "(the app may have a saved password), or 'ask' to hand it to the candidate (email or phone verification, "
+    "CAPTCHA, errors, account creation, anything unclear). Never choose a button that submits, applies, sends, "
+    "finishes or completes the application. note: one short line for the candidate describing the page.")
+
+
+def classify_page(snap: dict, client=None) -> PageVerdict:
+    inputs = "; ".join(f"{label or '(no label)'} [{kind}]" for label, kind in snap.get("inputs") or [])
+    user = (f"Site: {snap.get('host', '')}{snap.get('path', '')}\nTitle: {snap.get('title', '')}\n"
+            f"Headings: {' | '.join(snap.get('headings') or [])}\nButtons: {' | '.join(snap.get('buttons') or [])}\n"
+            f"Inputs: {inputs}\nText: {snap.get('text', '')}")
+    return _call(PageVerdict, PAGE_INSTRUCTIONS, user, client=client, max_tokens=2000, model=score_model())
 
 
 def test_connection(client=None) -> str:

@@ -68,3 +68,30 @@ def test_act_refuses_final_button(session):
     _open(session, "multipage.html")
     with pytest.raises(ValueError):
         session.act_on_page(1, "click", "Submit")
+
+
+# ---- Task 2: Claude's verdict ----
+def test_classify_page_sends_summary_and_returns_verdict(tmp_db):
+    from app import ai
+    from app.ai_models import PageVerdict
+    from tests.fakeai import FakeClient
+    v = PageVerdict(kind="email_step", action="click", button="Go on", note="Email step before the questions")
+    fake = FakeClient(default=v)
+    assert ai.classify_page(_snap(title="Join us", buttons=["Go on", "Help"]), client=fake) == v
+    sent = fake.calls[0]["messages"][0]["content"]
+    assert "Join us" in sent and "Go on" in sent and "Email" in sent
+    assert fake.calls[0]["model"] == ai.score_model()
+
+
+# ---- Task 3: remembered pages ----
+def test_page_patterns_round_trip(tmp_db):
+    db = tmp_db
+    assert db.page_pattern("a.com", "fp1") is None
+    db.save_page_pattern("a.com", "fp1", "email_step", "click", "Go on", "Email step")
+    p = db.page_pattern("a.com", "fp1")
+    assert (p["action"], p["button"], p["note"], p["uses"]) == ("click", "Go on", "Email step", 0)
+    db.use_page_pattern("a.com", "fp1")
+    assert db.page_pattern("a.com", "fp1")["uses"] == 1
+    assert [x["host"] for x in db.page_patterns()] == ["a.com"]
+    db.forget_page_pattern("a.com", "fp1")
+    assert db.page_pattern("a.com", "fp1") is None
