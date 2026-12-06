@@ -7,6 +7,17 @@
 <p>Everything the app already knew is typed into this tab. Answer what's left. Answers you confirm are saved, and a short answer you confirm 3 times in a row fills itself after that. Changing or skipping an answer resets its count. Writing answers always ask.</p>
 <form method="post" action="/review/{{ job.id }}" class="stack card">
 {% set jid = job.id %}{% include "_questions.html" %}
+{% if slot.sections %}{% set sr = slot.sections %}
+<fieldset class="stack"><legend>Education and Work Experience (from your library)</legend>
+{% if 'education' in sr.kinds %}<small>Education section found on this page.</small>{% endif %}
+{% if 'work' in sr.kinds %}<small>Work Experience section found on this page.</small>{% endif %}
+{% if sr.filled %}<p>Added: {% for x in sr.filled %}<b>{{ x }}</b>{% if not loop.last %}; {% endif %}{% endfor %}</p>{% endif %}
+{% if sr.fixed %}<p>Already on the form, empty fields fixed: {% for x in sr.fixed %}<b>{{ x }}</b>{% if not loop.last %}; {% endif %}{% endfor %}</p>{% endif %}
+{% if sr.unmatched %}<div class="card bad">On the form but not in your library (left as is, check them in the tab): {% for x in sr.unmatched %}<b>{{ x }}</b>{% if not loop.last %}; {% endif %}{% endfor %}</div>{% endif %}
+{% for n in sr.notes %}<div class="card bad">{{ n }}</div>{% endfor %}
+{% if extras_offer %}<p>Also add these as jobs? (Company is set to “Personal Project” for projects without one.)</p>
+{% for e in extras_offer %}<label><input type="checkbox" name="extra_{{ e.id }}"{% if e.id in slot.extras %} checked disabled{% endif %}> {{ e.title }}{% if e.org %}, {{ e.org }}{% endif %} <small>({{ e.kind }})</small></label>{% endfor %}{% endif %}
+</fieldset>{% endif %}
 <button class="primary">Save and fill</button>
 <button formaction="/review/{{ job.id }}/drop" formnovalidate>Drop this form</button>
 <button formaction="/review/{{ job.id }}/snapshot" formnovalidate title="Saves this page and what the app found on it, so missed questions can be fixed">Questions missing? Save page for debugging</button> <small>(records nothing; frees the slot)</small>

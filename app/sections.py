@@ -129,9 +129,10 @@ class SectionReport:
     unmatched: list = field(default_factory=list)  # blocks on the form that match nothing in the library
     problems: list = field(default_factory=list)   # what couldn't be filled
     notes: list = field(default_factory=list)      # e.g. Company set to "Personal Project"
+    kinds: list = field(default_factory=list)      # sections on the page: "education", "work"
 
     def any(self) -> bool:
-        return bool(self.filled or self.fixed or self.unmatched or self.problems or self.notes)
+        return bool(self.kinds or self.filled or self.fixed or self.unmatched or self.problems or self.notes)
 
 
 SECTION_ATTR = "data-aja-section"
@@ -155,14 +156,16 @@ FIND_JS = r"""
                 ['start', 'firstYearAttended', /^from|start|first year/i], ['end', 'lastYearAttended', /^to\b|end|last year|graduat/i]]};
   const addBtn = box => Array.from(box.querySelectorAll('button, [role=button]')).find(b =>
     shown(b) && (/^add( another)?$/i.test(clean(b.innerText || b.getAttribute('aria-label'))) || b.getAttribute('data-automation-id') === 'Add'));
-  document.querySelectorAll('[data-aja-sec],[data-aja-block],[data-aja-f]').forEach(e => {
-    e.removeAttribute('data-aja-sec'); e.removeAttribute('data-aja-block'); e.removeAttribute('data-aja-f'); });
+  document.querySelectorAll('[data-aja-sec],[data-aja-block],[data-aja-f],[data-aja-add]').forEach(e => {
+    ['data-aja-sec', 'data-aja-block', 'data-aja-f', 'data-aja-add'].forEach(a => e.removeAttribute(a)); });
   const out = {};
   for (const kind of ['work', 'education']) {
     let box = document.querySelector(`[data-automation-id="${AID[kind]}"]`);
+    const byId = !!box;
     if (!box) {
       const h = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,legend,[role=heading]')).find(x => shown(x) && HEAD[kind].test(clean(x.innerText)));
-      for (let p = h && h.parentElement; p && p !== document.body; p = p.parentElement) if (addBtn(p)) { box = p; break; }
+      let up = 0;  // a few levels only: never the whole page
+      for (let p = h && h.parentElement; p && p !== document.body && up < 4; p = p.parentElement, up++) if (addBtn(p)) { box = p; break; }
     }
     if (!box || !shown(box)) continue;
     box.setAttribute('data-aja-sec', kind);
@@ -172,6 +175,7 @@ FIND_JS = r"""
         .map(h => { let p = h.parentElement; while (p && p !== box && !p.querySelector('input,textarea,select,button[aria-haspopup]')) p = p.parentElement; return p; })
         .filter((p, i, a) => p && p !== box && a.indexOf(p) === i);
     }
+    if (!byId && !blocks.length) { box.removeAttribute('data-aja-sec'); continue; }  // a heading alone isn't a section
     const labelOf = el => {
       if (el.id) { const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (l) return clean(l.innerText); }
       const w = el.closest('label'); if (w) return clean(w.innerText);
@@ -187,8 +191,10 @@ FIND_JS = r"""
         let el = wrap && (wrap.matches('input,textarea,select,button') ? wrap : null);
         if (!el && !wrap) el = ctrls.find(c => re.test(labelOf(c)) && !c.hasAttribute('data-aja-f'));
         const tag = (e, k) => { e.setAttribute('data-aja-f', `${kind}-${i}-${k}`); };
-        const val = e => e.type === 'checkbox' ? (e.checked ? 'on' : '') :
-          (e.tagName === 'BUTTON' ? (/^select one$/i.test(clean(e.innerText)) ? '' : clean(e.innerText)) : (e.value || ''));
+        const chips = e => { const c = e.closest('[data-automation-id^="formField"], [data-automation-id="multiSelectContainer"]');
+          return c ? Array.from(c.querySelectorAll('[data-automation-id=selectedItem]')).map(x => clean(x.innerText)).filter(Boolean).join(', ') : ''; };
+        const val = e => chips(e) || (e.type === 'checkbox' ? (e.checked ? 'on' : '') :
+          (e.tagName === 'BUTTON' ? (/^select one$/i.test(clean(e.innerText)) ? '' : clean(e.innerText)) : (e.value || '')));
         const kindOf = e => e.type === 'checkbox' ? 'checkbox' : e.tagName === 'BUTTON' ? 'listbox' :
           (e.getAttribute('role') === 'combobox' || e.getAttribute('data-automation-id') === 'searchBox' ||
            e.closest('[data-automation-id="multiSelectContainer"]')) ? 'combobox' : (e.type === 'month' || e.type === 'date' ? e.type : 'text');
@@ -215,8 +221,8 @@ FIND_JS = r"""
 
 TAG_JS = r"""
 (attr) => {
-  document.querySelectorAll('[data-aja-sec]').forEach(box => {
-    box.querySelectorAll('input, textarea, select, button[aria-haspopup=listbox], [role=combobox]').forEach(e => e.setAttribute(attr, box.getAttribute('data-aja-sec')));
+  document.querySelectorAll('[data-aja-sec]').forEach(box => {  // only fields inside recognised entry blocks
+    box.querySelectorAll('[data-aja-block] :is(input, textarea, select, button[aria-haspopup=listbox], [role=combobox])').forEach(e => e.setAttribute(attr, box.getAttribute('data-aja-sec')));
   });
 }
 """
@@ -238,12 +244,24 @@ def tag_sections(page) -> None:
 _IDENT = {"work": ("title", "company"), "education": ("school", "degree", "field")}
 
 
+def _ident(kind, get) -> str:
+    """Text an entry is matched by. A degree counts by its plain word ("B.S." and "Bachelor's Degree" -> Bachelor)."""
+    from .filler import degree_candidates
+    parts = []
+    for k in _IDENT[kind]:
+        v = get(k)
+        if k == "degree" and v:
+            v = degree_candidates(v)[-1]
+        parts.append(v)
+    return " ".join(parts).strip()
+
+
 def _block_text(kind, fields) -> str:
-    return " ".join(fields.get(k, {}).get("value", "") for k in _IDENT[kind]).strip()
+    return _ident(kind, lambda k: fields.get(k, {}).get("value", ""))
 
 
 def _entry_text(e: Entry) -> str:
-    return " ".join(e.values.get(k, "") for k in _IDENT[e.kind]).strip()
+    return _ident(e.kind, lambda k: e.values.get(k, ""))
 
 
 def _date_text(month, year, typ) -> str:
@@ -305,6 +323,7 @@ def fill_sections(page, education: list, work: list) -> SectionReport:
     that match nothing, and press Add for the rest. Never deletes, never overwrites a filled field."""
     report = SectionReport()
     found = _find(page)
+    report.kinds = [k for k in ("education", "work") if found.get(k)]
     for kind, entries in (("education", education), ("work", work)):
         sec = found.get(kind)
         if not sec or not entries:
@@ -334,7 +353,11 @@ def fill_sections(page, education: list, work: list) -> SectionReport:
                                            f"add “{e.label}” in the tab yourself.")
                     continue
                 n = len(sec["blocks"])
-                page.click(f'[data-aja-add="{kind}"]', timeout=3000)
+                try:
+                    page.click(f'[data-aja-add="{kind}"]', timeout=3000)
+                except Exception:
+                    report.problems.append(f"Couldn't press Add for “{e.label}”: add it in the tab yourself.")
+                    continue
                 for _ in range(12):
                     page.wait_for_timeout(250)
                     sec = _find(page).get(kind, sec)

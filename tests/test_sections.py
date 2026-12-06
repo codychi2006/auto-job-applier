@@ -141,6 +141,7 @@ def test_refill_adds_nothing(page):
     adds = page.evaluate("() => window.ADDS")
     again = sections.fill_sections(page, EDU, JOBS)
     assert page.evaluate("() => window.ADDS") == adds and again.filled == [] and again.unmatched == []
+    assert again.kinds == ["education", "work"]  # Review still offers extras on this page
 
 
 def test_no_sections_noop(page):
@@ -153,3 +154,65 @@ def test_tag_sections_marks_fields(page):
     _open(page, frag="#prefilled")
     sections.tag_sections(page)
     assert page.evaluate("() => document.getElementById('jt-1').dataset.ajaSection") == "work"
+
+
+def test_scan_marks_section_fields_and_plan_skips_them(page):
+    from app import filler
+    _open(page, frag="#prefilled")
+    fields = filler.scan_form(page)
+    assert {f.section for f in fields if f.selector.startswith("#jt") or "jt-" in f.selector} == {"work"}
+    plan = filler.plan_fill(fields, {}, lambda label, ft: None)
+    assert not any(q.field.section for q in plan.questions)
+
+
+def test_prefill_job_returns_section_report(tmp_path, monkeypatch):
+    from app import filler
+    monkeypatch.setattr(filler, "account_email", lambda: "")
+
+    def launch(p, profile_dir):
+        kw = {"executable_path": EXE} if EXE else {}
+        return p.chromium.launch_persistent_context(str(tmp_path / "prof"), headless=True, **kw)
+    s = filler.BrowserSession(launcher=launch)
+    try:
+        job = {"id": 1, "url": (FORMS / "sections.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
+        s.open_job(job)
+        problems, report = s.prefill_job(1, filler.FillPlan(), {}, None, sections=(EDU, JOBS))
+        assert len(report.filled) == 4
+        assert isinstance(s.prefill_job(1, filler.FillPlan(), {}, None), list)  # no sections: plain problems
+    finally:
+        s.close()
+        s._thread.join(timeout=15)
+
+
+SHORT = [sections.Entry("education", {"school": "MIT", "degree": "B.S.", "field": "Computer Science"}, label="MIT")]
+
+
+def test_refill_short_school_adds_no_duplicate(page):
+    _open(page)
+    sections.fill_sections(page, SHORT, [])
+    again = sections.fill_sections(page, SHORT, [])
+    assert page.evaluate("() => window.ADDS") == 1 and again.unmatched == [] and again.filled == []
+
+
+def test_workday_chip_values_count_as_filled(page):
+    _open(page, frag="#chips")
+    entry = [sections.Entry("education", {"school": "Massachusetts Institute of Technology", "degree": "B.S.",
+                                          "field": "Computer Science"}, label="MIT")]
+    report = sections.fill_sections(page, entry, [])
+    assert page.evaluate("() => window.ADDS") == 0 and report.unmatched == [] and report.filled == []
+    assert page.evaluate("() => window.TYPED || 0") == 0  # chip boxes never typed into
+
+
+def test_heading_without_entry_blocks_is_not_a_section(page):
+    from app import filler
+    _open(page, "heading_no_blocks.html")
+    report = sections.fill_sections(page, EDU, JOBS)
+    assert report == sections.SectionReport() and page.evaluate("() => window.ADDS || 0") == 0
+    assert all(f.section == "" for f in filler.scan_form(page))
+
+
+def test_add_click_failure_is_a_problem_not_a_crash(page):
+    _open(page)
+    page.evaluate("() => document.querySelectorAll('[data-automation-id=Add]').forEach(b => b.disabled = true)")
+    report = sections.fill_sections(page, SHORT, [])
+    assert any("MIT" in p for p in report.problems)

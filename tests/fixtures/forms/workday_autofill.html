@@ -1,0 +1,23 @@
+<html><body><h1>Software Engineer Intern</h1>
+<!-- Workday's "Start Your Application" box: Autofill with Resume leads to an upload-only page, then the form. -->
+<a data-automation-id="adventureButton" role="button" href="#" onclick="document.getElementById('m').style.display='block';return false">Apply</a>
+<div id="m" style="display:none" role="dialog">
+  <h2>Start Your Application</h2>
+  <a href="#" role="button" data-automation-id="autofillWithResume" onclick="upload();return false">Autofill with Resume</a>
+  <a href="#" role="button" data-automation-id="applyManually" onclick="form();return false">Apply Manually</a>
+</div>
+<div id="app"></div>
+<script>
+const app = document.getElementById('app');
+function upload() {
+  document.getElementById('m').remove(); window.PATH = 'autofill';
+  app.innerHTML = '<div data-automation-id="formField-resume"><label for="cv">Upload Resume</label><input id="cv" type="file"></div>' +
+    '<button data-automation-id="pageFooterNextButton" onclick="form()">Next</button>';
+}
+function form() {
+  const m = document.getElementById('m'); if (m) { m.remove(); window.PATH = 'manual'; }
+  app.innerHTML = '<label for="gn">Given Name(s) *</label><input id="gn" required>' +
+    '<button data-automation-id="pageFooterNextButton">Next</button>';
+}
+</script>
+</body></html>
