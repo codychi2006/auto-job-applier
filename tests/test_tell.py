@@ -309,3 +309,43 @@ def test_steps_after_a_click_may_target_the_page_it_opens():
     assert got == [] and "Submit" in err
     got, err = chk({"do": "click", "target": "Autofill with Resume"}, {"do": "type", "target": "Password", "value": "x"})
     assert got == [] and "password" in err.lower()
+
+
+def test_sign_in_page_after_a_click_is_never_the_last_page(session):
+    session.open_job({"id": 1, "url": (FORMS / "tell_signin.html").as_uri(), "apply_url": None,
+                      "apply_mode": "auto"})
+    outcome, fields = session.do_steps(1, [("click", "Sign in with email", None)])
+    assert outcome == "unknown" and fields == []
+    assert session.read_tab(1) == ("unknown", [])
+
+
+def test_after_told_steps_reach_a_sign_in_page_the_app_carries_on_by_itself(tmp_db, monkeypatch):
+    from app.ai_models import PageVerdict
+    claude_says(monkeypatch, {"do": "click", "target": "Add work experience"})
+    monkeypatch.setattr(runner, "classify_page", lambda *a, **k: PageVerdict(
+        kind="sign_in", action="sign_in", note="Sign-in page"))
+    monkeypatch.setattr(filler, "known_passwords", lambda host: ["pw"])
+    fake = Tellable()
+    acts = []
+    fake.next_page = lambda job_id: ("unknown", [])
+
+    def act(job_id, action, button=None, fills=(), on_create=None):
+        acts.append(action)
+        return "next", [COLOR]  # signed in: the questions come
+    fake.act_on_page = act
+
+    def to_sign_in(job_id, steps, resume_path=None):  # landed on the sign-in page
+        fake.snap = {**SNAP, "headings": ["Sign in"], "buttons": ["Submit"],
+                     "inputs": [["Email", "email"], ["Password", "password"]]}
+        return "unknown", []
+    fake.do_steps = to_sign_in
+    jid, run = start(tmp_db, fake)
+    wait_for(lambda: states(run).get(jid) == "ready")
+    monkeypatch.setattr(runner, "classify_page", lambda *a, **k: (_ for _ in ()).throw(ai.AIError("off")))
+    run.save_review(jid, {f"a_{jid}_0": "blue"})
+    wait_for(lambda: states(run).get(jid) == "error")
+    monkeypatch.setattr(runner, "classify_page", lambda *a, **k: PageVerdict(
+        kind="sign_in", action="sign_in", note="Sign-in page"))
+    run.tell(jid, "click sign in with email")
+    wait_for(lambda: states(run).get(jid) == "ready")
+    assert "sign_in" in acts and run.slot(jid).note is None
