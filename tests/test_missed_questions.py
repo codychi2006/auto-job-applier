@@ -250,3 +250,10 @@ def test_profile_lists_learned_questions_with_forget(tmp_db):
     assert "Questions the app has learned" in text and AUTH in text and "jobs.x.com" in text
     c.post("/question-rules/forget", data={"host": "jobs.x.com", "question": AUTH})
     assert tmp_db.question_rules("jobs.x.com") == []
+
+
+def test_rescan_keeps_remembered_questions(session, tmp_db):
+    host = filler.site_host((FORMS / "missed.html").as_uri())
+    _open_missed(session)
+    tmp_db.save_question_rule(host, AUTH, True)
+    assert AUTH in [f.label for f in session.rescan(1)]

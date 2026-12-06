@@ -1,0 +1,42 @@
+<html><head><style>
+._required_x::after { content: "*"; color: red; }
+._input_y { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.radio input { opacity: 0; position: absolute; }
+</style></head><body>
+<form class="ashby-application-form-container">
+<div class="ashby-application-form-field-entry" data-field-path="name">
+  <label class="_required_x ashby-application-form-question-title" for="_systemfield_name">Full Name</label>
+  <input id="_systemfield_name" name="_systemfield_name" required></div>
+<div class="ashby-application-form-field-entry" data-field-path="linkedin">
+  <label class="ashby-application-form-question-title" for="li">LinkedIn Profile URL</label><input id="li"></div>
+<div class="ashby-application-form-field-entry" data-field-path="b3e8">
+  <label class="_required_x ashby-application-form-question-title" for="b3e8">It's ok to text me updates on my application.</label>
+  <div class="ashby-application-form-input-yesno">
+    <button type="button" aria-pressed="false" data-option="yes">Yes</button>
+    <button type="button" aria-pressed="false" data-option="no">No</button>
+    <input type="checkbox" class="_input_y" tabindex="-1" name="b3e8"></div></div>
+<div class="ashby-application-form-field-entry" data-field-path="c622">
+  <label class="ashby-application-form-question-title" for="c622">Do you have a car?</label>
+  <div class="ashby-application-form-input-yesno">
+    <button type="button" aria-pressed="false">Yes</button><button type="button" aria-pressed="false">No</button>
+    <input type="checkbox" tabindex="-1" name="c622"></div></div>
+<div class="ashby-application-form-field-entry" data-field-path="7599">
+  <label class="_required_x ashby-application-form-question-title" for="7599">Location</label>
+  <div><input placeholder="Start typing..." aria-autocomplete="list" role="combobox" value=""></div></div>
+<div data-field-path="0eed"><fieldset class="ashby-application-form-input-radio-group">
+  <label class="_required_x ashby-application-form-question-title" for="0eed">Are you able to come in to the San Francisco office, at least, on a hybrid basis?</label>
+  <div class="radio"><input type="radio" id="0eed-0" name="g_0eed"><label for="0eed-0">Yes, I live locally</label></div>
+  <div class="radio"><input type="radio" id="0eed-1" name="g_0eed"><label for="0eed-1">No</label></div>
+</fieldset></div>
+<div data-field-path="24aa"><fieldset class="ashby-application-form-input-radio-group">
+  <label class="ashby-application-form-question-title" for="24aa">What gender do you identify with?</label>
+  <div class="radio"><input type="radio" id="24aa-0" name="g_24aa"><label for="24aa-0">Female</label></div>
+  <div class="radio"><input type="radio" id="24aa-1" name="g_24aa"><label for="24aa-1">Male</label></div>
+</fieldset></div>
+<button type="submit">Submit Application</button>
+</form>
+<script>
+for (const b of document.querySelectorAll('.ashby-application-form-input-yesno button'))
+  b.addEventListener('click', () => { for (const x of b.parentElement.querySelectorAll('button')) x.setAttribute('aria-pressed', x === b); });
+</script>
+</body></html>
