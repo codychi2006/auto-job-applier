@@ -5,6 +5,7 @@ also passes the app-wide gate in ai._call. Saving a review happens on the reques
 """
 import dataclasses
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
@@ -12,6 +13,11 @@ from . import ai, answers, db, filler
 from .sections import entries_for, skills_for, websites_for
 
 classify_page = ai.classify_page  # module attribute so tests can stand in for Claude
+CAPTCHA_WAIT_S = 900  # how long a form waits for C to solve a CAPTCHA before it pauses with Continue
+CAPTCHA_POLL_S = 2
+CAPTCHA_WAIT = "Solve the CAPTCHA in the browser window; the app carries on by itself once it's gone."
+CAPTCHA_TIMEOUT = ("The CAPTCHA in the browser window wasn't solved within 15 minutes. Solve it there, then press "
+                   "Continue.")
 MAX_ASSISTS = 3  # assisted steps (remembered or Claude's) on unrecognized pages, per Next
 _PAUSED: dict[int, dict] = {}  # job id -> summary of the unexpected page it paused on, to learn from C's Continue
 
@@ -57,7 +63,7 @@ UNEXPECTED_PAGE = ("Needs you: the app reached a page it doesn't recognize (for 
                    "Continue.")
 FINAL_PAGE = ("That was the last page before Submit. Check every page in the tab and press the site's Submit "
               "button yourself.")
-IN_PROGRESS = ("opening", "looking up", "prefilling", "ready", "filling", "next page")
+IN_PROGRESS = ("opening", "looking up", "prefilling", "ready", "filling", "next page", "captcha")
 PREPARING = ("opening", "looking up", "prefilling", "next page")
 FINISHED = ("done", "manual", "error", "dropped")
 FAILED = ("manual", "error")
@@ -143,6 +149,7 @@ class Run:
         self._extra: list = list(queue or [])  # jobs C picked; taken before next_job
         self._to_prefill: list[int] = []
         self._to_next: list[int] = []
+        self._captchas: dict[int, list] = {}  # job id -> [give up at, next check, "open" | "next"]
         self._cond = threading.Condition()
         self._pool = ThreadPoolExecutor(max_workers=ai.parallel_limit())
         self._no_ai = False
@@ -199,7 +206,7 @@ class Run:
         """Let go of a ready form without recording anything; its tab stays open."""
         with self._cond:
             s = next((s for s in self._slots if s.job_id == job_id), None)
-            if s is None or s.state != "ready":
+            if s is None or s.state not in ("ready", "captcha"):
                 raise NotReady("This form isn't waiting for review.")
             s.state = "dropped"
             self._cond.notify_all()
@@ -246,6 +253,10 @@ class Run:
                     if self._to_next:
                         action, arg = "next", self._to_next.pop(0)
                         break
+                    due = next((j for j, c in self._captchas.items() if c[1] <= time.monotonic()), None)
+                    if due is not None:
+                        action, arg = "captcha", due
+                        break
                     if not self.stopped and not self.exhausted and self._in_progress() < self.size:
                         try:
                             job = self._take_next()
@@ -266,6 +277,8 @@ class Run:
                     self._open(*arg)
                 elif action == "next":
                     self._next(arg)
+                elif action == "captcha":
+                    self._check_captcha(arg)
                 else:
                     self._prefill(arg)
             except Exception as e:  # never let one job kill the worker
@@ -297,9 +310,9 @@ class Run:
             db.update_job(slot.job_id, apply_mode="manual")
             return
         if not fields:
-            return self._fail(slot, NO_FORM)
+            return self._pause(slot, NO_FORM, "open")
         if filler.needs_sign_in(fields):
-            return self._fail(slot, SIGN_IN_FAILED if filler.account_email() else SIGN_IN)
+            return self._pause(slot, SIGN_IN_FAILED if filler.account_email() else SIGN_IN, "open")
         self._plan(slot, fields)
 
     def _next(self, job_id):
@@ -321,10 +334,13 @@ class Run:
             if not acted:
                 break  # handed to C (Claude's note says why), or no answer to act on
         if outcome == "stuck":
-            return self._fail(slot, NEXT_STUCK)
+            return self._pause(slot, NEXT_STUCK, "next")
         if outcome == "unknown":
+            msg = UNEXPECTED_PAGE + (f" Claude thinks this is: {note}" if note else "")
+            if self._pause(slot, msg, "next", fail=False):
+                return
             self._watch(job_id)
-            return self._fail(slot, UNEXPECTED_PAGE + (f" Claude thinks this is: {note}" if note else ""))
+            return self._fail(slot, msg)
         if outcome == "next":
             if filler.needs_sign_in(fields):
                 return self._fail(slot, SIGN_IN_FAILED)
@@ -336,6 +352,57 @@ class Run:
             slot.note = FINAL_PAGE if outcome == "final" else None
             slot.state = "done"
             self._cond.notify_all()
+
+    def _pause(self, slot, msg, resume, fail=True) -> bool:
+        """About to stop for C. With a CAPTCHA in the tab: show the tab and wait for C to solve it, then carry on
+        (resume "open": pick up from the tab like Continue; "next": try Next again). Returns True when waiting."""
+        session = self._session()
+        try:
+            captcha = hasattr(session, "captcha_shown") and session.captcha_shown(slot.job_id)
+        except Exception:
+            captcha = False
+        if not captcha:
+            if fail:
+                self._fail(slot, msg)
+            return False
+        try:
+            session.show_tab(slot.job_id)
+        except Exception:
+            pass
+        now = time.monotonic()
+        with self._cond:
+            slot.state, slot.error = "captcha", CAPTCHA_WAIT
+            self._captchas[slot.job_id] = [now + CAPTCHA_WAIT_S, now + CAPTCHA_POLL_S, resume]
+            self._cond.notify_all()
+        return True
+
+    def _check_captcha(self, job_id):
+        with self._cond:
+            wait = self._captchas.get(job_id)
+            slot = self.slot(job_id)
+            if wait is None or slot is None or slot.state != "captcha":  # dropped meanwhile
+                self._captchas.pop(job_id, None)
+                return
+        try:
+            still = self._session().captcha_shown(job_id)
+        except Exception:
+            still = False
+        now = time.monotonic()
+        if still and now < wait[0]:
+            wait[1] = now + CAPTCHA_POLL_S
+            return
+        with self._cond:
+            self._captchas.pop(job_id, None)
+        if still:
+            return self._fail(slot, CAPTCHA_TIMEOUT)
+        slot.error = None
+        if wait[2] == "next":
+            slot.state = "next page"
+            return self._next(job_id)
+        job = dict(db.get_job(job_id))
+        job["_continue"] = True
+        slot.state = "opening"
+        return self._open(slot, job)
 
     def _watch(self, job_id):
         """Pausing on an unexpected page: remember it and record what C does there, to learn from on Continue."""
