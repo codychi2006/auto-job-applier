@@ -568,9 +568,12 @@ def library_page(request: Request, edit: int = 0):
 @app.post("/library")
 def library_save(kind: str = Form("work"), title: str = Form(...), org: str = Form(""), start: str = Form(""),
                  end: str = Form(""), bullets: str = Form(""), skills: str = Form(""), on_resume: str = Form(""),
-                 exp_id: int = Form(0)):
+                 exp_id: int = Form(0), degree: str = Form(""), field_of_study: str = Form(""), gpa: str = Form(""),
+                 location: str = Form("")):
     db.save_experience({"kind": kind, "title": title, "org": org, "start": start, "end": end, "bullets": bullets,
-                        "skills": skills, "on_resume": 1 if on_resume else 0}, exp_id or None)
+                        "skills": skills, "on_resume": 1 if on_resume else 0, "degree": degree.strip(),
+                        "field_of_study": field_of_study.strip(), "gpa": gpa.strip(), "location": location.strip()},
+                       exp_id or None)
     prescore.rescore_all()
     return back("/library")
 
@@ -592,7 +595,8 @@ async def library_import(request: Request):
     kept = [{"kind": form.get(f"kind_{i}", d["kind"]), "title": form.get(f"title_{i}", d["title"]),
              "org": form.get(f"org_{i}", d["org"]), "start": form.get(f"start_{i}", d["start"]),
              "end": form.get(f"end_{i}", d["end"]), "bullets": form.get(f"bullets_{i}", ""),
-             "skills": form.get(f"skills_{i}", ""), "on_resume": 1}
+             "skills": form.get(f"skills_{i}", ""), "on_resume": 1,
+             **{k: form.get(f"{k}_{i}", d.get(k, "")) for k in ("degree", "field_of_study", "gpa", "location")}}
             for i, d in enumerate(drafts) if form.get(f"keep_{i}")]
     if rid and db.get_resume(rid):
         db.replace_resume_experiences(rid, kept)

@@ -75,6 +75,10 @@ class ExperienceDraft(BaseModel):
     end: str
     bullets: list[str]
     skills: list[str]
+    degree: str = ""          # education: "B.S.", "Bachelor of Science"
+    field_of_study: str = ""  # education: "Computer Science"
+    gpa: str = ""             # education, only when the resume shows one
+    location: str = ""        # work: "New York, NY"
 
 
 class ExtractedLibrary(BaseModel):

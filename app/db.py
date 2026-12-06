@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS site_accounts (
 );
 CREATE TABLE IF NOT EXISTS experiences (
     id INTEGER PRIMARY KEY, kind TEXT DEFAULT 'work', title TEXT NOT NULL, org TEXT,
-    start TEXT, end TEXT, bullets TEXT, skills TEXT, on_resume INTEGER DEFAULT 1, resume_id INTEGER
+    start TEXT, end TEXT, bullets TEXT, skills TEXT, on_resume INTEGER DEFAULT 1, resume_id INTEGER,
+    degree TEXT DEFAULT '', field_of_study TEXT DEFAULT '', gpa TEXT DEFAULT '', location TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS resumes (
     id INTEGER PRIMARY KEY, filename TEXT, path TEXT, text TEXT, uploaded_at TEXT,
@@ -96,7 +97,9 @@ MIGRATIONS = [("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jo
               ("resumes", "replaced_at", "TEXT"), ("resumes", "replaced_from", "TEXT"),
               ("jobs", "term", "TEXT"), ("jobs", "category", "TEXT"), ("jobs", "job_type", "TEXT"),
               ("jobs", "interest_score", "INTEGER"), ("jobs", "interest_summary", "TEXT"),
-              ("jobs", "closed_at", "TEXT")]
+              ("jobs", "closed_at", "TEXT"),
+              ("experiences", "degree", "TEXT DEFAULT ''"), ("experiences", "field_of_study", "TEXT DEFAULT ''"),
+              ("experiences", "gpa", "TEXT DEFAULT ''"), ("experiences", "location", "TEXT DEFAULT ''")]
 INDEXES = """
 CREATE INDEX IF NOT EXISTS jobs_fp ON jobs(fingerprint);
 CREATE INDEX IF NOT EXISTS jobs_urlkey ON jobs(url_key);
@@ -385,7 +388,9 @@ def delete_company(cid: int) -> None:
 
 
 # ---- experiences ----
-EXP_COLS = ["kind", "title", "org", "start", "end", "bullets", "skills", "on_resume"]
+EXP_COLS = ["kind", "title", "org", "start", "end", "bullets", "skills", "on_resume",
+            "degree", "field_of_study", "gpa", "location"]
+_EXP_OPTIONAL = ("degree", "field_of_study", "gpa", "location")
 _EXP_ORDER = " ORDER BY e.kind, COALESCE(e.end, '9999') DESC"
 
 
@@ -406,7 +411,7 @@ def active_experiences():
 
 def _insert_experience(c, data: dict, resume_id=None) -> int:
     cols = EXP_COLS + ["resume_id"]
-    vals = [data.get(k) for k in EXP_COLS] + [resume_id]
+    vals = [data.get(k, "" if k in _EXP_OPTIONAL else None) for k in EXP_COLS] + [resume_id]
     return c.execute(f"INSERT INTO experiences({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})",
                      vals).lastrowid
 
@@ -416,7 +421,7 @@ def save_experience(data: dict, exp_id: int | None = None) -> int:
     with db() as c:
         if exp_id:
             c.execute(f"UPDATE experiences SET {', '.join(k + '=?' for k in EXP_COLS)} WHERE id=?",
-                      (*[data.get(k) for k in EXP_COLS], exp_id))
+                      (*[data.get(k, "" if k in _EXP_OPTIONAL else None) for k in EXP_COLS], exp_id))
             return exp_id
         return _insert_experience(c, data, data.get("resume_id"))
 
