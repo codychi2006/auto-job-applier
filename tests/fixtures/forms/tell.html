@@ -1,0 +1,14 @@
+<html><body><form id="f">
+<h2>My Experience</h2>
+<label for="w">Why do you want to work here?</label><textarea id="w"></textarea>
+<label for="a">Are you authorized to work?</label><select id="a"><option value="">Select</option><option>Yes</option><option>No</option></select>
+<label for="r">Resume</label><input id="r" type="file">
+<div id="work"></div>
+<button type="button" onclick="add()">Add work experience</button>
+<button type="button">Next</button>
+</form>
+<script>
+// "Add work experience" draws a Company box after a moment, like a site's repeatable section.
+function add() { setTimeout(() => { document.getElementById('work').innerHTML =
+  '<label for="c">Company</label><input id="c" type="text">'; }, 300); }
+</script></body></html>

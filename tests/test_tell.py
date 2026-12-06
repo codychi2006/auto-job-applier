@@ -73,3 +73,50 @@ def test_literal_profile_value_is_kept_as_profile_key():
                    {"do": "choose", "target": "Are you authorized to work?", "value": "Yes", "profile_key": None},
                    {"do": "click", "target": "Add work experience", "value": None, "profile_key": None},
                    {"do": "upload_resume", "target": "Resume", "value": None, "profile_key": None}]
+
+
+# ---- Task 3: running steps in the tab ----
+import shutil  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+FORMS = Path(__file__).parent / "fixtures" / "forms"
+EXE = shutil.which("google-chrome") or shutil.which("chromium")
+
+
+@pytest.fixture
+def session(tmp_path, monkeypatch):
+    monkeypatch.setattr(filler, "account_email", lambda: "")
+
+    def launch(p, profile_dir):
+        kw = {"executable_path": EXE} if EXE else {}
+        return p.chromium.launch_persistent_context(str(tmp_path / "prof"), headless=True, **kw)
+    s = filler.BrowserSession(launcher=launch)
+    yield s
+    s.close()
+    s._thread.join(timeout=15)
+
+
+def _open(session):
+    return session.open_job({"id": 1, "url": (FORMS / "tell.html").as_uri(), "apply_url": None, "apply_mode": "auto"})
+
+
+def test_do_steps_clicks_types_chooses_and_uploads(session, tmp_path):
+    _open(session)
+    cv = tmp_path / "cv.pdf"
+    cv.write_bytes(b"%PDF-1.4")
+    outcome, fields = session.do_steps(1, [("click", "Add work experience", None), ("type", "Company", "Acme"),
+                                           ("choose", "Are you authorized to work?", "Yes"),
+                                           ("upload_resume", "Resume", None)], resume_path=cv)
+    assert outcome == "next" and "Company" in [f.label for f in fields]
+    got = session.call(lambda ctx: session._pages[1].evaluate(
+        "() => [document.getElementById('c').value, document.getElementById('a').value, "
+        "document.getElementById('r').files.length]"))
+    assert got == ["Acme", "Yes", 1]
+
+
+def test_do_steps_refuses_submit_and_missing_buttons(session):
+    _open(session)
+    with pytest.raises(ValueError):
+        session.do_steps(1, [("click", "Submit", None)])
+    with pytest.raises(ValueError):
+        session.do_steps(1, [("click", "Not here", None)])
