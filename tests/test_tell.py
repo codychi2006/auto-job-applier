@@ -120,3 +120,131 @@ def test_do_steps_refuses_submit_and_missing_buttons(session):
         session.do_steps(1, [("click", "Submit", None)])
     with pytest.raises(ValueError):
         session.do_steps(1, [("click", "Not here", None)])
+
+
+# ---- Task 4: Run.tell and replay ----
+from tests.test_runner import COLOR, FakeSession, seed, states, wait_for  # noqa: E402
+
+COMPANY = filler.Field("#co", "Company", "text")
+FORM_SNAP = {**SNAP, "buttons": ["Add work experience", "Next"], "inputs": [["Favorite color", "text"]]}
+FP = filler.page_fingerprint(FORM_SNAP)
+
+
+class Tellable(FakeSession):
+    """A form page: snapshot_page gives FORM_SNAP until steps run; do_steps records them and adds a Company box."""
+    def __init__(self, fail_steps=False, **kw):
+        super().__init__(fields=[COLOR], **kw)
+        self.steps, self.fail_steps = [], fail_steps
+        self.snap = dict(FORM_SNAP)
+
+    def snapshot_page(self, job_id):
+        return dict(self.snap)
+
+    def rescan(self, job_id):
+        return [COLOR, COMPANY] if len(self.snap["inputs"]) > 1 else [COLOR]
+
+    def do_steps(self, job_id, steps, resume_path=None):
+        if self.fail_steps:
+            raise ValueError("There's no “Add work experience” button on the page.")
+        self.steps.append(list(steps))
+        self.snap = {**FORM_SNAP, "inputs": [["Favorite color", "text"], ["Company", "text"]]}
+        return "next", [COLOR, COMPANY]
+
+
+def start(tmp_db, fake, profile=None):
+    ids = seed(tmp_db, 1)
+    runner.close()
+    run = runner.start_run(1, lambda ex: None, lambda label, ftype: runner.no_ai_lookup(label, ftype),
+                           profile=lambda: dict(profile or PROFILE), resume_path=lambda: None,
+                           session=lambda: fake, queue=[tmp_db.get_job(ids[0])])
+    return ids[0], run
+
+
+def claude_says(monkeypatch, *steps, note="Adds a work entry"):
+    calls = []
+
+    def fake(snap, instruction, questions=(), keys=()):
+        calls.append((instruction, dict(questions)))
+        return PageSteps(steps=[PageStep(**s) for s in steps], note=note)
+    monkeypatch.setattr(runner, "follow_instruction", fake)
+    return calls
+
+
+def test_tell_on_review_runs_steps_saves_rule_and_rereads(tmp_db, monkeypatch):
+    calls = claude_says(monkeypatch, {"do": "click", "target": "Add work experience"},
+                        {"do": "type", "target": "Favorite color", "value": "me@x.com"})
+    fake = Tellable()
+    jid, run = start(tmp_db, fake)
+    wait_for(lambda: states(run).get(jid) == "ready")
+    msg = run.tell(jid, "add my work experience")
+    assert calls[0][0] == "add my work experience" and "Favorite color" in calls[0][1]
+    assert fake.steps == [[("click", "Add work experience", None), ("type", "Favorite color", "me@x.com")]]
+    rule = tmp_db.page_pattern("jobs.x.com", FP)
+    assert rule["action"] == "steps" and rule["source"] == "told" and rule["note"] == "add my work experience"
+    assert rule["steps"][1] == {"do": "type", "target": "Favorite color", "value": None, "profile_key": "email"}
+    assert "Adds a work entry" in msg
+    wait_for(lambda: states(run).get(jid) == "ready")
+    assert [f.label for f in run.slot(jid).fields] == ["Favorite color", "Company"]
+
+
+def test_refused_steps_run_nothing_and_save_nothing(tmp_db, monkeypatch):
+    claude_says(monkeypatch, {"do": "click", "target": "Submit application"})
+    fake = Tellable()
+    jid, run = start(tmp_db, fake)
+    wait_for(lambda: states(run).get(jid) == "ready")
+    with pytest.raises(runner.NotReady, match="Submit"):
+        run.tell(jid, "submit it")
+    assert fake.steps == [] and tmp_db.page_pattern("jobs.x.com", FP) is None
+    assert states(run)[jid] == "ready"
+
+
+def test_tell_needs_a_waiting_form(tmp_db, monkeypatch):
+    claude_says(monkeypatch)
+    jid, run = start(tmp_db, Tellable())
+    wait_for(lambda: states(run).get(jid) == "ready")
+    with pytest.raises(runner.NotReady):
+        run.tell(jid + 99, "x")
+    with pytest.raises(runner.NotReady):
+        run.tell(jid, "   ")
+
+
+def test_saved_rule_replays_without_claude_once(tmp_db, monkeypatch):
+    monkeypatch.setattr(runner, "follow_instruction", lambda *a, **k: pytest.fail("Claude called"))
+    steps = [{"do": "click", "target": "Add work experience", "value": None, "profile_key": None},
+             {"do": "type", "target": "Company", "value": None, "profile_key": "first_name"}]
+    tmp_db.save_page_pattern("jobs.x.com", FP, "told", "steps", None, "add my work", steps=steps, source="told")
+    fake = Tellable()
+    jid, run = start(tmp_db, fake)
+    wait_for(lambda: states(run).get(jid) == "ready")
+    assert fake.steps == [[("click", "Add work experience", None), ("type", "Company", "Cody")]]
+    assert [f.label for f in run.slot(jid).fields] == ["Favorite color", "Company"]
+    assert tmp_db.page_pattern("jobs.x.com", FP)["uses"] == 1
+    fake.snap = dict(FORM_SNAP)  # even if the page looks the same again, a recheck doesn't repeat it
+    run.recheck(jid)
+    wait_for(lambda: states(run).get(jid) == "ready")
+    assert len(fake.steps) == 1
+
+
+def test_failing_rule_is_forgotten(tmp_db, monkeypatch):
+    tmp_db.save_page_pattern("jobs.x.com", FP, "told", "steps", None, "add",
+                             steps=[{"do": "click", "target": "Add work experience", "value": None,
+                                     "profile_key": None}], source="told")
+    fake = Tellable(fail_steps=True)
+    jid, run = start(tmp_db, fake)
+    wait_for(lambda: states(run).get(jid) == "ready")
+    assert tmp_db.page_pattern("jobs.x.com", FP) is None
+
+
+def test_tell_on_paused_page_runs_steps_and_carries_on(tmp_db, monkeypatch):
+    claude_says(monkeypatch, {"do": "click", "target": "Add work experience"})
+    monkeypatch.setattr(runner, "classify_page", lambda *a, **k: (_ for _ in ()).throw(ai.AIError("off")))
+    fake = Tellable()
+    fake.next_page = lambda job_id: ("unknown", [])
+    fake.act_on_page = lambda *a, **k: ("unknown", [])
+    jid, run = start(tmp_db, fake)
+    wait_for(lambda: states(run).get(jid) == "ready")
+    run.save_review(jid, {f"a_{jid}_0": "blue"})
+    wait_for(lambda: states(run).get(jid) == "error")
+    run.tell(jid, "click add work experience")
+    wait_for(lambda: states(run).get(jid) == "ready")
+    assert fake.steps and tmp_db.get_job(jid)["prep_error"] is None
