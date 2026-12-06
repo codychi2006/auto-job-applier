@@ -19,6 +19,13 @@ Resume upload: {{ 'yes' if plan.resume_selector else 'no file field found' }}.</
    {% if lk.answer %}<small>Saved answer pre-ticked. It goes into the form when you save.</small>{% endif %}
  {% elif q.field.field_type in ('date', 'month', 'date_parts') %}{% set mo = q.field.field_type == 'month' or (q.field.field_type == 'date_parts' and 'D' not in q.field.parts) %}
    <input type="{{ 'month' if mo else 'date' }}" name="a_{{key}}" value="{{ lk.answer|iso_date(mo, q.field.parts) }}">{% if lk.answer %}<small>Saved answer.</small>{% endif %}
+ {% elif q.answer_type == 'yes_no' and not q.field.options %}
+   {% for o in ('Yes', 'No') %}<label class="pick"><input type="radio" name="a_{{key}}" value="{{ o }}" {{ 'checked' if lk.answer == o }}> {{ o }}</label>{% endfor %}
+   {% if lk.answer %}<small>Saved answer.</small>{% endif %}
+ {% elif q.answer_type in ('search', 'choice') and not q.field.options %}
+   <input name="a_{{key}}" value="{{ lk.answer or '' }}"><small>{% if q.answer_type == 'search' %}This gets typed into the site's search, then the closest result is picked.{% else %}The closest of the site's choices is picked.{% endif %}{% if lk.answer %} Saved answer.{% endif %}</small>
+ {% elif q.answer_type == 'number' and not q.field.options %}
+   <input name="a_{{key}}" inputmode="decimal" value="{{ lk.answer or '' }}">{% if lk.answer %}<small>Saved answer.</small>{% endif %}
  {% elif q.field.options %}
    <select name="a_{{key}}"><option value="">--</option>{% for o in q.field.options %}<option {{ 'selected' if o == lk.answer }}>{{ o }}</option>{% endfor %}</select>
    {% if lk.answer %}<small>Saved answer pre-selected. It goes into the form when you save.</small>{% endif %}
@@ -27,12 +34,14 @@ Resume upload: {{ 'yes' if plan.resume_selector else 'no file field found' }}.</
  {% endif %}
  {% if not lk.auto %}<label class="skip"><input type="checkbox" name="skip_{{key}}"> Skip (I'll answer in the form)</label>{% if not q.field.required %}<small> Optional: leave it blank and nothing is filled.</small>{% endif %}{% endif %}
 </div>{% endmacro %}
-{% set n_req = plan.questions|selectattr('field.required')|list|length %}
-{% set n_opt = plan.questions|length - n_req %}
+{% set asked = plan.questions|rejectattr('not_question')|list %}{% set skipped = plan.questions|selectattr('not_question')|list %}
+{% set n_req = asked|selectattr('field.required')|list|length %}
+{% set n_opt = asked|length - n_req %}
 {% if n_req %}<h3>Required <small>({{ n_req }})</small></h3>
-{% for i in range(plan.questions|length) %}{% if plan.questions[i].field.required %}{{ question(plan.questions[i], i) }}{% endif %}{% endfor %}{% endif %}
+{% for i in range(plan.questions|length) %}{% if plan.questions[i].field.required and not plan.questions[i].not_question %}{{ question(plan.questions[i], i) }}{% endif %}{% endfor %}{% endif %}
 {% if n_opt %}<details class="optional" {{ 'open' if not n_req }}><summary><b>Optional</b> ({{ n_opt }}): the site doesn't require these. Leave any blank and it stays empty.</summary>
-{% for i in range(plan.questions|length) %}{% if not plan.questions[i].field.required %}{{ question(plan.questions[i], i) }}{% endif %}{% endfor %}</details>{% endif %}
+{% for i in range(plan.questions|length) %}{% if not plan.questions[i].field.required and not plan.questions[i].not_question %}{{ question(plan.questions[i], i) }}{% endif %}{% endfor %}</details>{% endif %}
+{% if skipped %}<p><small>Skipped, not questions: {% for q in skipped %}“{{ q.field.label if q.field.labelled else (q.field.context or q.field.label) }}”{{ ', ' if not loop.last }}{% endfor %}. If one of these does need an answer, fill it in the tab.</small></p>{% endif %}
 <script>
 async function draftIt(jid, key, q){ const b=new FormData(); b.append('question', q);
  const r=await fetch(`/jobs/${jid}/draft`,{method:'POST',body:b}); const j=await r.json();

@@ -442,6 +442,19 @@ def review_snapshot(request: Request, job_id: int):
                                                f"{path[:-5]}.fields.json). Send both files to get missed questions fixed.")
 
 
+@app.post("/review/{job_id}/recheck")
+def review_recheck(request: Request, job_id: int):
+    """Scan the form again and have Claude re-read every field; the new readings are saved for next time."""
+    run = runner.current()
+    try:
+        if run is None:
+            raise runner.NotReady("This form isn't waiting for review.")
+        run.recheck(job_id)
+    except runner.NotReady as e:
+        return _error(request, str(e), 409)
+    return back("/review")
+
+
 @app.post("/review/{job_id}/drop")
 def review_drop(request: Request, job_id: int):
     run = runner.current()

@@ -122,3 +122,10 @@ def test_fit_lookup_checkbox_group_uses_picker_per_item():
           L(1, "short", "Events; Jobs", True))
     filler.fit_lookup(q, picker=lambda question, answer, options: "Internship / Job Openings" if answer == "Jobs" else None)
     assert (q.lookup.answer, q.fitted_from) == ("Events; Internship / Job Openings", "Events; Jobs")
+
+
+def test_scan_skips_react_select_required_input(session):
+    f, _ = _open(session, "react_select_required.html")
+    assert sorted((x.label, x.field_type) for x in f.values()) == [
+        ("GitHub Profile", "text"), ("Preferred coding language", "combobox"),
+        ("Will you require visa sponsorship?", "combobox")]

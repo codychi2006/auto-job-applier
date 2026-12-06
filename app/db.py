@@ -107,6 +107,7 @@ MIGRATIONS = [("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jo
               ("jobs", "closed_at", "TEXT"),
               ("experiences", "degree", "TEXT DEFAULT ''"), ("experiences", "field_of_study", "TEXT DEFAULT ''"),
               ("experiences", "gpa", "TEXT DEFAULT ''"), ("experiences", "location", "TEXT DEFAULT ''"),
+              ("question_aliases", "is_question", "INTEGER DEFAULT 1"), ("question_aliases", "answer_type", "TEXT"),
               ("page_patterns", "fills", "TEXT DEFAULT '[]'"), ("page_patterns", "source", "TEXT DEFAULT 'claude'")]
 INDEXES = """
 CREATE INDEX IF NOT EXISTS jobs_fp ON jobs(fingerprint);

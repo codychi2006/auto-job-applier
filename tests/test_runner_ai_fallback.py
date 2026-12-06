@@ -112,3 +112,51 @@ def test_app_runs_use_claude_fallbacks():
     src = inspect.getsource(main)
     assert src.count("interpret=ai.interpret_field") == src.count("runner.start_run(") == 3
     assert src.count("picker=ai.pick_choice") == 3
+
+
+HELPER = Field("input[name=question_9]", "question_9", "text", required=True, labelled=False, context="Select...")
+SPON = Field("#v", "Visa?", "text", required=True)
+SCHOOL_SEARCH = Field("#sc", "School", "combobox", required=True)
+
+
+def _meaning(q, is_q=True, t="text"):
+    from app.ai_models import FieldMeaning
+    return FieldMeaning(question=q, kind="short", is_question=is_q, answer_type=t)
+
+
+def test_not_a_question_is_left_off_review(tmp_db):
+    readings = {"Select...": _meaning("Which option do you select?", False, "choice"),
+                "Visa?": _meaning("Will you need visa sponsorship?", True, "yes_no")}
+    run, jid, plan = start(tmp_db, [HELPER, SPON], interpret=lambda l, t, o, c: readings[l or c])
+    helper = next(q for q in plan.questions if q.field is HELPER)
+    assert helper.not_question and helper.no_memory
+    from app.main import templates
+    html = templates.env.get_template("_questions.html").render(jid=jid, plan=plan, prefilled={}, cover=False)
+    assert "Which option do you select?" not in html
+    assert "Skipped, not questions" in html and "Select..." in html
+    run.save_review(jid, {f"a_{jid}_{plan.questions.index(helper)}": "x",
+                          f"a_{jid}_{1 - plan.questions.index(helper)}": "Yes"})
+    assert answers.lookup("Which option do you select?", "text", matcher=lambda *a: None,
+                          classifier=answers.rule_kind).question_id is None
+
+
+def test_yes_no_question_gets_yes_no_buttons(tmp_db):
+    run, jid, plan = start(tmp_db, [SPON], interpret=lambda *a: _meaning("Will you need visa sponsorship?", True, "yes_no"))
+    from app.main import templates
+    html = templates.env.get_template("_questions.html").render(jid=jid, plan=plan, prefilled={}, cover=False)
+    assert f'type="radio" name="a_{jid}_0" value="Yes"' in html and f'type="radio" name="a_{jid}_0" value="No"' in html
+
+
+def test_search_question_says_it_searches(tmp_db):
+    run, jid, plan = start(tmp_db, [SCHOOL_SEARCH], interpret=lambda *a: _meaning("Which school do you attend?", True, "search"))
+    from app.main import templates
+    html = templates.env.get_template("_questions.html").render(jid=jid, plan=plan, prefilled={}, cover=False)
+    assert "typed into the site's search" in html
+
+
+def test_skipped_required_field_does_not_block_auto_continue(tmp_db):
+    q = filler.PlanQuestion(HELPER, answers.Lookup(None, "short", None, False), no_memory=True, not_question=True)
+    plan = filler.FillPlan(questions=[q])
+    slot = runner.Slot(1, "t", "c", plan=plan)
+    run = runner.Run(1, lambda ex: None, no_ai, lambda: {}, lambda: None, session=lambda: None)
+    assert run._can_continue(slot) is True

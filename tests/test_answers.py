@@ -129,3 +129,29 @@ def test_plain_question_unlabelled_uses_context(tmp_db):
     assert answers.plain_question("", "textarea", [], ctx) == ctx
     q = answers.plain_question("", "textarea", [], ctx, interpreter=lambda *a: ("What is your GPA?", "short"))
     assert q == "What is your GPA?"
+
+
+def _meaning(q, is_q=True, t="text"):
+    from app.ai_models import FieldMeaning
+    return lambda *a: FieldMeaning(question=q, kind="short", is_question=is_q, answer_type=t)
+
+
+def test_read_field_stores_verdict_and_type(tmp_db):
+    r = answers.read_field(ODD, "combobox", ["Yes, I understand"], "", interpreter=_meaning(PLAINQ, True, "yes_no"))
+    assert (r.question, r.is_question, r.answer_type) == (PLAINQ, True, "yes_no")
+    again = answers.read_field(ODD, "combobox")  # no Claude: remembered
+    assert (again.question, again.is_question, again.answer_type) == (PLAINQ, True, "yes_no")
+
+
+def test_read_field_remembers_not_a_question(tmp_db):
+    answers.read_field("", "text", [], "Select...", interpreter=_meaning("Which option?", False, "choice"))
+    r = answers.read_field("", "text", [], "Select...")
+    assert r.is_question is False
+
+
+def test_read_field_without_claude_is_a_question(tmp_db):
+    r = answers.read_field(ODD, "text")
+    assert (r.question, r.is_question, r.answer_type) == (ODD, True, "")
+
+
+PLAINQ = "Do you understand you can only apply for one role?"

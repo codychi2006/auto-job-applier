@@ -117,6 +117,8 @@ class ChoicePick(BaseModel):
 class FieldMeaning(BaseModel):
     question: str
     kind: Literal["short", "writing"]
+    is_question: bool = True
+    answer_type: Literal["yes_no", "choice", "search", "date", "number", "text", "writing"] = "text"
 
 
 class PageFill(BaseModel):

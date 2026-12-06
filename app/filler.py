@@ -98,6 +98,14 @@ SCAN_JS = r"""
       for (let p = n.previousElementSibling; p; p = p.previousElementSibling) { const t = clean(p.innerText); if (t) return t.slice(0, 300); }
     return '';
   };
+  // Inputs no person can see or reach: hidden from screen readers, or invisible and skipped by Tab.
+  const helper = el => {
+    if (['radio', 'checkbox', 'file', 'hidden'].includes(el.type)) return false;  // styled boxes hide their real input
+    if (el.getAttribute('aria-hidden') === 'true') return true;
+    if (el.getAttribute('tabindex') !== '-1') return false;
+    for (let n = el, d = 0; n && d < 4; n = n.parentElement, d++) if (getComputedStyle(n).opacity === '0') return true;
+    return false;
+  };
   const sec = el => (el.closest('[data-aja-section]') || {dataset: {}}).dataset.ajaSection || '';  // inside Education / Work Experience
   const blank = /^(select( one)?|choose( one)?|please select|--.*|)$/i;  // a dropdown showing no choice yet
   const out = []; const seenRadio = new Set(); const grouped = new Set(); const seenDate = new Set();
@@ -127,6 +135,7 @@ SCAN_JS = r"""
   const DATE_PART = /^dateSection(Day|Month|Year)-input$/;
   for (const el of base.querySelectorAll('input, select, textarea')) {
     const type = el.tagName === 'INPUT' ? (el.type || 'text').toLowerCase() : el.tagName.toLowerCase();
+    if (helper(el)) continue;  // react-select's invisible required-check input and the like: not a question
     if (['hidden', 'submit', 'button', 'image', 'reset'].includes(type) || el.disabled || !visible(el)) continue;
     if (grouped.has(el)) continue;
     if (DATE_PART.test(el.getAttribute('data-automation-id') || '')) {
@@ -213,6 +222,8 @@ class PlanQuestion:
     no_memory: bool = False  # unlabelled field: never saved or auto-filled
     ask: str = ""            # the plain question Claude made of an odd label (shown on Review, saved under)
     fitted_from: str | None = None  # the saved answer, when it was fitted onto one of this form's choices
+    not_question: bool = False  # Claude: placeholder/helper text, nothing to answer (left off Review)
+    answer_type: str = ""    # Claude: yes_no | choice | search | date | number | text | writing ("" unknown)
 
     @property
     def text(self) -> str:
@@ -1931,6 +1942,13 @@ class BrowserSession:
                 Path(path).with_suffix(".fields.json").write_text(json.dumps(found, indent=1), encoding="utf-8")
             return path
         return self.call(go)
+
+    def rescan(self, job_id: int) -> list:
+        """The job's tab's fields as they are now, dropdown choices included."""
+        def go(ctx):
+            page = self._page(job_id)
+            return enrich_options(page, scan_form_anywhere(page))
+        return self.call(go, timeout=300)
 
     def read_job(self, job_id: int, fields: list) -> dict:
         return self.call(lambda ctx: read_values(self._page(job_id), fields))

@@ -272,9 +272,11 @@ def test_form_still_looking_up_gets_answer_saved_meanwhile(tmp_db):
             gate.wait(3)  # ...but returned after
         return r
     ids = seed(tmp_db, 2)
-    a, b = ids
     run = make_run(tmp_db, ids, 2, FakeSession(), lookup=lookup)
-    wait_for(lambda: states(run).get(a) == "ready" and seen.count("Favorite color") == 2)
+    # Both forms look up at nearly the same time, so either can be the one held back: save whichever is ready.
+    wait_for(lambda: seen.count("Favorite color") == 2 and "ready" in states(run).values())
+    a = next(j for j, st in states(run).items() if st == "ready")
+    b = next(j for j in ids if j != a)
     run.save_review(a, {f"a_{a}_0": "green"})
     gate.set()
     wait_for(lambda: states(run).get(b) == "ready")

@@ -210,6 +210,22 @@ def safe_lookup(lookup):
     return go
 
 
+def read_questions(questions: list) -> list:
+    """Apply what review runs learned about each wording (no Claude here): the plain question, and drop fields
+    remembered as not questions. Returns the questions still to look up."""
+    from .answers import read_field
+    out = []
+    for q in questions:
+        r = read_field(q.field.label if q.field.labelled else "", q.field.field_type, q.field.options, q.field.context)
+        q.ask = r.question if r.question != q.field.label else ""
+        q.answer_type = r.answer_type
+        if not r.is_question:
+            q.not_question = q.no_memory = True
+            continue
+        out.append(q)
+    return out
+
+
 def learn_step(state: StepState | None, values: dict) -> int:
     """C clicked Next on a step the app filled: record what's in each field under the answer-memory rules.
     C may click Next again after the site rejects the step: only values that changed since are recorded."""
@@ -306,11 +322,7 @@ class OnsiteAssistant:
             pending = [q for q in plan.questions if not q.no_memory]
             if pending:
                 from . import ai
-                from .answers import plain_question
-                for q in pending:  # wordings the review run already turned into plain questions (no Claude here)
-                    plain = plain_question(q.field.label if q.field.labelled else "", q.field.field_type,
-                                           q.field.options, q.field.context)
-                    q.ask = plain if plain != q.field.label else ""
+                pending = read_questions(pending)
                 with ThreadPoolExecutor(max_workers=ai.parallel_limit()) as pool:
                     for q, lk in zip(pending, pool.map(lambda q: self._lookup(q.text, q.field.field_type),
                                                        pending)):
