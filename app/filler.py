@@ -268,7 +268,7 @@ OPTIONS_JS = r"""
     if (el.closest('[data-automation-id=selectedItemList], [data-automation-id=selectedItem]')) continue;  // a saved answer's chip, not a choice
     if (el.parentElement && el.parentElement.closest('[data-aja-opt]')) continue;  // nested inside one already listed
     const t = clean(el.getAttribute('data-automation-label') || el.innerText || el.getAttribute('aria-label'));
-    if (!t || /^(select one|no items|no options|loading|back)\b/i.test(t) || out.length >= 200) continue;
+    if (!t || /^(select one|no items|no options|loading|back)\b/i.test(t)) continue;
     el.setAttribute('data-aja-opt', String(out.length));
     el.dataset.ajaText = t;
     out.push({text: t, parent: parentHint(el)});
