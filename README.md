@@ -28,7 +28,9 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
 - **Cover letters** you can edit.
 - **Answer memory:**
   - short answers fill themselves after you confirm them 3 times in a row; changing or skipping one resets the count
-  - writing answers always show your previous answer and ask before reusing it, and every version is kept
+  - writing answers you saved are reused as is (except one that names the company it was written for), and every version is kept
+  - pages with Education / Work Experience entries go on by themselves unless an entry couldn't be filled
+  - Claude's decisions (choice matches, question matches, odd labels, unknown pages) are saved as rules: see Profile > What the app has learned
 - **Update postings** re-reads every source.
   - Changed postings are refreshed, and their score is cleared if the requirements changed.
   - Postings a source no longer lists are marked **Closed** and hidden. Tick "Show closed" to see them. Jobs you applied to always stay visible.
