@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
-from . import ai, answers, db, fieldfix, filler, rules
+from . import ai, answers, db, fieldfix, filler, rules, trace
 from .sections import entries_for, skills_for, websites_for
 
 classify_page = ai.classify_page  # module attribute so tests can stand in for Claude
@@ -417,6 +417,8 @@ class Run:
         if slot.fp_page != slot.page:
             slot.fp, slot.fp_page = (host, fp), slot.page
         rule = db.page_pattern(host, fp)
+        trace.log("replay.page", job=slot.job_id, page_no=slot.page, fp=fp, page=trace.page(snap),
+                  rule=rule["action"] if rule else None, done_before=(slot.page, fp) in slot.replayed)
         if not rule or rule["action"] != "steps" or (slot.page, fp) in slot.replayed:
             return fields
         slot.replayed.add((slot.page, fp))
@@ -424,10 +426,13 @@ class Run:
         try:
             outcome, new = session.do_steps(slot.job_id, self._steps_to_run(rule["steps"], profile),
                                             self._resume_path())
-        except Exception:
+        except Exception as e:
+            trace.log("replay.failed_forgotten", job=slot.job_id, fp=fp, error=str(e))
             db.forget_page_pattern(host, fp)
             return fields
-        if outcome == "unknown" and not self._moved(slot.job_id, fp):
+        moved = outcome != "unknown" or self._moved(slot.job_id, fp)
+        trace.log("replay.steps", job=slot.job_id, fp=fp, outcome=outcome, fields=trace.fields(new), moved=moved)
+        if not moved:
             return fields  # the steps changed nothing: prepare the page as it is (they won't run here again)
         db.use_page_pattern(host, fp)
         slot.told = f"Did what you told Claude on this page before: “{rule['note']}”."
@@ -515,11 +520,13 @@ class Run:
                 else:
                     self._prefill(arg)
             except Exception as e:  # never let one job kill the worker
+                trace.log("worker.error", action=action, error=str(e))
                 self._fail(arg[0] if action == "open" else self.slot(arg), str(e))
 
     def _fail(self, slot, msg):
         if slot is None:
             return
+        trace.log("fail", job=slot.job_id, msg=(msg or "")[:200])
         with self._cond:
             slot.state, slot.error = "error", msg
             self._cond.notify_all()
@@ -530,6 +537,7 @@ class Run:
             with self._cond:
                 self._captchas.pop(job["id"], None)
             self._learn(job["id"])
+        trace.log("open", job=slot.job_id, cont=bool(dict(job).get("_continue")))
         try:
             opener = self._session().open_job
             if self._resume_path() and _takes(opener, "prefer_autofill"):  # Workday: let the resume fill the form
@@ -538,6 +546,9 @@ class Run:
                 fields = opener(job)
         except Exception as e:
             return self._fail(slot, f"Couldn't open the application: {e}")
+        trace.log("open.result", job=slot.job_id, cont=bool(dict(job).get("_continue")),
+                  fields=None if fields is None else trace.fields(fields),
+                  gate=bool(fields) and filler.is_gate(fields), sign_in=bool(fields) and filler.needs_sign_in(fields))
         if fields is None:
             with self._cond:
                 slot.state = "manual"
@@ -559,7 +570,9 @@ class Run:
         try:
             outcome, fields = step(job_id) if step else ("none", [])
         except Exception as e:
+            trace.log("next.failed", job=job_id, error=str(e))
             return self._fail(slot, f"Couldn't move to the next page: {e}")
+        trace.log("next", job=job_id, outcome=outcome, fields=trace.fields(fields))
         self._after(slot, *self._resolve(job_id, outcome, fields), resume="next")
 
     def _resolve(self, job_id, outcome, fields):
@@ -580,6 +593,8 @@ class Run:
     def _after(self, slot, outcome, fields, note, resume, new_page=True):
         """Act on where the application is now: prepare its questions, finish, or stop for C."""
         job_id = slot.job_id
+        trace.log("after", job=job_id, outcome=outcome, fields=trace.fields(fields), note=note, resume=resume,
+                  new_page=new_page, page_no=slot.page)
         if outcome == "stuck":
             return self._pause(slot, NEXT_STUCK, resume)
         if outcome == "unknown":
@@ -618,6 +633,7 @@ class Run:
             captcha = hasattr(session, "captcha_shown") and session.captcha_shown(slot.job_id)
         except Exception:
             captcha = False
+        trace.log("pause", job=slot.job_id, msg=msg[:120], resume=resume, captcha=captcha)
         if not captcha:
             if fail:
                 self._fail(slot, msg)
@@ -650,6 +666,7 @@ class Run:
                 else:
                     wait[1] = now + CAPTCHA_POLL_S
             return
+        trace.log("watch.page_changed", job=job_id, was=filler.page_fingerprint(snap), now=now_fp)
         with self._cond:
             self._captchas.pop(job_id, None)
             slot = next((s for s in self._slots if s.job_id == job_id), None)
@@ -689,6 +706,7 @@ class Run:
         if still:
             return self._fail(slot, CAPTCHA_TIMEOUT)
         slot.error = None
+        trace.log("captcha.gone", job=job_id, resume=wait[2])
         if wait[2] == "next":
             slot.state = "next page"
             return self._next(job_id)
@@ -734,6 +752,9 @@ class Run:
         profile = {k: _norm(v) for k, v in (self._profile() or {}).items() if _norm(v)}
         known = db.page_pattern(host, fp)
         told = bool(known and known["action"] == "steps")
+        slot_ = self.slot(job_id)
+        trace.log("assist.page", job=job_id, fp=fp, page=trace.page(snap), rule=known["action"] if known else None,
+                  done_before=bool(slot_ and ("assist", fp) in slot_.replayed))
         if told:  # C told Claude what to do here before: do it again, once per job and page
             slot = self.slot(job_id)
             done = slot.replayed if slot is not None else set()
@@ -744,10 +765,14 @@ class Run:
                 try:
                     outcome, fields = session.do_steps(job_id, self._steps_to_run(known["steps"], profile),
                                                        self._resume_path())
-                except Exception:
+                except Exception as e:
+                    trace.log("assist.told_failed_forgotten", job=job_id, fp=fp, error=str(e))
                     db.forget_page_pattern(host, fp)
                     return "unknown", [], None, False
-                if outcome != "unknown" or self._moved(job_id, fp):
+                moved = outcome != "unknown" or self._moved(job_id, fp)
+                trace.log("assist.told_steps", job=job_id, fp=fp, outcome=outcome, fields=trace.fields(fields),
+                          moved=moved)
+                if moved:
                     db.use_page_pattern(host, fp)
                     return outcome, fields, None, True  # an unknown page after the steps gets its own look
                 known = None  # the steps didn't get past the page: Claude gets a look, then C
@@ -768,6 +793,7 @@ class Run:
             except Exception:
                 return "unknown", [], None, False
             kind, action, button, note = v.kind, v.action, v.button, v.note
+            trace.log("assist.claude", job=job_id, fp=fp, kind=kind, action=action, button=button, note=note)
             fills = [(f.input, filler.TICK if f.profile_key == "check" else f.profile_key) for f in v.fills]
         if action == "create_account" and filler.has_account(host):
             action = "sign_in"  # never a second account: it would lose the first password
@@ -781,6 +807,7 @@ class Run:
             or (action == "sign_in" and bool(filler.known_passwords(host)))
             or (action == "create_account" and bool(email)))
         if not safe:
+            trace.log("assist.unsafe", job=job_id, fp=fp, action=action, button=button, remembered=bool(known))
             if known:
                 db.forget_page_pattern(host, fp)
             return "unknown", [], note, False
@@ -792,6 +819,8 @@ class Run:
                 job_id, "create_account", on_create=lambda pw: filler.remember_account(host, email, pw, job_id))
         else:
             outcome, fields = session.act_on_page(job_id, "sign_in")
+        trace.log("assist.acted", job=job_id, fp=fp, action=action, button=button, outcome=outcome,
+                  fields=trace.fields(fields), remembered=bool(known))
         if outcome == "stuck":  # it didn't move the page: don't trust this answer again
             if known:
                 db.forget_page_pattern(host, fp)
@@ -813,12 +842,14 @@ class Run:
         try:
             fields = self._replay(slot, fields)
         except _Moved as m:  # carry on from where the steps went, as right after telling Claude
+            trace.log("plan.moved_by_steps", job=slot.job_id, outcome=m.outcome)
             with self._cond:
                 slot.state = "next page"
                 self._cond.notify_all()
             return self._after(slot, *self._resolve(slot.job_id, m.outcome, m.fields), resume="next",
                                new_page=False)
         plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None)
+        trace.log("plan", job=slot.job_id, page_no=slot.page, fields=trace.fields(fields))
         slot.plan, slot.fields = plan, list(fields)
         pending = [q for q in plan.questions if not q.no_memory]
         check = self._checks_missed()
@@ -1037,7 +1068,9 @@ class Run:
             slot.sections = report if report is not None and report.any() else None
             slot.problems = problems + (report.problems if report is not None else [])
         except Exception as e:
+            trace.log("prefill.failed", job=job_id, error=str(e))
             return self._fail(slot, str(e))
+        trace.log("prefill", job=job_id, problems=slot.problems[:5], auto_continue=self._can_continue(slot))
         plan = slot.plan
         resume_only = (plan.resume_selector and not plan.questions and not plan.known and not slot.problems
                        and slot.sections is None)
