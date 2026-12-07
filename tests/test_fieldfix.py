@@ -61,3 +61,105 @@ def test_fix_field_sends_only_this_field(tmp_db):
     for want in ("Start date", "MM/YYYY", "May 2027", "<input id=sd>", "Enter a valid date"):
         assert want in sent
     assert fake.calls[0]["model"] == ai.score_model()
+
+
+# ---- in a real browser ----
+import shutil
+from pathlib import Path
+
+import pytest
+
+from app import filler
+
+FORMS = Path(__file__).parent / "fixtures" / "forms"
+EXE = shutil.which("google-chrome") or shutil.which("chromium")
+SD = filler.Field("#sd", "Start date", "text")
+PH = filler.Field("#ph", "Phone", "tel")
+NM = filler.Field("#nm", "Preferred name", "text")
+CITY = filler.Field("#city", "City", "text")
+
+
+@pytest.fixture
+def page():
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        b = p.chromium.launch(**({"executable_path": EXE} if EXE else {}))
+        pg = b.new_page()
+        pg.goto((FORMS / "odd_fields.html").as_uri())
+        yield pg
+        b.close()
+
+
+def fixer_of(*fixes):
+    calls = []
+
+    def fix(info):
+        from app.ai_models import FieldFix
+        calls.append(info)
+        return FieldFix(**fixes[min(len(calls), len(fixes)) - 1])
+    return fix, calls
+
+
+def test_plain_fields_need_no_fix(tmp_db, page):
+    fix, calls = fixer_of({"fix": "none"})
+    assert fieldfix.set_checked(page, NM, "Sam", filler._set, fix) is None
+    assert fieldfix.set_checked(page, PH, "6315550100", filler._set, fix) is None
+    assert page.input_value("#ph") == "(631) 555-0100" and calls == []
+
+
+def test_masked_date_learned_then_reused(tmp_db, page):
+    fix, calls = fixer_of({"fix": "format", "pattern": "MM/YYYY"})
+    assert fieldfix.set_checked(page, SD, "May 2027", filler._set, fix) is None
+    assert page.input_value("#sd") == "05/2027"
+    info = calls[0]
+    assert info["placeholder"] == "MM/YYYY" and info["intended"] == "May 2027" and "Enter a valid date" in info["error"]
+    assert 'id="sd"' in info["html"] and "Submit application" not in info["html"]
+    assert fieldfix.saved_fix("", "Start date", "text") == {"fix": "format", "pattern": "MM/YYYY", "text": ""}
+    page.reload()
+
+    def no_claude(info):
+        raise AssertionError("Claude asked again")
+    assert fieldfix.set_checked(page, SD, "June 2027", filler._set, no_claude) is None
+    assert page.input_value("#sd") == "06/2027" and fieldfix.field_fixes()[0]["uses"] == 1
+
+
+def test_broken_rule_is_forgotten_and_relearned(tmp_db, page):
+    fieldfix.save_fix("", "Start date", "text", {"fix": "format", "pattern": "YYYY-MM"})
+    fix, calls = fixer_of({"fix": "format", "pattern": "MM/YYYY"})
+    assert fieldfix.set_checked(page, SD, "May 2027", filler._set, fix) is None
+    assert len(calls) == 1 and fieldfix.saved_fix("", "Start date", "text")["pattern"] == "MM/YYYY"
+
+
+def test_search_then_pick(tmp_db, page):
+    fix, calls = fixer_of({"fix": "type_pick_first", "text": "New York"})
+    assert fieldfix.set_checked(page, CITY, "New York, NY", filler._set, fix) is None
+    page.click("#nm")
+    page.wait_for_timeout(150)
+    assert page.input_value("#city") == "New York, NY"
+
+
+def test_no_fix_is_a_problem_and_nothing_saved(tmp_db, page):
+    fix, calls = fixer_of({"fix": "none"})
+    problem = fieldfix.set_checked(page, SD, "May 2027", filler._set, fix)
+    assert "Start date" in problem and fieldfix.field_fixes() == []
+    assert not page.evaluate("window.clicked || window.submitted || false")
+
+
+def test_claude_failure_is_a_problem(tmp_db, page):
+    def broken(info):
+        raise RuntimeError("network down")
+    assert "Start date" in fieldfix.set_checked(page, SD, "May 2027", filler._set, broken)
+    assert fieldfix.set_checked(page, SD, "May 2027", filler._set, None) is not None
+
+
+def test_run_installs_and_clears_the_fixer(tmp_db):
+    from app import ai, runner
+    from tests.test_runner import no_ai
+    run = runner.Run(1, lambda ex: None, no_ai, lambda: {}, lambda: None, session=lambda: None,
+                     interpret=lambda *a: ("", ""))
+    assert fieldfix._fixer["fn"] == run._fix_field
+    run._stop_ai(ai.AIStop("Out of credit."))
+    assert fieldfix._fixer["fn"] is None
+    runner.Run(1, lambda ex: None, no_ai, lambda: {}, lambda: None, session=lambda: None)
+    assert fieldfix._fixer["fn"] is None
+    runner.close()

@@ -369,3 +369,14 @@ def test_profile_lists_everything_learned(client, tmp_db):
     client.post("/learned/forget-checked", data={"host": "jobs.x.com"})
     assert rules.choice_matches() == [] and answers.question_matches() == [] and answers.readings() == []
     assert rules.checked_pages() == []
+
+
+def test_profile_lists_field_fixes_with_forget(client, tmp_db):
+    from app import fieldfix
+    fieldfix.save_fix("jobs.x.com", "Start date", "text", {"fix": "format", "pattern": "MM/YYYY", "text": ""})
+    text = client.get("/profile").text
+    assert "How it fills odd fields" in text and "MM/YYYY" in text
+    row = fieldfix.field_fixes()[0]
+    client.post("/learned/forget-fix", data={"host": row["host"], "label_norm": row["label_norm"],
+                                            "field_type": row["field_type"]})
+    assert fieldfix.field_fixes() == []

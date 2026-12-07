@@ -97,3 +97,155 @@ def field_fixes() -> list[dict]:
     for r in rows:
         r["fix"] = json.loads(r["fix"])
     return rows
+
+
+# ---- in the page ----
+INFO_JS = r"""
+(sel) => {
+  // This field only: its placeholder, its own HTML (with its label, values removed) and error text next to it.
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const el = document.querySelector(sel);
+  if (!el) return null;
+  let box = el.closest('label') || el.parentElement;
+  const ctrls = b => b.querySelectorAll('input, select, textarea, button, [role=combobox], [role=button]').length;
+  for (let up = box; up && up !== document.body && ctrls(up) <= 2; up = up.parentElement) box = up;
+  const copy = box.cloneNode(true);
+  copy.querySelectorAll('input, textarea').forEach(x => { x.removeAttribute('value'); x.textContent = ''; });
+  copy.querySelectorAll('button, [type=submit]').forEach(x => x.remove());
+  const ids = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+  const errs = ids.map(i => document.getElementById(i)).filter(Boolean)
+    .concat(Array.from(box.querySelectorAll('[role=alert], .error, [class*=error], [class*=invalid]')));
+  const id = el.id && document.getElementById(el.id + '-err');
+  if (id) errs.push(id);
+  return {placeholder: el.getAttribute('placeholder') || '', html: copy.outerHTML.slice(0, 2000),
+          error: clean(errs.map(e => e.innerText || e.textContent).join(' ')).slice(0, 300)};
+}
+"""
+
+LABEL_CLICK_JS = """e => { const l = (e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`)) || e.closest('label')
+  || e.parentElement; (l || e).click(); }"""
+
+
+def _settle(page, f) -> None:
+    """Leave the field the way a person does, so sites that check on blur / change have checked it."""
+    try:
+        page.eval_on_selector(f.selector, "e => { e.dispatchEvent(new Event('change', {bubbles: true})); e.blur(); }")
+    except Exception:
+        pass
+    page.wait_for_timeout(150)
+
+
+def _current(page, f) -> str:
+    from .filler import read_current
+    try:
+        return read_current(page, [f]).get(f.selector, "") or ""
+    except Exception:
+        return ""
+
+
+def field_info(page, f) -> dict:
+    try:
+        got = page.evaluate(INFO_JS, f.selector) or {}
+    except Exception:
+        got = {}
+    return {"label": f.label, "field_type": f.field_type, "placeholder": got.get("placeholder", ""),
+            "html": got.get("html", ""), "error": got.get("error", "")}
+
+
+def apply_fix(page, f, value: str, fix: dict) -> None:
+    """Run one fix from the fixed list on this field only."""
+    from . import filler
+    kind = fix.get("fix")
+    if kind == "format":
+        text = format_date(value, fix.get("pattern", ""))
+        if not text:
+            raise ValueError(f"not a date: {value!r}")
+        filler.type_into(page, f.selector, text)
+    elif kind == "type_keys":
+        filler.type_into(page, f.selector, value)
+    elif kind == "type_enter":
+        filler.type_into(page, f.selector, value)
+        page.press(f.selector, "Enter")
+    elif kind == "type_pick_first":
+        page.fill(f.selector, "", timeout=3000)
+        page.click(f.selector, timeout=3000)
+        page.keyboard.type(fix.get("text") or value, delay=30)
+        opts = filler._wait_for_options(page, None)
+        if not opts:
+            raise ValueError("no suggestions")
+        filler._click_option(page, 0)
+    elif kind == "click_label":
+        page.eval_on_selector(f.selector, LABEL_CLICK_JS)
+    else:
+        raise ValueError(f"unknown fix {kind!r}")
+    page.wait_for_timeout(150)
+
+
+def _fixed(page, f, value, fix) -> bool:
+    try:
+        apply_fix(page, f, value, fix)
+    except Exception:
+        return False
+    _settle(page, f)
+    want = value if fix.get("fix") != "type_pick_first" else None
+    cur = _current(page, f)
+    if want is None:  # picked a suggestion: it holds the site's wording of the answer
+        return bool(cur.strip())
+    return bool(stuck(f.field_type, value, cur))
+
+
+def _quietly(fn, *a) -> None:
+    try:
+        fn(*a)
+    except Exception:
+        pass
+
+
+_fixer = {"fn": None}
+
+
+def set_fixer(fn) -> None:
+    """fn(info) -> FieldFix (Claude); None: no new fixes are worked out (saved ones still apply)."""
+    _fixer["fn"] = fn
+
+
+def set_checked(page, f, value: str, setter, fixer="default") -> str | None:
+    """Set the field and check it took the value: a saved fix for this site and field first, else setter, else
+    one fix picked by fixer (Claude), saved when it works. Returns None when the field holds the value, else what
+    to tell C. Fields this doesn't check (choices, files) are just set, and their errors are raised as before."""
+    from .filler import site_host
+    if stuck(f.field_type, value, "") is None or f.field_type == "date_parts":
+        setter(page, f, value)
+        return None
+    fixer = _fixer["fn"] if fixer == "default" else fixer
+    host = site_host(page.url)
+    try:
+        rule = saved_fix(host, f.label, f.field_type)
+    except Exception:  # no rule store (e.g. the database is unavailable): fill the plain way
+        rule = None
+    if rule:
+        if _fixed(page, f, value, rule):
+            _quietly(used_fix, host, f.label, f.field_type)
+            return None
+        _quietly(forget_fix, host, _key(f.label), f.field_type)
+    try:
+        setter(page, f, value)
+    except Exception:
+        pass
+    _settle(page, f)
+    cur = _current(page, f)
+    if stuck(f.field_type, value, cur):
+        return None
+    if fixer is not None:
+        info = {**field_info(page, f), "intended": value, "current": cur}
+        try:
+            pick = fixer(info)
+            fix = pick.model_dump() if hasattr(pick, "model_dump") else dict(pick)
+        except Exception as e:
+            if type(e).__name__ == "AIStop":
+                set_fixer(None)
+            fix = {"fix": "none"}
+        if fix.get("fix") not in (None, "none") and _fixed(page, f, value, fix):
+            _quietly(save_fix, host, f.label, f.field_type, {k: fix.get(k, "") for k in ("fix", "pattern", "text")})
+            return None
+    return f"Couldn't fill “{f.label}” with “{value}”. Fill it in the tab yourself."

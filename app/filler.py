@@ -11,6 +11,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field as dfield
 from pathlib import Path
 
+from . import fieldfix
 from .config import data_dir
 from .sources.base import is_blocked
 
@@ -1673,7 +1674,9 @@ def fill(page, plan: FillPlan, answers: dict, resume_path=None, cover_letter_pat
         f = by_sel.get(sel)
         if f and value not in (None, ""):
             try:
-                _set(page, f, str(value))
+                problem = fieldfix.set_checked(page, f, str(value), _set)  # saved fix, else Claude's pick, saved
+                if problem:
+                    problems.append(problem)
             except ChoiceNotFound as e:
                 problems.append(f"Couldn't pick “{value}” for “{f.label}” ({e}). Choose it in the tab yourself."
                                 + (f" A copy of the page was saved to {e.saved} if you want to send it in." if e.saved else ""))

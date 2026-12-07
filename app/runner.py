@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
-from . import ai, answers, db, filler, rules
+from . import ai, answers, db, fieldfix, filler, rules
 from .sections import entries_for, skills_for, websites_for
 
 classify_page = ai.classify_page  # module attribute so tests can stand in for Claude
@@ -222,6 +222,7 @@ class Run:
         self._picker = picker        # ai.pick_choice: the form choice meaning the same as an answer
         if picker is not None:
             filler.set_choice_picker(picker)  # the same fallback while filling dropdowns and search boxes
+        fieldfix.set_fixer(self._fix_field if interpret is not None else None)  # a field that didn't take its value
         self._next_job = next_job
         self._lookup = lookup
         self._profile = profile
@@ -905,6 +906,7 @@ class Run:
     def _stop_ai(self, e) -> None:
         self._no_ai = True
         filler.set_choice_picker(rules.saved_pick)  # what Claude already decided still counts
+        fieldfix.set_fixer(None)  # saved field fixes still apply
         if not self.notice:
             self.notice = f"{e} Continuing without Claude: only exact matches from your saved answers are used."
 
@@ -927,6 +929,14 @@ class Run:
         """The plain question for an odd field, or "" when its label already says it."""
         plain = self._read(f).question
         return plain if plain and plain != f.label else ""
+
+    def _fix_field(self, info):
+        """Claude's pick of a safe fix for a field that didn't take its value (see fieldfix)."""
+        try:
+            return ai.fix_field(info)
+        except ai.AIStop as e:
+            self._stop_ai(e)
+            raise
 
     def _pick(self, question, answer, options):
         if self._no_ai or self._picker is None:
