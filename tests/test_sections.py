@@ -247,6 +247,15 @@ def test_adds_skills_by_search_and_click(page):
     assert report.skills_added == ["Java", "SQL"] and report.skills_missing == ["Rust"] and "skills" in report.kinds
 
 
+def test_skills_all_added_when_the_list_stays_open(page):
+    """Workday keeps the result list open after a pick and Enter then only closes it: every skill still gets added,
+    not every other one."""
+    _open(page, "skills_sticky.html")
+    report = sections.fill_sections(page, [], [], ["Python", "Java", "SQL", "React", "Git"])
+    assert _chips(page) == ["Python", "Java", "SQL", "React", "Git"]
+    assert report.skills_added == ["Python", "Java", "SQL", "React", "Git"] and report.skills_missing == []
+
+
 def test_skills_refill_adds_nothing(page):
     _open(page, "skills.html")
     sections.fill_sections(page, [], [], ["Java"])

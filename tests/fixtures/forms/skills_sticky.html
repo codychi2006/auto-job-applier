@@ -1,0 +1,31 @@
+<html><head><style>.pop{border:1px solid #ccc;position:absolute;background:#fff;width:220px}</style></head><body>
+<!-- Workday multi-select Skills as seen live: after a click the result list stays open (a checkbox list), the
+     search text stays, Escape is ignored, and Enter while the list is open only closes it (no new search). -->
+<div data-automation-id="formField-skills"><label>Type to Add Skills</label>
+  <div data-automation-id="multiSelectContainer">
+    <ul data-automation-id="selectedItemList" role="listbox" id="chips"></ul>
+    <div data-automation-id="multiselectInputContainer"><input data-automation-id="searchBox" id="sk" placeholder="Search"></div>
+  </div></div>
+<div id="pop"></div>
+<script>
+const CATALOG = ['Python', 'Java', 'JavaScript', 'SQL', 'React', 'Git', 'Docker', 'Linux'];
+const chips = document.getElementById('chips'), pop = document.getElementById('pop'), sk = document.getElementById('sk');
+const have = () => Array.from(chips.querySelectorAll('[data-automation-id=selectedItem]')).map(x => x.innerText);
+const show = hits => {
+  pop.innerHTML = '<div class="pop">' + (hits.length ? hits.map(t =>
+    `<div data-automation-id="promptOption" data-automation-label="${t}"><input type="checkbox" ${have().includes(t) ? 'checked' : ''}> ${t}</div>`).join('')
+    : '<div data-automation-id="promptOption">No Items.</div>') + '</div>';
+  pop.querySelectorAll('[data-automation-label]').forEach(el => el.onclick = () => {
+    if (!have().includes(el.dataset.automationLabel))
+      chips.insertAdjacentHTML('beforeend', `<li><div data-automation-id="selectedItem" role="option">${el.dataset.automationLabel}</div></li>`);
+    show(hits);  // stays open, now ticked
+  });
+};
+sk.addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  if (pop.innerHTML) { pop.innerHTML = ''; return; }  // the list was open: Enter just closes it
+  const q = sk.value.toLowerCase();
+  show(CATALOG.filter(t => t.toLowerCase().includes(q)));
+});
+document.addEventListener('mousedown', e => { if (!pop.contains(e.target)) pop.innerHTML = ''; });  // a click elsewhere closes it
+</script></body></html>
