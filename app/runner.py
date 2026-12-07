@@ -374,7 +374,7 @@ class Run:
                f"time it sees this page.")
         with self._cond:
             slot.told, slot.error = msg, None
-            slot.replayed.add((slot.page, fp))
+            slot.replayed.update({(slot.page, fp), ("assist", fp)})  # if the page comes back, don't loop on it
             slot.state = "next page"
             self._cond.notify_all()
         if prev == "error":
@@ -721,15 +721,25 @@ class Run:
         host, fp = snap.get("host", ""), filler.page_fingerprint(snap)
         profile = {k: _norm(v) for k, v in (self._profile() or {}).items() if _norm(v)}
         known = db.page_pattern(host, fp)
-        if known and known["action"] == "steps":  # C told Claude what to do here before: do it again
-            try:
-                outcome, fields = session.do_steps(job_id, self._steps_to_run(known["steps"], profile),
-                                                   self._resume_path())
-            except Exception:
-                db.forget_page_pattern(host, fp)
-                return "unknown", [], None, False
-            db.use_page_pattern(host, fp)
-            return outcome, fields, None, outcome != "unknown"
+        told = bool(known and known["action"] == "steps")
+        if told:  # C told Claude what to do here before: do it again, once per job and page
+            slot = self.slot(job_id)
+            done = slot.replayed if slot is not None else set()
+            if ("assist", fp) in done:  # already ran here and the page came back: don't loop, let Claude look
+                known = None
+            else:
+                done.add(("assist", fp))
+                try:
+                    outcome, fields = session.do_steps(job_id, self._steps_to_run(known["steps"], profile),
+                                                       self._resume_path())
+                except Exception:
+                    db.forget_page_pattern(host, fp)
+                    return "unknown", [], None, False
+                if outcome != "unknown" or self._moved(job_id, fp):
+                    db.use_page_pattern(host, fp)
+                    return outcome, fields, None, True  # an unknown page after the steps gets its own look
+                known = None  # the steps didn't get past the page: Claude gets a look, then C
+                snap = session.snapshot_page(job_id)
         if known:
             kind, action, button, note = known["kind"], known["action"], known["button"], known["note"]
             fills = [tuple(f) for f in known["fills"]]
@@ -776,9 +786,16 @@ class Run:
             return "unknown", [], note, False
         if known:
             db.use_page_pattern(host, fp)
-        else:
+        elif not told:  # never write over what C told Claude for this page
             db.save_page_pattern(host, fp, kind, action, button, note, fills=[list(f) for f in fills])
         return outcome, fields, None, True
+
+    def _moved(self, job_id, fp) -> bool:
+        """Whether the tab shows a different page than the one with fingerprint fp."""
+        try:
+            return filler.page_fingerprint(self._session().snapshot_page(job_id)) != fp
+        except Exception:
+            return True  # can't read it (e.g. a new tab or navigating): treat as moved; the next look decides
 
     def _plan(self, slot: Slot, fields, force: bool = False):
         fields = self._replay(slot, fields)
