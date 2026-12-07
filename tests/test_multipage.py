@@ -240,7 +240,7 @@ def test_resume_only_page_skips_review(tmp_db, tmp_path):
     assert [q.field.label for q in run.slot(ids[0]).plan.questions] == [COLOR.label]
 
 
-def test_page_with_sections_and_resume_still_reviewed(tmp_db, tmp_path):
+def test_page_with_sections_and_resume_moves_on(tmp_db, tmp_path):
     from app.sections import SectionReport
     cv = tmp_path / "cv.pdf"
     cv.write_bytes(b"%PDF")
@@ -254,8 +254,8 @@ def test_page_with_sections_and_resume_still_reviewed(tmp_db, tmp_path):
     runner.close()
     run = runner.start_run(1, lambda exclude: None if ids[0] in exclude else tmp_db.get_job(ids[0]), runner.no_ai_lookup,
                            profile=lambda: {}, resume_path=lambda: str(cv), session=lambda: fake)
-    wait_for(lambda: states(run).get(ids[0]) == "ready")
-    assert run.slot(ids[0]).page == 1
+    wait_for(lambda: states(run).get(ids[0]) == "done")  # filled from the library: nothing for C to add
+    assert run.slot(ids[0]).auto_pages == [1]
 
 
 def test_ticked_extras_remembered_on_try_again(tmp_db):

@@ -60,14 +60,14 @@ def test_cancel_resets_but_keeps_answer(tmp_db):
     assert r.answer == "Yes" and r.auto is False
 
 
-def test_writing_never_auto(tmp_db):
+def test_saved_writing_is_reused(tmp_db):
     W = "Why do you want to work here?"
     answers.record(W, "textarea", "Because...", "new", job_id=1)
     qid = look(W, "textarea").question_id
     for _ in range(5):
         answers.record(W, "textarea", "Because...", "confirmed", job_id=1, question_id=qid)
     r = look(W, "textarea")
-    assert r.kind == "writing" and r.auto is False and r.answer == "Because..."
+    assert r.kind == "writing" and r.auto is True and r.answer == "Because..."  # C chose to reuse past essays
 
 
 def test_lookup_fuzzy_uses_ai_match(tmp_db):

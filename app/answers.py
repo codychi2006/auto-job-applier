@@ -1,7 +1,8 @@
 """Answer memory for application questions.
 
 Short answers: saved, then pre-filled for confirmation; 3 confirmations in a row -> auto-fill.
-A change or cancel resets the streak. Writing answers are never auto-filled; every answer is logged.
+A change or cancel resets the streak. A saved writing answer is reused as is (not when it names another company);
+every answer is logged.
 """
 import re
 from dataclasses import dataclass
@@ -78,7 +79,23 @@ def lookup(text: str, field_type: str, matcher=_default_matcher, classifier=_def
                           "VALUES (?,?,?,?,?,?)", (norm, text, row["id"] if row else None, kind, len(cands), db.now()))
         if row is None:
             return Lookup(None, kind, None, False)
-    return Lookup(row["id"], row["kind"], row["answer"], bool(row["auto"]) and row["kind"] == "short")
+    return Lookup(row["id"], row["kind"], row["answer"], _trusted(row))
+
+
+def _trusted(row) -> bool:
+    """Short answers once confirmed AUTO_AFTER times; a saved essay as soon as C wrote it (C chose to reuse past
+    essays; see essay_written_for for the guard against another company's essay)."""
+    if row["kind"] == "writing":
+        return bool((row["answer"] or "").strip())
+    return bool(row["auto"])
+
+
+def essay_written_for(qid: int) -> str:
+    """The company of the job the current answer to this question was written for ('' when unknown)."""
+    with db.db() as c:
+        r = c.execute("SELECT j.company FROM question_log l JOIN jobs j ON j.id = l.job_id WHERE l.question_id=? "
+                      "AND l.action IN ('new','changed') ORDER BY l.id DESC LIMIT 1", (qid,)).fetchone()
+    return (r["company"] or "") if r else ""
 
 
 def question_matches() -> list[dict]:

@@ -41,9 +41,30 @@ def test_required_unconfirmed_answer_stops(tmp_db):
     assert states(run)[ids[0]] == "ready" and run.slot(ids[0]).page == 1 and fake.filled == []
 
 
-def test_required_writing_question_stops(tmp_db):
-    answers.record(WHY.label, "textarea", "I like the mission", "new", None)
+def test_new_writing_question_stops(tmp_db):
     ids = seed(tmp_db, 1)
+    fake = Pages([("final", [])], fields=[WHY])
+    run = make_run(tmp_db, ids, 1, fake)
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    import time; time.sleep(0.2)
+    assert states(run)[ids[0]] == "ready" and run.slot(ids[0]).auto_pages == []
+
+
+def test_saved_essay_is_reused_without_a_stop(tmp_db):
+    answers.record(WHY.label, "textarea", "I like building tools people use.", "new", None)
+    ids = seed(tmp_db, 1)
+    fake = Pages([("final", [])], fields=[WHY])
+    run = make_run(tmp_db, ids, 1, fake)
+    wait_for(lambda: states(run).get(ids[0]) == "done")
+    assert run.slot(ids[0]).auto_pages == [1]
+
+
+def test_essay_naming_another_company_stops(tmp_db):
+    from tests.conftest import make_job
+    tmp_db.upsert_job(make_job(external_id="old", company="Globex"))
+    old = tmp_db.job_id_for("greenhouse:acme", "old")
+    answers.record(WHY.label, "textarea", "I have long admired Globex and its products.", "new", old)
+    ids = seed(tmp_db, 1)  # Acme
     fake = Pages([("final", [])], fields=[WHY])
     run = make_run(tmp_db, ids, 1, fake)
     wait_for(lambda: states(run).get(ids[0]) == "ready")
@@ -98,10 +119,26 @@ class WithSections(Pages):
         return [], SectionReport(kinds=["education"], filled=["Stony Brook University"])
 
 
-def test_education_and_work_page_waits_for_review(tmp_db):
+def test_education_and_work_page_moves_on(tmp_db):
     trust(NAME.label)
     ids = seed(tmp_db, 1)
     fake = WithSections([("final", [])], fields=[NAME])
+    run = make_run(tmp_db, ids, 1, fake)
+    wait_for(lambda: states(run).get(ids[0]) == "done")
+    assert run.slot(ids[0]).auto_pages == [1]
+
+
+class SectionProblem(Pages):
+    def prefill_job(self, job_id, plan, values, resume_path, sections=None):
+        from app.sections import SectionReport
+        super().prefill_job(job_id, plan, values, resume_path)
+        return [], SectionReport(kinds=["work"], problems=["Couldn't fill the dates of Acme Intern."])
+
+
+def test_education_and_work_problem_stops(tmp_db):
+    trust(NAME.label)
+    ids = seed(tmp_db, 1)
+    fake = SectionProblem([("final", [])], fields=[NAME])
     run = make_run(tmp_db, ids, 1, fake)
     wait_for(lambda: states(run).get(ids[0]) == "ready")
     import time; time.sleep(0.2)
