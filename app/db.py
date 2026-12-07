@@ -73,6 +73,10 @@ CREATE TABLE IF NOT EXISTS question_matches (
 CREATE TABLE IF NOT EXISTS checked_pages (
     host TEXT NOT NULL, sig TEXT NOT NULL, created_at TEXT, PRIMARY KEY (host, sig)
 );
+CREATE TABLE IF NOT EXISTS field_fixes (
+    host TEXT NOT NULL, label_norm TEXT NOT NULL, field_type TEXT NOT NULL, fix TEXT NOT NULL,
+    uses INTEGER DEFAULT 0, created_at TEXT, PRIMARY KEY (host, label_norm, field_type)
+);
 CREATE TABLE IF NOT EXISTS question_log (
     id INTEGER PRIMARY KEY, question_id INTEGER, job_id INTEGER, answer TEXT,
     action TEXT, at TEXT

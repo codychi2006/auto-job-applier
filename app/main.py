@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, answers, classify, db, filler, finder, onsite, prescore, rules, runner
+from . import ai, answers, classify, db, fieldfix, filler, finder, onsite, prescore, rules, runner
 from .resume import ResumeError, extract_text
 from .sources import ats, careers_page
 from .sources.base import PoliteClient, is_blocked, make_job
@@ -560,7 +560,8 @@ def profile_page(request: Request):
                 site_login_saved=bool(db.get_setting("site_login_password", "")), site_accounts=db.site_accounts(),
                 page_patterns=db.page_patterns(), question_rules=db.question_rules(),
                 readings=answers.readings(), question_matches=answers.question_matches(),
-                choice_matches=rules.choice_matches(), checked_pages=rules.checked_pages())
+                choice_matches=rules.choice_matches(), checked_pages=rules.checked_pages(),
+                field_fixes=fieldfix.field_fixes())
 
 
 @app.post("/page-patterns/forget")
@@ -606,6 +607,13 @@ async def forget_reading(request: Request):
 async def forget_checked(request: Request):
     form = await request.form()
     rules.forget_checked(str(form.get("host", "")))
+    return back("/profile")
+
+
+@app.post("/learned/forget-fix")
+async def forget_field_fix(request: Request):
+    form = await request.form()
+    fieldfix.forget_fix(str(form.get("host", "")), str(form.get("label_norm", "")), str(form.get("field_type", "")))
     return back("/profile")
 
 

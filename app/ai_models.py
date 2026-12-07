@@ -158,3 +158,11 @@ class PageSteps(BaseModel):
     """C's instruction for a page, as steps the app can check and repeat."""
     steps: list[PageStep]
     note: str  # one short line: what these steps do
+
+
+class FieldFix(BaseModel):
+    """How to get a value into a form field that didn't take it, from the app's fixed list of safe fixes."""
+    fix: Literal["format", "type_keys", "type_enter", "type_pick_first", "click_label", "none"]
+    pattern: str = ""  # format: e.g. "MM/YYYY" (tokens MMMM MMM MM M DD D YYYY YY)
+    text: str = ""     # type_pick_first: a shorter word to search with ("" = the answer)
+    note: str = ""

@@ -1,0 +1,33 @@
+<html><body><form onsubmit="window.submitted=true; return false;">
+<label for="sd">Start date</label>
+<input id="sd" type="text" placeholder="MM/YYYY" data-accept="^[0-9/]*$">
+<span class="error" id="sd-err"></span>
+<label for="ph">Phone</label><input id="ph" type="tel">
+<label for="nm">Preferred name</label><input id="nm" type="text">
+<label for="city">City</label><input id="city" type="text" role="combobox" autocomplete="off">
+<ul id="city-list" role="listbox"></ul>
+<input type="submit" value="Submit application" onclick="window.clicked=true">
+</form>
+<script>
+const sd = document.getElementById('sd');
+sd.addEventListener('input', () => {  // a masked box: anything it doesn't accept is thrown away
+  if (!new RegExp(sd.dataset.accept).test(sd.value)) { sd.value = ''; document.getElementById('sd-err').textContent = 'Enter a valid date'; }
+});
+const ph = document.getElementById('ph');
+ph.addEventListener('input', () => {
+  const d = ph.value.replace(/\D/g, '').slice(0, 10);
+  ph.value = d.length > 6 ? `(${d.slice(0,3)}) ${d.slice(3,6)}-${d.slice(6)}` : d;
+});
+const city = document.getElementById('city'), list = document.getElementById('city-list');
+city.addEventListener('input', () => {  // search-then-pick: the box keeps only a picked suggestion
+  list.innerHTML = '';
+  if (city.value.length >= 3) for (const c of ['New York, NY', 'Newark, NJ'])
+    if (c.toLowerCase().startsWith(city.value.toLowerCase().slice(0, 3))) {
+      const li = document.createElement('li'); li.setAttribute('role', 'option'); li.textContent = c;
+      li.addEventListener('click', () => { city.value = c; city.dataset.picked = c; list.innerHTML = ''; });
+      list.appendChild(li);
+    }
+});
+city.addEventListener('blur', () => setTimeout(() => { if (city.value !== city.dataset.picked) city.value = ''; }, 50));
+</script>
+</body></html>

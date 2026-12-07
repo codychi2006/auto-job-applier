@@ -5,7 +5,7 @@ import threading
 from . import db, resumeskills
 from .ai_models import (BatchScores, ConnectionCheck, ResumeSummary, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
                         QuestionMatch, ResumeFeedback, AiTone, ChoicePick, FieldMeaning, PageVerdict, PageSteps,
-                        MissedQuestions)
+                        MissedQuestions, FieldFix)
 from .config import MODEL
 
 ALLOWED_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
@@ -470,6 +470,27 @@ def missed_questions(page_text: str, found, client=None) -> MissedQuestions:
     listed = "\n".join(f"- {label} [{ftype}]" for label, ftype in found) or "(none)"
     user = f"Fields the filler found:\n{listed}\n\nPage text:\n{page_text}"
     return _call(MissedQuestions, MISSED_INSTRUCTIONS, user, client=client, max_tokens=4000, model=score_model())
+
+
+FIX_INSTRUCTIONS = (
+    "A job-application filler typed an answer into one form field, but the field didn't take it (it is empty or "
+    "holds something else). From the field's HTML, placeholder and any error text, pick one fix the filler can run: "
+    "'format' (type the answer as a date in pattern, built from MMMM MMM MM M DD D YYYY YY and separators, e.g. "
+    "MM/YYYY or DD.MM.YYYY; for masked or date-format boxes), 'type_keys' (type it key by key instead of pasting; "
+    "for boxes that throw away pasted text), 'type_enter' (type it, then press Enter; for tag or free-text "
+    "search boxes), 'type_pick_first' (type it, or a shorter search word in text, then pick the first suggestion; "
+    "for search-then-pick boxes), 'click_label' (click the field's label; for styled checkboxes or radios that hide "
+    "the real input), or 'none' when none of these would work. note: one short line on what the field is.")
+
+
+def fix_field(info: dict, client=None) -> FieldFix:
+    """Claude's pick of a safe fix for a field that didn't take its value. info: label, field_type, placeholder,
+    html (this field only, values removed), error, intended, current."""
+    user = (f"Label: {info.get('label', '')}\nInput type: {info.get('field_type', '')}\n"
+            f"Placeholder: {info.get('placeholder', '')}\nError text near it: {info.get('error', '') or '(none)'}\n"
+            f"Intended answer: {info.get('intended', '')}\nWhat it holds now: {info.get('current', '') or '(empty)'}\n"
+            f"HTML:\n{info.get('html', '')}")
+    return _call(FieldFix, FIX_INSTRUCTIONS, user, client=client, max_tokens=2000, model=score_model())
 
 
 def test_connection(client=None) -> str:
