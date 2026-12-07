@@ -168,6 +168,8 @@ class Slot:
     note: str | None = None   # shown when done, e.g. "last page before Submit"
     problems: list = dfield(default_factory=list)  # fields the app couldn't fill on this page
     auto_pages: list = dfield(default_factory=list)  # pages saved and continued without a Review stop
+    typed: dict = dfield(default_factory=dict)  # selector -> what the app typed on this page (prefill + review)
+    error_retry: bool = False  # this page's site errors were already tried once
     sections: object = None   # SectionReport for this page's Education / Work Experience, or None
     extras: set = dfield(default_factory=set)  # library project/leadership ids C ticked to add as jobs
     missed: list = dfield(default_factory=list)      # questions Claude saw on this page that the scan didn't find
@@ -562,6 +564,36 @@ class Run:
             return self._fail(slot, f"Couldn't move to the next page: {e}")
         self._after(slot, *self._resolve(job_id, outcome, fields), resume="next")
 
+    def _site_errors(self, slot):
+        """Next was refused: fix what the site flagged next to the fields the app typed into (saved field fixes,
+        else Claude's pick), press Next once more, and save the fixes once it moves. Returns (outcome, fields) when
+        it moved, else the message for C naming what the site said."""
+        session = self._session()
+        plan = slot.plan
+        if plan is None or not hasattr(session, "fix_site_errors") or slot.error_retry:
+            return NEXT_STUCK
+        slot.error_retry = True
+        typed = dict(slot.typed or slot.prefilled or {})
+        fields = list(plan.known_fields) + [q.field for q in plan.questions if not q.not_question]
+        items = [(f, str(typed.get(f.selector, "") or "")) for f in fields if f.field_type != "file"]
+        fixer = None if (self._no_ai or self._interpret is None) else self._fix_field
+        try:
+            pending, flagged, alerts = session.fix_site_errors(slot.job_id, items, fixer)
+        except Exception:
+            return NEXT_STUCK
+        if pending:
+            try:
+                outcome, new = self._session().next_page(slot.job_id)
+            except Exception:
+                outcome, new = "stuck", []
+            if outcome != "stuck":
+                for host, f, fix in pending:
+                    fieldfix.save_fix(host, f.label, f.field_type, fix)
+                return outcome, new
+            flagged += [(f.label, "the site still refused it after a fix") for _, f, _ in pending]
+        said = "; ".join(f"{label}: {err}" for label, err in flagged) or "; ".join(alerts)
+        return NEXT_STUCK + (f" The site flagged: {said}." if said else "")
+
     def _resolve(self, job_id, outcome, fields):
         """While the page is one the app doesn't recognize: take up to MAX_ASSISTS remembered / Claude steps.
         Returns (outcome, fields, note)."""
@@ -581,7 +613,10 @@ class Run:
         """Act on where the application is now: prepare its questions, finish, or stop for C."""
         job_id = slot.job_id
         if outcome == "stuck":
-            return self._pause(slot, NEXT_STUCK, resume)
+            got = self._site_errors(slot)
+            if isinstance(got, tuple):  # fixed what the site flagged, and Next moved
+                return self._after(slot, *self._resolve(job_id, *got), resume=resume, new_page=new_page)
+            return self._pause(slot, got, resume)
         if outcome == "unknown":
             msg = UNEXPECTED_PAGE + (f" Claude thinks this is: {note}" if note else "")
             if self._pause(slot, msg, resume, fail=False):
@@ -600,7 +635,7 @@ class Run:
             with self._cond:
                 if new_page:
                     slot.page += 1
-                slot.prefilled = {}
+                slot.prefilled, slot.typed, slot.error_retry = {}, {}, False
             return self._plan(slot, fields)
         with self._cond:
             slot.note = FINAL_PAGE if outcome == "final" else None
@@ -1135,6 +1170,7 @@ class Run:
             if untouched:
                 session.clear_job(job_id, untouched)
         to_fill = {s: v for s, v in filled.items() if _norm(slot.prefilled.get(s)) != _norm(v)}
+        slot.typed = {**slot.prefilled, **filled}
         ticked = {int(k[6:]) for k, v in form.items() if k.startswith("extra_") and k[6:].isdigit() and v}
         new = ticked - slot.extras
         sections = None

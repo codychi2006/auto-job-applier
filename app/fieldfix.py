@@ -60,6 +60,23 @@ def format_date(value: str, pattern: str) -> str | None:
     return re.sub(r"MMMM|MMM|MM|M|DD|D|YYYY|YY", lambda m: parts[m.group(0)], pattern or "")
 
 
+def format_digits(value: str, pattern: str) -> str | None:
+    """The answer's digits typed into pattern's X's ("(XXX) XXX-XXXX"); the last digits when there are more."""
+    digits = re.sub(r"\D", "", value or "")
+    n = (pattern or "").count("X")
+    if not n or len(digits) < n:
+        return None
+    it = iter(digits[-n:])
+    return re.sub("X", lambda m: next(it), pattern)
+
+
+def _expected(value: str, fix: dict) -> str:
+    """What the field should hold after fix."""
+    if fix.get("fix") == "digits":
+        return format_digits(value, fix.get("pattern", "")) or value
+    return value
+
+
 # ---- rules: (site, field wording, field type) -> fix ----
 def _key(label: str) -> str:
     from .answers import normalize
@@ -100,10 +117,29 @@ def field_fixes() -> list[dict]:
 
 
 # ---- in the page ----
-INFO_JS = r"""
-(sel) => {
-  // This field only: its placeholder, its own HTML (with its label, values removed) and error text next to it.
+ERROR_JS = r"""
+(el) => {
+  // The error text the site shows for this field: aria-describedby / aria-errormessage targets, an "<id>-err(or)"
+  // element, or error-looking elements in the field's own small block (one that holds no other field).
   const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const visible = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+  const ctrls = b => b.querySelectorAll('input, select, textarea, [role=combobox]').length;
+  const out = [];
+  for (const attr of ['aria-describedby', 'aria-errormessage'])
+    for (const i of (el.getAttribute(attr) || '').split(/\s+/).filter(Boolean)) { const e = document.getElementById(i); if (e) out.push(e); }
+  for (const suf of ['-err', '-error', '_error']) { const e = el.id && document.getElementById(el.id + suf); if (e) out.push(e); }
+  let box = el.parentElement;
+  while (box && box !== document.body && ctrls(box.parentElement || box) <= 1) box = box.parentElement;
+  if (box && box !== document.body && ctrls(box) <= 1)
+    out.push(...box.querySelectorAll('[role=alert], .error, [class*=error], [class*=invalid], [class*=Error]'));
+  const text = [...new Set(out)].filter(visible).map(e => clean(e.innerText || e.textContent)).filter(Boolean);
+  return {error: [...new Set(text)].join(' ').slice(0, 300), invalid: el.getAttribute('aria-invalid') === 'true'};
+}
+"""
+
+INFO_JS = r"""
+([sel, errorJs]) => {
+  // This field only: its placeholder, its own HTML (with its label, values removed) and error text next to it.
   const el = document.querySelector(sel);
   if (!el) return null;
   let box = el.closest('label') || el.parentElement;
@@ -112,14 +148,15 @@ INFO_JS = r"""
   const copy = box.cloneNode(true);
   copy.querySelectorAll('input, textarea').forEach(x => { x.removeAttribute('value'); x.textContent = ''; });
   copy.querySelectorAll('button, [type=submit]').forEach(x => x.remove());
-  const ids = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
-  const errs = ids.map(i => document.getElementById(i)).filter(Boolean)
-    .concat(Array.from(box.querySelectorAll('[role=alert], .error, [class*=error], [class*=invalid]')));
-  const id = el.id && document.getElementById(el.id + '-err');
-  if (id) errs.push(id);
-  return {placeholder: el.getAttribute('placeholder') || '', html: copy.outerHTML.slice(0, 2000),
-          error: clean(errs.map(e => e.innerText || e.textContent).join(' ')).slice(0, 300)};
+  const err = (new Function('return ' + errorJs))()(el);
+  return {placeholder: el.getAttribute('placeholder') || '', html: copy.outerHTML.slice(0, 2000), error: err.error};
 }
+"""
+
+ALERTS_JS = r"""
+() => [...document.querySelectorAll('[role=alert], [aria-live=assertive]')]
+  .filter(e => e.offsetWidth || e.offsetHeight || e.getClientRects().length)
+  .map(e => (e.innerText || '').replace(/\s+/g, ' ').trim()).filter(Boolean).map(t => t.slice(0, 200))
 """
 
 LABEL_CLICK_JS = """e => { const l = (e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`)) || e.closest('label')
@@ -145,7 +182,7 @@ def _current(page, f) -> str:
 
 def field_info(page, f) -> dict:
     try:
-        got = page.evaluate(INFO_JS, f.selector) or {}
+        got = page.evaluate(INFO_JS, [f.selector, ERROR_JS.strip()]) or {}
     except Exception:
         got = {}
     return {"label": f.label, "field_type": f.field_type, "placeholder": got.get("placeholder", ""),
@@ -160,6 +197,11 @@ def apply_fix(page, f, value: str, fix: dict) -> None:
         text = format_date(value, fix.get("pattern", ""))
         if not text:
             raise ValueError(f"not a date: {value!r}")
+        filler.type_into(page, f.selector, text)
+    elif kind == "digits":
+        text = format_digits(value, fix.get("pattern", ""))
+        if not text:
+            raise ValueError(f"too few digits: {value!r}")
         filler.type_into(page, f.selector, text)
     elif kind == "type_keys":
         filler.type_into(page, f.selector, value)
@@ -191,6 +233,8 @@ def _fixed(page, f, value, fix) -> bool:
     cur = _current(page, f)
     if want is None:  # picked a suggestion: it holds the site's wording of the answer
         return bool(cur.strip())
+    if fix.get("fix") == "digits":
+        return re.sub(r"\D", "", cur) == re.sub(r"\D", "", _expected(value, fix))
     return bool(stuck(f.field_type, value, cur))
 
 
@@ -249,3 +293,58 @@ def set_checked(page, f, value: str, setter, fixer="default") -> str | None:
             _quietly(save_fix, host, f.label, f.field_type, {k: fix.get(k, "") for k in ("fix", "pattern", "text")})
             return None
     return f"Couldn't fill “{f.label}” with “{value}”. Fill it in the tab yourself."
+
+
+# ---- the site's errors after Next ----
+def field_error(page, f) -> str:
+    """What the site says is wrong with this field ("" when nothing, or "invalid" when only marked invalid)."""
+    try:
+        got = page.eval_on_selector(f.selector, ERROR_JS.strip()) or {}
+    except Exception:
+        return ""
+    return got.get("error") or ("invalid" if got.get("invalid") else "")
+
+
+def page_alerts(page) -> list[str]:
+    try:
+        return list(dict.fromkeys(page.evaluate(ALERTS_JS) or []))
+    except Exception:
+        return []
+
+
+def fix_flagged(page, items, fixer=None):
+    """After Next was refused: for each (field, answer typed) the site flagged, forget a saved fix it still rejects
+    and try one fix Claude picks. Returns (pending, flagged): pending = [(host, field, fix)] to save once Next moves;
+    flagged = [(label, error)] still for C (no answer, no fix, or the fix failed)."""
+    from .filler import site_host
+    host = site_host(page.url)
+    pending, flagged = [], []
+    for f, value in items:
+        err = field_error(page, f)
+        if not err:
+            continue
+        if not (value or "").strip():
+            flagged.append((f.label, err))
+            continue
+        _quietly(forget_fix, host, _key(f.label), f.field_type)
+        fix = {"fix": "none"}
+        if fixer is not None:
+            info = {**field_info(page, f), "error": err, "intended": value, "current": _current(page, f)}
+            try:
+                pick = fixer(info)
+                fix = pick.model_dump() if hasattr(pick, "model_dump") else dict(pick)
+            except Exception as e:
+                if type(e).__name__ == "AIStop":
+                    set_fixer(None)
+                    fixer = None
+        fix = {k: fix.get(k, "") for k in ("fix", "pattern", "text")}
+        if fix["fix"] not in ("", "none"):
+            try:
+                apply_fix(page, f, value, fix)
+                _settle(page, f)
+                pending.append((host, f, fix))
+                continue
+            except Exception:
+                pass
+        flagged.append((f.label, err))
+    return pending, flagged

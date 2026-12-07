@@ -163,3 +163,67 @@ def test_run_installs_and_clears_the_fixer(tmp_db):
     runner.Run(1, lambda ex: None, no_ai, lambda: {}, lambda: None, session=lambda: None)
     assert fieldfix._fixer["fn"] is None
     runner.close()
+
+
+def test_format_digits():
+    assert fieldfix.format_digits("631.555.0100", "(XXX) XXX-XXXX") == "(631) 555-0100"
+    assert fieldfix.format_digits("+1 631 555 0100", "XXX-XXX-XXXX") == "631-555-0100"
+    assert fieldfix.format_digits("6315550100", "+1 XXX-XXX-XXXX") == "+1 631-555-0100"
+    assert fieldfix.format_digits("555", "XXX-XXXX") is None
+
+
+def test_digits_fix_runs_and_checks(tmp_db, page):
+    fieldfix.save_fix("", "Preferred name", "text", {"fix": "digits", "pattern": "(XXX) XXX-XXXX"})
+    def no_claude(info):
+        raise AssertionError("asked")
+    assert fieldfix.set_checked(page, NM, "6315550100", filler._set, no_claude) is None
+    assert page.input_value("#nm") == "(631) 555-0100"
+
+
+# ---- the site's errors after Next ----
+PHONE = filler.Field("#ph", "Phone", "text")
+PRON = filler.Field("#pr", "Pronouns", "text")
+NAME2 = filler.Field("#nm", "Preferred name", "text")
+
+
+@pytest.fixture
+def errpage():
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        b = p.chromium.launch(**({"executable_path": EXE} if EXE else {}))
+        pg = b.new_page()
+        pg.goto((FORMS / "site_errors.html").as_uri())
+        yield pg
+        b.close()
+
+
+def test_errors_are_read_per_field(tmp_db, errpage):
+    errpage.fill("#ph", "6315550100")
+    errpage.fill("#nm", "Sam")
+    errpage.click("#next")
+    assert fieldfix.field_error(errpage, PHONE) == "Use the format (555) 555-5555"
+    assert fieldfix.field_error(errpage, PRON) == "This field is required"
+    assert fieldfix.field_error(errpage, NAME2) == ""
+    assert fieldfix.page_alerts(errpage) == ["Please fix the errors below."]
+
+
+def test_flagged_fields_fixed_or_listed(tmp_db, errpage):
+    errpage.fill("#ph", "6315550100")
+    errpage.fill("#nm", "Sam")
+    errpage.click("#next")
+    fix, calls = fixer_of({"fix": "digits", "pattern": "(XXX) XXX-XXXX"})
+    pending, flagged = fieldfix.fix_flagged(errpage, [(PHONE, "6315550100"), (NAME2, "Sam"), (PRON, "")], fix)
+    assert [(f.label, x["fix"]) for _, f, x in pending] == [("Phone", "digits")]
+    assert errpage.input_value("#ph") == "(631) 555-0100"
+    assert flagged == [("Pronouns", "This field is required")]
+    assert calls[0]["error"] == "Use the format (555) 555-5555" and calls[0]["intended"] == "6315550100"
+    assert fieldfix.field_fixes() == []  # saved only once Next moves
+
+
+def test_broken_saved_fix_forgotten_when_flagged(tmp_db, errpage):
+    fieldfix.save_fix("", "Phone", "text", {"fix": "digits", "pattern": "XXX-XXX-XXXX", "text": ""})
+    errpage.fill("#ph", "631-555-0100")
+    errpage.click("#next")
+    pending, flagged = fieldfix.fix_flagged(errpage, [(PHONE, "6315550100")], None)
+    assert pending == [] and flagged == [("Phone", "Use the format (555) 555-5555")]
+    assert fieldfix.field_fixes() == []

@@ -474,9 +474,10 @@ def missed_questions(page_text: str, found, client=None) -> MissedQuestions:
 
 FIX_INSTRUCTIONS = (
     "A job-application filler typed an answer into one form field, but the field didn't take it (it is empty or "
-    "holds something else). From the field's HTML, placeholder and any error text, pick one fix the filler can run: "
+    "holds something else), or the site flagged it with an error. From the field's HTML, placeholder and any error text, pick one fix the filler can run: "
     "'format' (type the answer as a date in pattern, built from MMMM MMM MM M DD D YYYY YY and separators, e.g. "
-    "MM/YYYY or DD.MM.YYYY; for masked or date-format boxes), 'type_keys' (type it key by key instead of pasting; "
+    "MM/YYYY or DD.MM.YYYY; for masked or date-format boxes), 'digits' (type the answer's digits into pattern's "
+    "X's, e.g. (XXX) XXX-XXXX or +1 XXX-XXX-XXXX; for phone or number formats the site insists on), 'type_keys' (type it key by key instead of pasting; "
     "for boxes that throw away pasted text), 'type_enter' (type it, then press Enter; for tag or free-text "
     "search boxes), 'type_pick_first' (type it, or a shorter search word in text, then pick the first suggestion; "
     "for search-then-pick boxes), 'click_label' (click the field's label; for styled checkboxes or radios that hide "

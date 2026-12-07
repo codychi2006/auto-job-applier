@@ -162,7 +162,7 @@ class PageSteps(BaseModel):
 
 class FieldFix(BaseModel):
     """How to get a value into a form field that didn't take it, from the app's fixed list of safe fixes."""
-    fix: Literal["format", "type_keys", "type_enter", "type_pick_first", "click_label", "none"]
-    pattern: str = ""  # format: e.g. "MM/YYYY" (tokens MMMM MMM MM M DD D YYYY YY)
+    fix: Literal["format", "digits", "type_keys", "type_enter", "type_pick_first", "click_label", "none"]
+    pattern: str = ""  # format: e.g. "MM/YYYY" (tokens MMMM MMM MM M DD D YYYY YY); digits: e.g. "(XXX) XXX-XXXX"
     text: str = ""     # type_pick_first: a shorter word to search with ("" = the answer)
     note: str = ""
