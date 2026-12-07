@@ -21,3 +21,14 @@ Both in `Run._assist`, the path a gate / unrecognized page takes:
   too). If the page comes back, or the steps didn't change the page, the app falls back to Claude's look at the
   page, then pauses for C. Claude's answer is used but never saved over the rule C told Claude.
 - A rule whose steps fail to run (button gone) is still forgotten, as before.
+
+## Follow-up: the same bug while "prefilling"
+C saw it again after the fix above, with the job stuck on "prefilling". That is the other replay path: when the
+sign-in choice page has any box besides the consent box, it isn't a gate, so it is prepared as a question page and
+`Run._replay` runs the saved steps first. `_replay` only used the result when it was "next" (questions); when the
+steps opened the sign-in page ("unknown"), it went on to prepare and type into the old page's boxes on the new
+page.
+
+Fix: when the saved steps take the tab off the page, `_plan` carries on from where they went
+(`_after(_resolve(outcome))`, as right after telling Claude). When the steps change nothing, the page is prepared as
+it is. Either way the steps run once per job and page, so a page that comes back isn't replayed again.
