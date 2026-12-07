@@ -29,8 +29,8 @@ Claude.
   punctuation is ignored; digits-only compare for tel);
 - date, month, date_parts and text boxes whose answer is a date: same year and month (and day when given);
 - checkbox: ticked state as intended;
-- select, radio, listbox, combobox, buttons: something is chosen.
-Checkbox groups keep their current handling.
+- select, radio, listbox, combobox, buttons and checkbox groups keep their current handling (they already report
+  a choice they can't find; custom dropdowns don't expose a readable value to check). (Builder's call.)
 
 **Fixes** (the fixed list; each acts only on the field and its own option list):
 - `format`: type the answer in a pattern built from MM, M, DD, D, YYYY, YY, MMM, MMMM and separators (e.g.
