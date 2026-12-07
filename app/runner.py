@@ -184,6 +184,13 @@ class Slot:
         self.extras = _EXTRAS.setdefault(self.job_id, self.extras)  # kept across Continue / Try again
 
 
+class _Moved(Exception):
+    """Saved steps took the tab off the page being prepared: (outcome, fields) of where it is now."""
+    def __init__(self, outcome, fields):
+        super().__init__(outcome)
+        self.outcome, self.fields = outcome, fields
+
+
 def _takes(fn, param: str) -> bool:
     import inspect
     try:
@@ -419,9 +426,13 @@ class Run:
         except Exception:
             db.forget_page_pattern(host, fp)
             return fields
+        if outcome == "unknown" and not self._moved(slot.job_id, fp):
+            return fields  # the steps changed nothing: prepare the page as it is (they won't run here again)
         db.use_page_pattern(host, fp)
         slot.told = f"Did what you told Claude on this page before: “{rule['note']}”."
-        return new if outcome == "next" and new else fields
+        if outcome == "next" and new:
+            return new
+        raise _Moved(outcome, new)  # e.g. a sign-in page: not this page's questions any more
 
     def drop(self, job_id) -> None:
         """Let go of a ready form without recording anything; its tab stays open."""
@@ -798,7 +809,14 @@ class Run:
             return True  # can't read it (e.g. a new tab or navigating): treat as moved; the next look decides
 
     def _plan(self, slot: Slot, fields, force: bool = False):
-        fields = self._replay(slot, fields)
+        try:
+            fields = self._replay(slot, fields)
+        except _Moved as m:  # carry on from where the steps went, as right after telling Claude
+            with self._cond:
+                slot.state = "next page"
+                self._cond.notify_all()
+            return self._after(slot, *self._resolve(slot.job_id, m.outcome, m.fields), resume="next",
+                               new_page=False)
         plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None)
         slot.plan, slot.fields = plan, list(fields)
         pending = [q for q in plan.questions if not q.no_memory]
