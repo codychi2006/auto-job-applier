@@ -811,6 +811,7 @@ class Run:
                     q.lookup = answers.Lookup(None, "short", None, False)
                     return
                 q.lookup = self._lookup_one(q.text, q.field.field_type)
+                self._guard_essay(slot, q)
                 self._fit(q)
             finally:
                 done_one()
@@ -921,6 +922,19 @@ class Run:
             pass
         return None
 
+    @staticmethod
+    def _guard_essay(slot, q) -> None:
+        """A saved essay that names the company it was written for isn't reused for another company."""
+        lk = q.lookup
+        if lk is None or lk.kind != "writing" or not lk.auto or not lk.question_id:
+            return
+        try:
+            was = answers.essay_written_for(lk.question_id).strip()
+        except Exception:
+            was = ""
+        if was and was.lower() != (slot.company or "").strip().lower() and was.lower() in (lk.answer or "").lower():
+            q.lookup = dataclasses.replace(lk, auto=False)
+
     def _fit(self, q) -> None:
         """Map the saved answer onto the form's choices (Claude when the words differ); with no saved answer, try
         the profile's value the same way. A profile pick waits for C's confirmation."""
@@ -930,8 +944,8 @@ class Run:
             return
         for cand in filler._profile_candidates(f.label, self._profile() or {})[:1]:
             got = self._pick(q.text, cand, f.options)
-            if got in f.options:
-                q.lookup = dataclasses.replace(lk, answer=got, auto=False)
+            if got in f.options:  # the Profile's value, in this form's words (a saved rule): trusted like the Profile
+                q.lookup, q.from_profile = dataclasses.replace(lk, answer=got, auto=True), True
 
     def _lookup_one(self, label, ftype):
         if self._no_ai:
@@ -999,11 +1013,11 @@ class Run:
 
     @staticmethod
     def _can_continue(slot) -> bool:
-        """Move on without a Review stop only when every required question has a trusted answer (profile, or a
-        saved answer confirmed 3 times) and nothing failed to fill."""
+        """Move on without a Review stop only when every required question has a trusted answer (profile, a saved
+        answer confirmed 3 times, or C's saved essay) and nothing failed to fill."""
         plan = slot.plan
-        if plan is None or plan.manual or slot.problems or slot.sections is not None or slot.missed:
-            return False  # Education / Work Experience entries wait for C (they may tick extras to add)
+        if plan is None or plan.manual or slot.problems or slot.missed:
+            return False  # an Education / Work Experience entry that didn't fill is in slot.problems
         return all(not q.no_memory and q.lookup is not None and q.lookup.auto and q.lookup.answer
                    for q in plan.questions if q.field.required and not q.not_question)
 
@@ -1043,6 +1057,9 @@ class Run:
                 value = _norm(form.get(f"a_{key}"))
                 if value and not form.get(f"skip_{key}"):
                     filled[sel] = value
+                continue
+            if lk.auto and q.from_profile:  # the Profile keeps it; nothing to save
+                filled[sel] = lk.answer
                 continue
             if lk.auto:
                 filled[sel] = lk.answer

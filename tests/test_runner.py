@@ -297,13 +297,16 @@ def test_carry_forward_respects_typing_in_other_tab(tmp_db):
 
 
 def test_skipped_multiline_writing_prefill_is_cleared(tmp_db):
-    answers.record("Why do you want to work here?", "textarea", "Line one\r\nLine two", "new", None)
+    db = tmp_db
+    db.upsert_job(make_job(external_id="old", company="Globex"))
+    old = db.job_id_for("greenhouse:acme", "old")  # written for Globex, so not reused as is for Acme
+    answers.record("Why do you want to work here?", "textarea", "Globex: line one\r\nLine two", "new", old)
     ids = seed(tmp_db, 1)
     fake = FakeSession()
     run = make_run(tmp_db, ids, 1, fake)
     j = ids[0]
     wait_for(lambda: states(run).get(j) == "ready")
-    fake.tab[j]["#w"] = "Line one\nLine two"  # the DOM normalizes line breaks
+    fake.tab[j]["#w"] = "Globex: line one\nLine two"  # the DOM normalizes line breaks
     run.save_review(j, {f"skip_{j}_1": "on"})
     assert fake.cleared == [(j, ["#w"])]
 

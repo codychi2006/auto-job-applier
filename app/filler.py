@@ -257,6 +257,7 @@ class PlanQuestion:
     fitted_from: str | None = None  # the saved answer, when it was fitted onto one of this form's choices
     not_question: bool = False  # Claude: placeholder/helper text, nothing to answer (left off Review)
     answer_type: str = ""    # Claude: yes_no | choice | search | date | number | text | writing ("" unknown)
+    from_profile: bool = False  # the answer is a Profile value fitted onto this form's choices: filled, never saved
 
     @property
     def text(self) -> str:

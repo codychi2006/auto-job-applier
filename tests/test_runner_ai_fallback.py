@@ -26,7 +26,7 @@ def start(db, fields, interpret=None, picker=None, profile=None):
     run = runner.start_run(1, lambda ex: None if ids[0] in ex else db.get_job(ids[0]), no_ai,
                            profile=lambda: profile or {}, resume_path=lambda: None, session=lambda: fake,
                            interpret=interpret, picker=picker)
-    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    wait_for(lambda: states(run).get(ids[0]) in ("ready", "done"))
     return run, ids[0], run.slot(ids[0]).plan
 
 
@@ -53,7 +53,14 @@ def test_plan_profile_value_through_picker(tmp_db):
     run, jid, plan = start(tmp_db, [SCHOOL], picker=lambda q, a, o: "Stony Brook University" if a == "SBU" else None,
                            profile={"school": "SBU"})
     q = plan.questions[0]
-    assert (q.lookup.answer, q.lookup.auto) == ("Stony Brook University", False)
+    assert (q.lookup.answer, q.lookup.auto, q.from_profile) == ("Stony Brook University", True, True)
+
+
+def test_profile_choice_fills_without_a_stop_and_is_not_saved_as_an_answer(tmp_db):
+    run, jid, plan = start(tmp_db, [SCHOOL], picker=lambda q, a, o: "Stony Brook University" if a == "SBU" else None,
+                           profile={"school": "SBU"})
+    wait_for(lambda: run.slot(jid).auto_pages == [1])
+    assert answers.list_short() == []  # it comes from the Profile, which stays the one place it is kept
 
 
 def test_save_fitted_answer_counts_as_confirm(tmp_db):
