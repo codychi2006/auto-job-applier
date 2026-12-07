@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, answers, classify, db, filler, finder, onsite, prescore, runner
+from . import ai, answers, classify, db, filler, finder, onsite, prescore, rules, runner
 from .resume import ResumeError, extract_text
 from .sources import ats, careers_page
 from .sources.base import PoliteClient, is_blocked, make_job
@@ -308,7 +308,7 @@ def _lookup(label, ftype):
     try:
         return answers.lookup(label, ftype)
     except Exception:  # no API key, network down, refusal: fall back to exact matching and rules
-        return answers.lookup(label, ftype, matcher=lambda t, c: None, classifier=answers.rule_kind)
+        return answers.lookup(label, ftype, matcher=lambda t, c: None, classifier=answers.rule_kind, learn=False)
 
 
 def _start_or_join(job) -> str | None:
@@ -558,7 +558,9 @@ def profile_page(request: Request):
                 models=ai.ALLOWED_MODELS, score_model=ai.score_model(), writing_model=ai.writing_model(),
                 backend=ai.backend_name(), site_login_email=db.get_setting("site_login_email", ""),
                 site_login_saved=bool(db.get_setting("site_login_password", "")), site_accounts=db.site_accounts(),
-                page_patterns=db.page_patterns(), question_rules=db.question_rules())
+                page_patterns=db.page_patterns(), question_rules=db.question_rules(),
+                readings=answers.readings(), question_matches=answers.question_matches(),
+                choice_matches=rules.choice_matches(), checked_pages=rules.checked_pages())
 
 
 @app.post("/page-patterns/forget")
@@ -572,6 +574,38 @@ async def forget_page_pattern(request: Request):
 async def forget_question_rule(request: Request):
     form = await request.form()
     db.forget_question_rule(str(form.get("host", "")), str(form.get("question", "")))
+    return back("/profile")
+
+
+@app.post("/learned/forget-choice")
+async def forget_choice_match(request: Request):
+    form = await request.form()
+    try:
+        strict = int(str(form.get("strict", "0")))
+    except ValueError:
+        strict = 0
+    rules.forget_choice_match(str(form.get("norm_answer", "")), str(form.get("options_sig", "")), strict)
+    return back("/profile")
+
+
+@app.post("/learned/forget-match")
+async def forget_question_match(request: Request):
+    form = await request.form()
+    answers.forget_question_match(str(form.get("norm_text", "")))
+    return back("/profile")
+
+
+@app.post("/learned/forget-reading")
+async def forget_reading(request: Request):
+    form = await request.form()
+    answers.forget_reading(str(form.get("norm_raw", "")))
+    return back("/profile")
+
+
+@app.post("/learned/forget-checked")
+async def forget_checked(request: Request):
+    form = await request.form()
+    rules.forget_checked(str(form.get("host", "")))
     return back("/profile")
 
 

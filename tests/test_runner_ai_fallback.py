@@ -88,13 +88,18 @@ def test_claude_stop_skips_interpret_and_picker(tmp_db):
     assert run._ask(REMIND) == "" and "Out of credit." in run.notice
     q = filler.PlanQuestion(GPA, no_ai("Overall GPA", "select"))
     run._fit(q)
-    assert picks == [] and q.lookup.answer is None and filler._picker["fn"] is None
+    assert picks == [] and q.lookup.answer is None
+    from app import rules
+    assert filler._picker["fn"] is rules.saved_pick  # matches Claude already made still count
 
 
 def test_run_installs_fill_time_picker(tmp_db):
-    pick = lambda q, a, o, strict=False: None
+    calls = []
+    pick = lambda q, a, o, strict=False: calls.append(a) or "3.75 - 4.00"
     start(tmp_db, [GPA], picker=pick)
-    assert filler._picker["fn"] is pick
+    fn = filler._picker["fn"]
+    assert fn("GPA", "3.85", ["3.75 - 4.00", "Below 3.75"]) == "3.75 - 4.00" == fn("GPA", "3.85", ["3.75 - 4.00", "Below 3.75"])
+    assert calls == ["3.85"]  # Claude's match is saved as a rule, then reused
 
 
 def test_review_shows_plain_question_and_site_label():

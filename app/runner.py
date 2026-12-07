@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
-from . import ai, answers, db, filler
+from . import ai, answers, db, filler, rules
 from .sections import entries_for, skills_for, websites_for
 
 classify_page = ai.classify_page  # module attribute so tests can stand in for Claude
@@ -209,7 +209,7 @@ def _clamp(size) -> int:
 
 
 def no_ai_lookup(label, ftype):
-    return answers.lookup(label, ftype, matcher=lambda t, c: None, classifier=answers.rule_kind)
+    return answers.lookup(label, ftype, matcher=lambda t, c: None, classifier=answers.rule_kind, learn=False)
 
 
 class Run:
@@ -217,6 +217,8 @@ class Run:
                  interpret=None, picker=None):
         self.size = _clamp(size)
         self._interpret = interpret  # ai.interpret_field: plain question for an odd field (None: no Claude)
+        if picker is not None:  # asked once per answer and choice list, then a saved rule
+            picker = rules.remembering(picker)
         self._picker = picker        # ai.pick_choice: the form choice meaning the same as an answer
         if picker is not None:
             filler.set_choice_picker(picker)  # the same fallback while filling dropdowns and search boxes
@@ -815,7 +817,7 @@ class Run:
 
         def run_check():
             try:
-                self._check_missed(slot, fields)
+                self._check_missed(slot, fields, force)
             finally:
                 done_one()
         if check:
@@ -826,14 +828,27 @@ class Run:
     def _checks_missed(self) -> bool:
         return not self._no_ai and self._interpret is not None and hasattr(self._session(), "page_text")
 
-    def _check_missed(self, slot: Slot, fields) -> list:
+    def _page_host(self, job_id) -> str:
+        try:
+            return self._session().snapshot_page(job_id).get("host", "") or ""
+        except Exception:
+            return ""
+
+    def _check_missed(self, slot: Slot, fields, force: bool = False) -> list:
         """Ask Claude which questions on the page the scan missed; any failure means no flags. A miss the app can
-        find on the page by its wording is remembered for the site, so the scan finds it there next time."""
+        find on the page by its wording is remembered for the site, so the scan finds it there next time. A page
+        whose misses were all learned (or had none) is remembered too, and isn't read again unless force."""
         session = self._session()
+        found = [(f.label, f.field_type) for f in fields]
+        found += [(q.ask, q.field.field_type) for q in slot.plan.questions if q.ask]
+        page_host = self._page_host(slot.job_id)
+        sig = rules.page_sig(page_host, found)
+        if not force and rules.page_checked(page_host, sig):
+            with self._cond:
+                slot.missed, slot.learned = [], []
+            return []
         try:
             text = session.page_text(slot.job_id)
-            found = [(f.label, f.field_type) for f in fields]
-            found += [(q.ask, q.field.field_type) for q in slot.plan.questions if q.ask]
             got = missed_questions(text, found)
         except ai.AIStop as e:
             self._stop_ai(e)
@@ -851,6 +866,10 @@ class Run:
             if host:
                 db.save_question_rule(host, m.question, m.required)
                 learned.append(m.question)
+        if len(learned) == len(missed):  # nothing left only Claude can spot: this page needn't be read again
+            rules.mark_checked(page_host, sig)
+            if learned:  # next time the scan finds the learned questions too
+                rules.mark_checked(page_host, rules.page_sig(page_host, found + [(q, "") for q in learned]))
         with self._cond:
             slot.missed = missed
             slot.missed_all.extend(m for m in missed if m.question not in {x.question for x in slot.missed_all})
@@ -863,11 +882,11 @@ class Run:
         if slot is None or slot.plan is None or not hasattr(self._session(), "page_text"):
             return []
         fields = [q.field for q in slot.plan.questions] + list(slot.plan.known_fields) + list(slot.plan.already)
-        return self._check_missed(slot, fields)
+        return self._check_missed(slot, fields, force=True)
 
     def _stop_ai(self, e) -> None:
         self._no_ai = True
-        filler.set_choice_picker(None)
+        filler.set_choice_picker(rules.saved_pick)  # what Claude already decided still counts
         if not self.notice:
             self.notice = f"{e} Continuing without Claude: only exact matches from your saved answers are used."
 
@@ -893,7 +912,7 @@ class Run:
 
     def _pick(self, question, answer, options):
         if self._no_ai or self._picker is None:
-            return None
+            return rules.saved_pick(question, answer, options)
         try:
             return self._picker(question, answer, options)
         except ai.AIStop as e:
