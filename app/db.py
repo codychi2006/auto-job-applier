@@ -73,6 +73,14 @@ CREATE TABLE IF NOT EXISTS question_matches (
 CREATE TABLE IF NOT EXISTS checked_pages (
     host TEXT NOT NULL, sig TEXT NOT NULL, created_at TEXT, PRIMARY KEY (host, sig)
 );
+CREATE TABLE IF NOT EXISTS rule_exceptions (
+    host TEXT NOT NULL, question_norm TEXT NOT NULL, rule_kind TEXT NOT NULL, question TEXT, better TEXT,
+    better_kind TEXT, reason TEXT, uses INTEGER DEFAULT 0, created_at TEXT,
+    PRIMARY KEY (host, question_norm, rule_kind)
+);
+CREATE TABLE IF NOT EXISTS read_pages (
+    host TEXT NOT NULL, sig TEXT NOT NULL, created_at TEXT, PRIMARY KEY (host, sig)
+);
 CREATE TABLE IF NOT EXISTS field_fixes (
     host TEXT NOT NULL, label_norm TEXT NOT NULL, field_type TEXT NOT NULL, fix TEXT NOT NULL,
     uses INTEGER DEFAULT 0, created_at TEXT, PRIMARY KEY (host, label_norm, field_type)
