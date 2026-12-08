@@ -47,3 +47,11 @@ Fix:
   forgotten and the app stops for C.
 - Any remembered or Claude step that "worked" but left the tab on the same page counts as stuck (rule forgotten).
 - Claude is told that "sign in" needs a password box, and to click the email option on a page of sign-in choices.
+
+## Follow-up 3: the sign-in form after "Sign in with email" (2026-12-08)
+C's second page log: with #53, Claude clicked "Sign in with email" on the choice page, and the click brought up the
+email / password form, reported as "next" with its boxes. `_after` treats a "next" page with a password box as a
+failed sign-in and stopped ("Couldn't get past this site's sign-in"); Continue then signed in fine.
+
+Fix: in `_resolve`, a "next" page that is a sign-in form is handled like an unrecognized page, so the next assisted
+step signs in (saved password, a password box is on the page). A sign-in that itself fails still reports "stuck".
