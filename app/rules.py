@@ -35,7 +35,7 @@ def saved_pick(question: str, answer: str, options, strict: bool = False) -> str
     return row["choice"] if row and row["choice"] in opts else None
 
 
-def remembering(picker):
+def remembering(picker, on_ask=None):
     """picker(question, answer, options[, strict]) asked once per answer and choice list; its answer, including
     "none fits", is saved and reused. A failure (no credit, network) raises and saves nothing."""
     def pick(question, answer, options, strict: bool = False):
@@ -48,6 +48,8 @@ def remembering(picker):
                 c.execute("UPDATE choice_matches SET uses = uses + 1 WHERE norm_answer=? AND options_sig=? AND strict=?",
                           (row["norm_answer"], row["options_sig"], row["strict"]))
             return row["choice"] if row["choice"] in opts else None
+        if on_ask is not None:
+            on_ask()
         got = picker(question, answer, opts, strict=True) if strict else picker(question, answer, opts)
         got = got if got in opts else None
         with db.db() as c:

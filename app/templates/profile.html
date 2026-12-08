@@ -10,6 +10,9 @@
 <label>Email for job site accounts (blank = your profile email)<input name="site_login_email" type="email" value="{{ site_login_email }}" autocomplete="off"></label>
 <label>Password of accounts you already have (optional{% if site_login_saved %}; saved, leave blank to keep{% endif %})<input name="site_login_password" type="password" autocomplete="new-password"></label>
 <small>When a site wants an account before the application, the app signs in, or creates the account with a generated password listed below. Saved only on this computer.{% if site_login_saved %} <label><input type="checkbox" name="site_login_clear" value="1"> Forget my saved password</label>{% endif %}</small><span></span>
+<h3>Submitting</h3><span></span>
+<label><input type="hidden" name="auto_submit_shown" value="1"><input type="checkbox" name="auto_submit" value="1" {{ 'checked' if auto_submit }}> Submit trusted applications by myself</label>
+<small>Only when every page went on by itself and nothing was new this time (no new page, question, match or fix). Anything new stops before Submit for you to look. The app presses Submit once and marks the job Applied when the site confirms it.</small>
 <h3>Claude connection</h3><span></span>
 <label>Claude connection (now using: {{ backend }})
 <select name="claude_connection">{% for c in connections %}<option value="{{c}}" {{'selected' if c==connection}}>{{ {'auto':'Auto (Claude Code if installed, else API key)','claude_code':'Claude Code (your Claude plan)','api':'API key'}[c] }}</option>{% endfor %}</select></label>

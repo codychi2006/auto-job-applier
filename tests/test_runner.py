@@ -90,8 +90,8 @@ def test_keeps_n_in_progress_and_refills_after_review(tmp_db):
     time.sleep(0.1)
     assert fake.opened == ["0", "1"]
     run.save_review(ids[0], {f"a_{ids[0]}_0": "blue", f"a_{ids[0]}_1": "I like it"})
-    wait_for(lambda: states(run).get(ids[2]) == "ready")
-    assert states(run)[ids[0]] == "done" and ids[3] not in states(run)
+    wait_for(lambda: states(run).get(ids[2]) in ("ready", "done"))  # answers given once are trusted: it may go on
+    assert states(run)[ids[0]] == "done"  # forms the answers now cover go on by themselves, so more may open
 
 
 def test_manual_and_error_go_to_later_without_holding_slot(tmp_db):
@@ -148,8 +148,15 @@ def test_stop_error_switches_to_no_ai(tmp_db):
     assert len(calls) <= 2  # later lookups don't call Claude
 
 
+def guess(label, ftype, answer):
+    """A saved answer C skipped since, so it waits for C's confirmation again."""
+    qid = answers.record(label, ftype, answer, "new", None)
+    answers.record(label, ftype, answer, "cancelled", None, qid)
+    return qid
+
+
 def test_save_review_records_like_before(tmp_db):
-    answers.record("Favorite color", "text", "blue", "new", None)
+    guess("Favorite color", "text", "blue")
     ids = seed(tmp_db, 1)
     fake = FakeSession()
     run = make_run(tmp_db, ids, 1, fake)
@@ -163,7 +170,7 @@ def test_save_review_records_like_before(tmp_db):
 
 
 def test_skip_clears_only_untouched_prefill(tmp_db):
-    answers.record("Favorite color", "text", "blue", "new", None)
+    guess("Favorite color", "text", "blue")
     answers.record("Why do you want to work here?", "textarea", "Old essay", "new", None)
     ids = seed(tmp_db, 1)
     fake = FakeSession()
@@ -184,9 +191,9 @@ def test_answer_carries_to_other_ready_form(tmp_db):
     a, b = ids
     run.save_review(a, {f"a_{a}_0": "green"})
     assert (b, {"#c": "green"}) in fake.prefilled
-    assert run.slot(b).plan.questions[0].lookup.answer == "green"
-    run.save_review(b, {f"a_{b}_0": "green"})
-    assert len(answers.list_short()) == 1 and answers.list_short()[0]["confirm_streak"] == 1
+    lk = run.slot(b).plan.questions[0].lookup
+    assert lk.answer == "green" and lk.auto is True  # given once: trusted from then on
+    assert len(answers.list_short()) == 1
 
 
 def test_closed_tab_marks_error_and_continues(tmp_db):

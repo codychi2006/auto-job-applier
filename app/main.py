@@ -581,6 +581,7 @@ def _profile(request: Request, **extra):
                 backend=ai.backend_name(), site_login_email=db.get_setting("site_login_email", ""),
                 site_login_saved=bool(db.get_setting("site_login_password", "")), site_accounts=db.site_accounts(),
                 page_patterns=db.page_patterns(), question_rules=db.question_rules(),
+                auto_submit=db.get_setting("auto_submit", "1") != "0",
                 readings=answers.readings(), question_matches=answers.question_matches(),
                 choice_matches=rules.choice_matches(), checked_pages=rules.checked_pages(),
                 field_fixes=fieldfix.field_fixes())
@@ -685,6 +686,8 @@ async def profile_save(request: Request):
         if not par.isdigit() or not (1 <= int(par) <= 5):
             return _error(request, "Parallel Claude lookups must be a whole number from 1 to 5.")
         db.set_setting("parallel_lookups", par)
+    if form.pop("auto_submit_shown", ""):
+        db.set_setting("auto_submit", "1" if form.pop("auto_submit", "") else "0")
     if form.pop("site_login_clear", ""):
         db.set_setting("site_login_password", "")
         form.pop("site_login_password", None)

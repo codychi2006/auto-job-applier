@@ -31,8 +31,18 @@ def test_trusted_page_moves_on_without_review(tmp_db):
     assert len(fake.filled) == 1
 
 
-def test_required_unconfirmed_answer_stops(tmp_db):
-    trust(NAME.label, times=1)
+def test_answer_given_once_moves_on(tmp_db):
+    answers.record(NAME.label, "text", "they/them", "new", None)
+    ids = seed(tmp_db, 1)
+    fake = Pages([("final", [])], fields=[NAME])
+    run = make_run(tmp_db, ids, 1, fake)
+    wait_for(lambda: states(run).get(ids[0]) == "done")
+    assert run.slot(ids[0]).auto_pages == [1]
+
+
+def test_skipped_answer_stops(tmp_db):
+    qid = answers.record(NAME.label, "text", "they/them", "new", None)
+    answers.record(NAME.label, "text", "they/them", "cancelled", None, qid)
     ids = seed(tmp_db, 1)
     fake = Pages([("final", [])], fields=[NAME])
     run = make_run(tmp_db, ids, 1, fake)
@@ -74,7 +84,8 @@ def test_essay_naming_another_company_stops(tmp_db):
 
 def test_optional_guess_cleared_then_moves_on(tmp_db):
     trust(NAME.label)
-    answers.record(HEAR.label, "text", "LinkedIn", "new", None)
+    qid = answers.record(HEAR.label, "text", "LinkedIn", "new", None)
+    answers.record(HEAR.label, "text", "LinkedIn", "cancelled", None, qid)  # skipped once: a guess again
     ids = seed(tmp_db, 1)
     fake = Pages([("final", [])], fields=[NAME, HEAR])
     run = make_run(tmp_db, ids, 1, fake)

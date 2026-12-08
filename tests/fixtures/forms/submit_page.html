@@ -1,0 +1,7 @@
+<html><body>
+<div id="form"><h2>Review your application</h2>
+<button type="button" id="back">Back</button>
+<button type="button" id="sub" onclick="window.presses=(window.presses||0)+1; setTimeout(() => { document.getElementById('form').hidden = true; document.getElementById('ok').hidden = false; }, 300)">Submit Application</button>
+</div>
+<div id="ok" hidden><h2>Thank you for applying!</h2><p>We have received your application.</p></div>
+</body></html>

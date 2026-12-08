@@ -243,7 +243,7 @@ def test_tell_on_paused_page_runs_steps_and_carries_on(tmp_db, monkeypatch):
     fake.act_on_page = lambda *a, **k: ("unknown", [])
     jid, run = start(tmp_db, fake)
     wait_for(lambda: states(run).get(jid) == "ready")
-    run.save_review(jid, {f"a_{jid}_0": "blue"})
+    run.save_review(jid, {f"skip_{jid}_0": "on"})  # left for later: once given, an answer is trusted and the page goes on
     wait_for(lambda: states(run).get(jid) == "error")
     run.tell(jid, "click add work experience")
     wait_for(lambda: states(run).get(jid) == "ready")
@@ -343,7 +343,7 @@ def test_after_told_steps_reach_a_sign_in_page_the_app_carries_on_by_itself(tmp_
     jid, run = start(tmp_db, fake)
     wait_for(lambda: states(run).get(jid) == "ready")
     monkeypatch.setattr(runner, "classify_page", lambda *a, **k: (_ for _ in ()).throw(ai.AIError("off")))
-    run.save_review(jid, {f"a_{jid}_0": "blue"})
+    run.save_review(jid, {f"skip_{jid}_0": "on"})  # left for later, so the page after sign-in waits for C
     wait_for(lambda: states(run).get(jid) == "error")
     monkeypatch.setattr(runner, "classify_page", lambda *a, **k: PageVerdict(
         kind="sign_in", action="sign_in", note="Sign-in page"))

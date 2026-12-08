@@ -64,7 +64,8 @@ def test_profile_choice_fills_without_a_stop_and_is_not_saved_as_an_answer(tmp_d
 
 
 def test_save_fitted_answer_counts_as_confirm(tmp_db):
-    qid = answers.record("Overall GPA", "select", "3.85", "new", job_id=None)
+    from tests.test_runner import guess
+    qid = guess("Overall GPA", "select", "3.85")
     run, jid, plan = start(tmp_db, [GPA], picker=lambda q, a, o: "3.75 - 4.00")
     run.save_review(jid, {f"a_{jid}_0": "3.75 - 4.00"})
     row = answers.get(qid)
@@ -72,7 +73,8 @@ def test_save_fitted_answer_counts_as_confirm(tmp_db):
 
 
 def test_save_unrelated_choice_is_a_change(tmp_db):
-    qid = answers.record("Overall GPA", "select", "3.85", "new", job_id=None)
+    from tests.test_runner import guess
+    qid = guess("Overall GPA", "select", "3.85")
     run, jid, plan = start(tmp_db, [GPA], picker=lambda q, a, o: "3.75 - 4.00")
     run.save_review(jid, {f"a_{jid}_0": "3.0 - 3.74"})
     row = answers.get(qid)

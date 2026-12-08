@@ -382,6 +382,16 @@ def test_profile_lists_field_fixes_with_forget(client, tmp_db):
     assert fieldfix.field_fixes() == []
 
 
+def test_auto_submit_switch(client, tmp_db):
+    assert 'name="auto_submit"' in client.get("/profile").text and tmp_db.get_setting("auto_submit", "1") == "1"
+    client.post("/profile", data={"auto_submit_shown": "1"})
+    assert tmp_db.get_setting("auto_submit", "1") == "0"
+    client.post("/profile", data={"auto_submit_shown": "1", "auto_submit": "1"})
+    assert tmp_db.get_setting("auto_submit", "1") == "1"
+    client.post("/profile", data={"first_name": "Sam"})  # a form without the switch leaves it alone
+    assert tmp_db.get_setting("auto_submit", "1") == "1"
+
+
 def test_fix_a_rule_with_claude(client, tmp_db, monkeypatch):
     from app import ai, ai_models, fieldfix
     fieldfix.save_fix("jobs.x.com", "Skills", "text", {"fix": "type_enter", "pattern": "", "text": ""})

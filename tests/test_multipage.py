@@ -268,7 +268,7 @@ def test_ticked_extras_remembered_on_try_again(tmp_db):
     wait_for(lambda: any(k == "fill" for k, _ in fake.sections))
     fake2 = Sections(fields=[COLOR])
     run2 = make_run(tmp_db, ids, 1, fake2)  # Try again / Continue start over with a fresh slot
-    wait_for(lambda: states(run2).get(ids[0]) == "ready")
+    wait_for(lambda: bool(fake2.sections))  # "blue" is trusted now, so the page may go straight on
     assert run2.slot(ids[0]).extras == {pid}
     _, (edu, work, *_) = fake2.sections[0]
     assert [e.values["title"] for e in work] == ["Job bot"]

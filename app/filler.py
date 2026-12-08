@@ -1147,6 +1147,60 @@ def _after_click(page, before, pages_before, wait_ms):
     return ("changed" if changed else "stuck"), page, []
 
 
+# ---- the final Submit (only for trusted jobs; see runner.Run._submit) ----
+SUBMIT_JS = r"""
+() => {
+  // Mark the one visible final-submit button (data-aja-submit). Returns how many there are.
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const core = s => clean(s).replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '');
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const final = /^(submit|submit application|submit my application|send application|finish application|complete application|apply|apply now|submit and finish)$/i;
+  document.querySelectorAll('[data-aja-submit]').forEach(e => e.removeAttribute('data-aja-submit'));
+  const hits = [...document.querySelectorAll('button, [role=button], input[type=submit], input[type=button]')]
+    .filter(el => visible(el) && !el.disabled)
+    .filter(el => final.test(core(el.tagName === 'INPUT' ? el.value : (el.innerText || el.getAttribute('aria-label')))));
+  const near = [...document.querySelectorAll('button, [role=button], input[type=submit], input[type=button]')]
+    .filter(el => visible(el) && /submit|apply/i.test(clean(el.tagName === 'INPUT' ? el.value : el.innerText)));
+  if (hits.length === 1 && near.length === 1) hits[0].setAttribute('data-aja-submit', '1');
+  return near.length === 1 ? hits.length : near.length;
+}
+"""
+CONFIRMED = re.compile(r"thank you for (applying|your application|your interest)|application (has been |was )?"
+                       r"(received|submitted)|we('ve| have) received your application|successfully (submitted|applied)|"
+                       r"application (is )?complete|you('ve| have) applied", re.I)
+
+
+def submit_application(page, wait_ms: int = 20000) -> str:
+    """Press the page's one final Submit button once and wait for the site to confirm.
+    Returns "submitted", "unconfirmed" (pressed, no confirmation) or "no_button" (none or several: not pressed)."""
+    try:
+        count = page.evaluate(SUBMIT_JS)
+    except Exception:
+        return "no_button"
+    if count != 1:
+        return "no_button"
+    body = "() => document.body ? document.body.innerText : ''"
+    try:  # "Thank you for your interest" on the form itself must not count as a confirmation
+        seen = len(CONFIRMED.findall(page.evaluate(body) or ""))
+    except Exception:
+        seen = 0
+    try:
+        page.click('[data-aja-submit="1"]', timeout=5000)
+    except Exception:
+        return "unconfirmed"  # it may have gone through: never pressed again
+    waited = 0
+    while waited < wait_ms:
+        page.wait_for_timeout(500)
+        waited += 500
+        try:
+            text = page.evaluate(body)
+        except Exception:  # navigating to the confirmation page
+            continue
+        if len(CONFIRMED.findall(text or "")) > seen:
+            return "submitted"
+    return "unconfirmed"
+
+
 # ---- pages the app doesn't recognize: a short summary for Claude, and a layout fingerprint to remember ----
 SNAPSHOT_JS = r"""
 () => {
@@ -2107,6 +2161,10 @@ class BrowserSession:
             page = self._page(job_id)
             return _with_sections(page, fill(page, plan, values, resume_path), sections)
         return self.call(go, timeout=300)
+
+    def submit(self, job_id: int) -> str:
+        """Press the final Submit once (trusted jobs only; see submit_application)."""
+        return self.call(lambda ctx: submit_application(self._page(job_id)), timeout=120)
 
     def fix_site_errors(self, job_id: int, items, fixer=None):
         """Next was refused: fix what the site flagged where a safe fix exists (see fieldfix.fix_flagged)."""

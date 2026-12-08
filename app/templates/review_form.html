@@ -19,7 +19,7 @@
 {% if plan.already %}<details class="card"><summary>Already filled on the site, left as is ({{ plan.already|length }})</summary>
 <ul>{% for f in plan.already %}<li>{{ f.label }}: <b>{{ f.value }}</b></li>{% endfor %}</ul>
 <small>Wrong? Change it in the tab yourself.</small></details>{% endif %}
-<p>Everything the app already knew is typed into this tab. Answer what's left. Answers you confirm are saved, and a short answer you confirm 3 times in a row fills itself after that. Changing or skipping an answer resets its count. A writing answer you saved is reused as is, except one that names the company it was written for; edit or forget it on the Questions page.</p>
+<p>Everything the app already knew is typed into this tab. Answer what's left. Answers you give are saved, and a short answer fills itself from then on. Skip one and it waits for you again until you confirm it. A writing answer you saved is reused as is, except one that names the company it was written for; edit or forget it on the Questions page.</p>
 <form method="post" action="/review/{{ job.id }}" class="stack card">
 {% set jid = job.id %}{% include "_questions.html" %}
 {% if slot.sections %}{% set sr = slot.sections %}
