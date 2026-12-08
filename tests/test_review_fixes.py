@@ -79,7 +79,7 @@ def test_quick_batch_continues_after_one_job_fails(tmp_db, monkeypatch):
     monkeypatch.setattr(filler, "session", lambda: S(_plan()))
     from tests.test_web import wait_review
     c = TestClient(app)
-    c.post("/quick/start", data={"min_score": "50", "batch": "2"})
+    c.post("/queue/best", data={"min_score": "50", "batch": "2"})
     b = tmp_db.job_id_for("greenhouse:acme", "b")
     wait_review(c, b)
     r = c.get("/review")

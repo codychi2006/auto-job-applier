@@ -143,7 +143,7 @@ def test_known_page_not_read_again(tmp_db, monkeypatch):
     qid = answers.record("Favorite color", "text", "blue", "new", None)
     calls = _claude(monkeypatch, exc=AssertionError("Claude called"))
     jid, run = _run(tmp_db, Mapped(controls=[COLOR_C], fields=[COLOR]))
-    assert calls == [] and states(run)[jid] == "ready"
+    assert calls == [] and states(run)[jid] in ("ready", "done")  # a saved answer is trusted now: the page may go on by itself
 
 
 def test_new_question_changes_sig_and_reads(tmp_db, monkeypatch):

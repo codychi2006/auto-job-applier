@@ -71,12 +71,12 @@ def test_closed_hidden_but_applied_shown(tmp_db):
     assert len(tmp_db.list_jobs(show_closed=True)) == 2
 
 
-def test_closed_skipped_by_scoring_and_quick_queue(tmp_db):
+def test_closed_skipped_by_scoring_and_best_queue(tmp_db):
     from app import ai
-    from app.main import quick_queue
+    from app.main import best_queue
     tmp_db.upsert_job(job("1"))
     tmp_db.update_job(jid(tmp_db, "1"), closed_at="x", fit_score=90)
-    assert ai.matching_jobs([], []) == [] and tmp_db.count_filtered() == 0 and quick_queue(0) == []
+    assert ai.matching_jobs([], []) == [] and tmp_db.count_filtered() == 0 and best_queue(0) == []
 
 
 def test_uncovered_pasted_job_404_closes_and_blocked_not_fetched(tmp_db):
