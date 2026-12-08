@@ -122,6 +122,16 @@ Then open http://localhost:8000.
 6. Open a job, then use **Resume feedback**, **Write cover letter** and **Fill application**.
 7. The browser window opens with the form filled in. Check it, press Submit there, then click **I submitted it** in the dashboard. Trusted jobs are submitted and marked Applied by the app.
 
+## Email verification codes (optional)
+
+Some sites (Workday, for example) email a code or a "verify your email" link during sign-in or an application. The app can read it from your Gmail and carry on by itself:
+
+1. Turn on 2-Step Verification for your Google account.
+2. Make an app password at https://myaccount.google.com/apppasswords.
+3. On the **Profile** page, under **Email codes (Gmail)**, enter your Gmail address and the app password, press **Save**, then **Test connection**.
+
+The app only reads mail that arrived after the site asked, never marks, moves or deletes anything, and never logs the password or the codes. If it can't find the code within 2 minutes, it pauses and you type it in yourself. You can revoke the app password from Google anytime.
+
 Your data stays in `data/` on your computer. That folder is not committed to git.
 
 ## Development

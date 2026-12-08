@@ -582,6 +582,8 @@ def _profile(request: Request, **extra):
                 models=ai.ALLOWED_MODELS, score_model=ai.score_model(), writing_model=ai.writing_model(),
                 backend=ai.backend_name(), site_login_email=db.get_setting("site_login_email", ""),
                 site_login_saved=bool(db.get_setting("site_login_password", "")), site_accounts=db.site_accounts(),
+                gmail_address=db.get_setting("gmail_address", ""),
+                gmail_saved=bool(db.get_setting("gmail_app_password", "")),
                 page_patterns=db.page_patterns(), question_rules=db.question_rules(),
                 auto_submit=db.get_setting("auto_submit", "1") != "0",
                 readings=answers.readings(), question_matches=answers.question_matches(),
@@ -670,6 +672,14 @@ def test_connection():
     return back("/profile")
 
 
+@app.post("/profile/test-email", response_class=HTMLResponse)
+def profile_test_email(request: Request):
+    from . import mailcodes
+    problem = mailcodes.test_connection()
+    return _profile(request, email_msg=None if problem else "Connected to Gmail: the app can read verification codes.",
+                    email_error=problem)
+
+
 @app.post("/profile")
 async def profile_save(request: Request):
     form = dict(await request.form())
@@ -702,6 +712,14 @@ async def profile_save(request: Request):
         form.pop("site_login_password", None)
     if "site_login_email" in form:
         db.set_setting("site_login_email", str(form.pop("site_login_email")).strip())
+    if form.pop("gmail_forget", ""):
+        db.set_setting("gmail_app_password", "")
+        form.pop("gmail_app_password", None)
+    if "gmail_address" in form:
+        db.set_setting("gmail_address", str(form.pop("gmail_address")).strip())
+    gpw = str(form.pop("gmail_app_password", "")).strip()
+    if gpw:
+        db.set_setting("gmail_app_password", gpw)
     pw = str(form.pop("site_login_password", ""))
     if pw:
         db.set_setting("site_login_password", pw)

@@ -7,6 +7,7 @@ import queue
 import re
 import shutil
 import threading
+from urllib.parse import urlsplit
 from concurrent.futures import Future
 from dataclasses import dataclass, field as dfield
 from pathlib import Path
@@ -2421,6 +2422,28 @@ class BrowserSession:
                 enrich_options(page, fields)
             return outcome, fields
         return self.call(go, timeout=300)
+
+    def open_link(self, job_id: int, url: str):
+        """Open a verification link from C's email in a new tab of the same browser (so the site sees the same
+        sign-in), close that tab once it has loaded, then reload the job's tab and read it like read_tab."""
+        if urlsplit(url or "").scheme not in ("http", "https", "file"):
+            raise ValueError("Only web links are opened.")
+
+        def go(ctx):
+            page = self._page(job_id)
+            tab = ctx.new_page()
+            try:
+                tab.goto(url, wait_until="domcontentloaded", timeout=45000)
+                try:
+                    tab.wait_for_load_state("networkidle", timeout=10000)
+                except Exception:
+                    pass  # some pages keep polling: loaded is enough
+            finally:
+                tab.close()
+            page.reload(wait_until="domcontentloaded")
+            page.wait_for_timeout(1500)
+            return self._read_now(page)
+        return self.call(go, timeout=120)
 
     def do_steps(self, job_id: int, steps, resume_path=None):
         """Run C's checked steps (see run_steps) in the job's tab, then read it like read_tab."""
