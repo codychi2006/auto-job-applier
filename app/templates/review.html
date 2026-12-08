@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% block body %}
 <h2>Review</h2>
-{% if not run or not run.slots %}<p>Nothing is being prepared. Tick jobs on the <a href="/">Jobs</a> list and press Queue selected to apply, start the <a href="/quick">Quick lane</a>, or press Prepare on a job.</p>
+{% if not run or not run.slots %}<p>Nothing is being prepared. Tick jobs on the <a href="/">Jobs</a> list and press Queue selected to apply, press Queue best jobs there, or press Prepare on a job.</p>
 {% else %}
 {% if run.notice %}<div class="card bad">{{ run.notice }}</div>{% endif %}
 <p>{% if run.active and not run.stopped %}Keeping {{ run.size }} application{{ 's' if run.size != 1 }} in progress. New ones start as you finish reviews.{% elif run.stopped %}Stopped: nothing new will be prepared.{% else %}Done: nothing left in the queue.{% endif %}</p>

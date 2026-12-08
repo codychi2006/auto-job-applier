@@ -124,6 +124,7 @@ def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = 
                 categories=classify.CATEGORIES, flt=flt, sort=sort, show_closed=bool(show_closed),
                 remaining=ai.allowance(flt["terms"], flt["categories"])[0], cap=ai.score_cap(),
                 onsite=onsite.seen_counts(), site_names=SITE_NAMES, queue_batch=queue_batch(),
+                best_min=best_min(), best_count=len(best_queue(best_min())),
                 manual_ids={j["id"] for j in jobs if filler.is_manual(j)})
 
 
@@ -932,8 +933,14 @@ def questions_delete(qid: int):
     return back("/questions")
 
 
-# ---- quick lane ----
-def quick_queue(min_score: int) -> list:
+# ---- queue best jobs (was the Quick lane) ----
+def best_min() -> int:
+    v = db.get_setting("quick_min_score", "70")
+    return int(v) if v.isdigit() else 70
+
+
+def best_queue(min_score: int) -> list:
+    """Jobs at min_score or higher, best first, that can be filled and aren't already in the run or For later."""
     jobs = db.list_jobs(min_score=min_score, limit=5000)
     run = runner.current()
     in_run = run.job_ids() if run else set()
@@ -941,22 +948,22 @@ def quick_queue(min_score: int) -> list:
             and not j["prep_error"] and j["id"] not in in_run]
 
 
-@app.get("/quick", response_class=HTMLResponse)
-def quick_page(request: Request, min_score: str = ""):
-    ms = int(min_score) if min_score.isdigit() else int(db.get_setting("quick_min_score", "70"))
-    batch = db.get_setting("quick_batch", "5")
-    return page(request, "quick.html", queue=quick_queue(ms), min_score=ms, batch=batch)
-
-
-@app.post("/quick/start", response_class=HTMLResponse)
-def quick_start(request: Request, min_score: str = Form("70"), batch: str = Form("5")):
+@app.post("/queue/best", response_class=HTMLResponse)
+def queue_best(request: Request, min_score: str = Form("70"), batch: str = Form("")):
+    """Queue every job at min_score or higher, best first, prepared `batch` at a time (joins a running run)."""
     ms = int(min_score) if min_score.isdigit() else 70
-    n = max(1, min(int(batch) if batch.isdigit() else 5, 10))
+    n = max(1, min(int(batch), 10)) if batch.isdigit() else queue_batch()
     db.set_setting("quick_min_score", str(ms))
-    db.set_setting("quick_batch", str(n))
+    db.set_setting("queue_batch", str(n))
+    run = runner.current()
+    if run is not None and run.active:
+        run.resize(n)
+        for job in best_queue(ms):
+            run.add_job(job)
+        return back("/review")
 
     def next_job(exclude):
-        return next((j for j in quick_queue(ms) if j["id"] not in exclude), None)
+        return next((j for j in best_queue(ms) if j["id"] not in exclude), None)
     try:
         runner.start_run(n, next_job, answers.lookup, profile=db.get_profile,
                          resume_path=lambda: (db.get_resume() or {"path": None})["path"],

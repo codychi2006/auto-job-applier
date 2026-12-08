@@ -184,23 +184,11 @@ def test_review_save_goes_to_next_ready(client, tmp_db, monkeypatch):
         tmp_db.update_job(tmp_db.job_id_for("greenhouse:acme", e), fit_score=90)
     a, b = (tmp_db.job_id_for("greenhouse:acme", e) for e in ("a", "b"))
     monkeypatch.setattr(filler, "session", lambda: FakeSession(_plan()))
-    client.post("/quick/start", data={"min_score": "50", "batch": "2"})
+    client.post("/queue/best", data={"min_score": "50", "batch": "2"})
     wait_review(client, a)
     wait_review(client, b)
     r = client.post(f"/review/{a}", data={}, follow_redirects=False)
     assert r.headers["location"] == f"/review/{b}"
-
-
-def test_start_while_active_redirects_with_message(client, tmp_db, monkeypatch):
-    from app import filler
-    _no_ai(monkeypatch)
-    for e in ("a", "b"):
-        tmp_db.upsert_job(make_job(external_id=e))
-        tmp_db.update_job(tmp_db.job_id_for("greenhouse:acme", e), fit_score=90)
-    monkeypatch.setattr(filler, "session", lambda: FakeSession(_plan()))
-    client.post("/quick/start", data={"min_score": "50", "batch": "1"})
-    r = client.post("/quick/start", data={"min_score": "50", "batch": "1"})
-    assert "already going" in r.text
 
 
 def test_retry_clears_prep_error(client, tmp_db):
