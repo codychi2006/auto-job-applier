@@ -5,10 +5,11 @@ from contextlib import asynccontextmanager
 import traceback
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlencode
 
 import docx
 from starlette.concurrency import run_in_threadpool
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -105,12 +106,22 @@ def _last_filter() -> dict:
             "big": bool(f.get("big"))}
 
 
+PAGE_SIZE = 200  # jobs per Jobs-page page
+
+
+def _page_number(raw: str) -> int:
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 1
+
+
 @app.get("/", response_class=HTMLResponse)
 def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = "", sort: str = "fit",
-              show_closed: str = "", show_applied: str = ""):
+              show_closed: str = "", show_applied: str = "", page_no: str = Query("1", alias="page")):
     ms = int(min_score) if min_score.isdigit() else None
     params = request.query_params
-    if not params:  # plain visit: reuse the last filter
+    if not [k for k in params.keys() if k != "page"]:  # plain visit (or only a page): reuse the last filter
         flt = _last_filter()
     else:
         flt = {"terms": [t for t in params.getlist("term") if t],
@@ -118,10 +129,20 @@ def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = 
                "big": bool(params.get("big"))}
         db.set_setting("last_filter", json.dumps(flt))
     sort = sort if sort in ("fit", "interest") else "fit"
-    jobs = db.list_jobs(status or None, q or None, ms, terms=flt["terms"] or None,
-                        categories=flt["categories"] or None, sort=sort, show_closed=bool(show_closed),
-                        big_only=flt["big"], hide_applied=not (show_applied or status in db.APPLIED_STATUSES))
-    return page(request, "jobs.html", jobs=jobs, show_applied=bool(show_applied), counts=db.status_counts(),
+    query = dict(status=status or None, q=q or None, min_score=ms, terms=flt["terms"] or None,
+                 categories=flt["categories"] or None, show_closed=bool(show_closed), big_only=flt["big"],
+                 hide_applied=not (show_applied or status in db.APPLIED_STATUSES))
+    total = db.count_jobs(**query)
+    pages = max(1, -(-total // PAGE_SIZE))
+    current = min(_page_number(page_no), pages)
+    jobs = db.list_jobs(**query, sort=sort, limit=PAGE_SIZE, offset=(current - 1) * PAGE_SIZE)
+    keep = [(k, v) for k, v in params.multi_items() if k != "page"]
+
+    def page_url(n: int) -> str:
+        return "/?" + urlencode([*keep, ("page", n)])
+    pager = {"total": total, "page": current, "pages": pages, "url": page_url,
+             "first": (current - 1) * PAGE_SIZE + 1 if total else 0, "last": (current - 1) * PAGE_SIZE + len(jobs)}
+    return page(request, "jobs.html", jobs=jobs, pager=pager, show_applied=bool(show_applied), counts=db.status_counts(),
                 statuses=db.STATUSES, status=status, q=q, min_score=min_score, sources=db.list_source_status(),
                 has_resume=db.get_resume() is not None, term_options=db.term_options(),
                 categories=classify.CATEGORIES, flt=flt, sort=sort, show_closed=bool(show_closed),
