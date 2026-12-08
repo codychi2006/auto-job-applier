@@ -583,7 +583,7 @@ def _profile(request: Request, **extra):
                 page_patterns=db.page_patterns(), question_rules=db.question_rules(),
                 auto_submit=db.get_setting("auto_submit", "1") != "0",
                 readings=answers.readings(), question_matches=answers.question_matches(),
-                choice_matches=rules.choice_matches(), checked_pages=rules.checked_pages(), exceptions=rules.exceptions(),
+                choice_matches=rules.choice_matches(), read_pages=rules.read_pages(), exceptions=rules.exceptions(),
                 field_fixes=fieldfix.field_fixes())
 
 
@@ -633,10 +633,10 @@ async def forget_exception(request: Request):
     return back("/profile")
 
 
-@app.post("/learned/forget-checked")
-async def forget_checked(request: Request):
+@app.post("/learned/forget-read")
+async def forget_read(request: Request):
     form = await request.form()
-    rules.forget_checked(str(form.get("host", "")))
+    rules.forget_read(str(form.get("host", "")))
     return back("/profile")
 
 

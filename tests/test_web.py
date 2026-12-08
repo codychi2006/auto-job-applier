@@ -356,7 +356,7 @@ def test_profile_lists_everything_learned(client, tmp_db):
     answers.lookup("Do you have the right to work here?", "select", matcher=lambda t, c: qid,
                    classifier=answers.rule_kind)
     rules.remembering(lambda q, a, o: "3.75 - 4.00")("GPA", "3.85", ["Below 3.75", "3.75 - 4.00"])
-    rules.mark_checked("jobs.x.com", "abc")
+    rules.mark_read("jobs.x.com", "abc")
     text = client.get("/profile").text
     assert "What the app has learned" in text
     for want in ("What is your preferred name?", "Do you have the right to work here?", "3.75 - 4.00", "jobs.x.com"):
@@ -366,9 +366,10 @@ def test_profile_lists_everything_learned(client, tmp_db):
                                                  "strict": str(m["strict"])})
     client.post("/learned/forget-match", data={"norm_text": answers.question_matches()[0]["norm_text"]})
     client.post("/learned/forget-reading", data={"norm_raw": answers.readings()[0]["norm_raw"]})
-    client.post("/learned/forget-checked", data={"host": "jobs.x.com"})
+    assert "Pages Claude has read" in text and "Pages already checked" not in text
+    client.post("/learned/forget-read", data={"host": "jobs.x.com"})
     assert rules.choice_matches() == [] and answers.question_matches() == [] and answers.readings() == []
-    assert rules.checked_pages() == []
+    assert rules.read_pages() == [] and not rules.read_page_known("jobs.x.com", "abc")
 
 
 def test_profile_lists_field_fixes_with_forget(client, tmp_db):

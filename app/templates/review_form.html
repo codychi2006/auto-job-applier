@@ -15,7 +15,7 @@
 {{ tell(job) }}
 {% for p in slot.problems %}<div class="card bad">{{ p }}</div>{% endfor %}
 {% if slot.missed %}<div class="card bad">The app couldn't find these questions on this page. Answer them in the tab:
-<ul>{% for m in slot.missed %}<li>{{ m.question }}{% if m.required %} <b>(required)</b>{% endif %}{% if m.question in slot.learned %} <small>· the app will find this one on this site by itself next time</small>{% endif %}</li>{% endfor %}</ul></div>{% endif %}
+<ul>{% for m in slot.missed %}<li>{{ m.question }}{% if m.required %} <b>(required)</b>{% endif %}</li>{% endfor %}</ul></div>{% endif %}
 {% if plan.already %}<details class="card"><summary>Already filled on the site, left as is ({{ plan.already|length }})</summary>
 <ul>{% for f in plan.already %}<li>{{ f.label }}: <b>{{ f.value }}</b></li>{% endfor %}</ul>
 <small>Wrong? Change it in the tab yourself.</small></details>{% endif %}

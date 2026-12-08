@@ -2252,10 +2252,6 @@ class BrowserSession:
         """Fill values for questions found after the first fill (follow-ups). No uploads; never submits."""
         return self.call(lambda ctx: fill(self._page(job_id), plan, values), timeout=300)
 
-    def page_text(self, job_id: int) -> str:
-        """The visible text of the job's application form (see question_text)."""
-        return self.call(lambda ctx: question_text(self._page(job_id)))
-
     def act_on_page(self, job_id: int, action: str, button: str | None = None, fills=(), on_create=None):
         """Do what was decided for an unrecognized page. Returns (outcome, fields) like next_page.
         "click": type fills [(label, value)] (never into a password box), then press the control with that exact

@@ -14,7 +14,6 @@ from .ai_models import MissedQuestion
 from .sections import entries_for, skills_for, websites_for
 
 classify_page = ai.classify_page  # module attribute so tests can stand in for Claude
-missed_questions = ai.missed_questions
 follow_instruction = ai.follow_instruction
 read_page = ai.read_page
 draft_answer = ai.draft_answer
@@ -186,7 +185,6 @@ class Slot:
     fields: list = dfield(default_factory=list)      # what the last scan of this page found
     recheck_note: str | None = None                  # what "Check this page again" did, for Review
     missed_all: list = dfield(default_factory=list)  # the same, for every page of this application
-    learned: list = dfield(default_factory=list)     # of this page's misses, those remembered for the site
     told: str | None = None                          # what Claude / a saved rule did on this page, for Review
     fp: tuple | None = None                          # (host, layout fingerprint) of this page when it came up
     fp_page: int = 0                                 # which page fp belongs to
@@ -959,7 +957,6 @@ class Run:
         slot.read, slot.read_pm, slot.read_cut = None, None, False
         self._known_exceptions(slot, plan)
         pending = [q for q in plan.questions if not q.no_memory]
-        check = self._checks_missed() and not reads
         with self._cond:
             slot.state = "looking up"
             slot.missed = []
@@ -969,9 +966,9 @@ class Run:
                 self._pool.submit(self._read_then_prefill, slot, force)
             else:
                 self._queue_prefill(slot)
-        if not pending and not check:
+        if not pending:
             return finish()
-        left = [len(pending) + (1 if check else 0)]
+        left = [len(pending)]
         lock = threading.Lock()
 
         def done_one():
@@ -999,19 +996,8 @@ class Run:
             finally:
                 done_one()
 
-        def run_check():
-            self._ctx.slot = slot
-            try:
-                self._check_missed(slot, fields, force)
-            finally:
-                done_one()
-        if check:
-            self._pool.submit(run_check)
         for q in pending:
             self._pool.submit(run_one, q)
-
-    def _checks_missed(self) -> bool:
-        return not self._no_ai and self._interpret is not None and hasattr(self._session(), "page_text")
 
     def _reads_page(self) -> bool:
         """Claude reads the whole page after the rules (needs Claude and a session that can map the page)."""
@@ -1216,62 +1202,6 @@ class Run:
             return self._session().snapshot_page(job_id).get("host", "") or ""
         except Exception:
             return ""
-
-    def _check_missed(self, slot: Slot, fields, force: bool = False) -> list:
-        """Ask Claude which questions on the page the scan missed; any failure means no flags. A miss the app can
-        find on the page by its wording is remembered for the site, so the scan finds it there next time. A page
-        whose misses were all learned (or had none) is remembered too, and isn't read again unless force."""
-        session = self._session()
-        found = [(f.label, f.field_type) for f in fields]
-        found += [(q.ask, q.field.field_type) for q in slot.plan.questions if q.ask]
-        page_host = self._page_host(slot.job_id)
-        sig = rules.page_sig(page_host, found)
-        if not force and rules.page_checked(page_host, sig):
-            with self._cond:
-                slot.missed, slot.learned = [], []
-            return []
-        self._novel("read a page layout for missed questions", slot)
-        try:
-            text = session.page_text(slot.job_id)
-            got = missed_questions(text, found)
-        except ai.AIStop as e:
-            self._stop_ai(e)
-            return []
-        except Exception:
-            return []
-        known = {(label or "").strip().lower() for label, _ in found}
-        missed = [m for m in got.questions if m.question.strip().lower() not in known]
-        learned = []
-        for m in missed if hasattr(session, "locate_question") else []:
-            try:
-                host = session.locate_question(slot.job_id, m.question)
-            except Exception:
-                host = None
-            if host:
-                db.save_question_rule(host, m.question, m.required)
-                learned.append(m.question)
-        if len(learned) == len(missed):  # nothing left only Claude can spot: this page needn't be read again
-            rules.mark_checked(page_host, sig)
-            if learned:  # next time the scan finds the learned questions too
-                rules.mark_checked(page_host, rules.page_sig(page_host, found + [(q, "") for q in learned]))
-        with self._cond:
-            slot.missed = missed
-            slot.missed_all.extend(m for m in missed if m.question not in {x.question for x in slot.missed_all})
-            slot.learned = learned
-        return missed
-
-    def check_missed(self, job_id: int) -> list:
-        """Check the job's page for questions the scan missed again (e.g. from a Review button), now."""
-        slot = self.slot(job_id)
-        if slot is None or slot.plan is None:
-            return []
-        if self._reads_page():
-            self._read_page(slot, force=True)
-            return slot.missed
-        if not hasattr(self._session(), "page_text"):
-            return []
-        fields = [q.field for q in slot.plan.questions] + list(slot.plan.known_fields) + list(slot.plan.already)
-        return self._check_missed(slot, fields, force=True)
 
     def _stop_ai(self, e) -> None:
         self._no_ai = True
