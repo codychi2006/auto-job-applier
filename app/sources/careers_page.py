@@ -1,6 +1,7 @@
 """Company career pages: follow embedded ATS boards, otherwise read schema.org JobPosting data."""
 import hashlib
 import json
+import re
 from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
@@ -83,6 +84,20 @@ def fetch(url: str, client: PoliteClient) -> list[dict]:
     return ats.fetch(*hit, client) if hit else []
 
 
+def _workday_api(url: str) -> str | None:
+    """The JSON address of a Workday job page (the page itself is an empty shell filled in by script)."""
+    p = urlparse(url)
+    host = (p.hostname or "").lower()
+    if not host.endswith(".myworkdayjobs.com"):
+        return None
+    parts = [x for x in p.path.split("/") if x]
+    if parts and re.fullmatch(r"[a-z]{2}-[A-Z]{2}", parts[0]):  # e.g. /en-US/
+        parts = parts[1:]
+    if len(parts) < 3 or "job" not in parts[1:]:
+        return None
+    return f"https://{host}/wday/cxs/{host.split('.')[0]}/{'/'.join(parts)}"
+
+
 def fetch_one(url: str, client: PoliteClient) -> dict | None:
     """One pasted job link. Returns None for blocked sites (never fetched) or when nothing is found."""
     if is_blocked(url):
@@ -92,6 +107,12 @@ def fetch_one(url: str, client: PoliteClient) -> dict | None:
         for j in ats.fetch(*hit, client):
             if j["url"].rstrip("/") == url.rstrip("/") or (j.get("external_id") and j["external_id"] in url):
                 return j
+    api = _workday_api(url)
+    if api:  # a removed posting answers HTTP 404, which the caller reads as closed
+        info = (client.get_json(api) or {}).get("jobPostingInfo") or {}
+        if info.get("canApply") is False:
+            raise PostingClosedError(f"{url}: Workday says it no longer takes applications")
+        return None
     html = client.get_text(url)
     if says_closed(html_to_text(html)):
         raise PostingClosedError(f"{url}: the page says it's no longer accepting applications")

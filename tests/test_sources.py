@@ -141,3 +141,37 @@ def test_fetch_one_raises_when_page_says_closed():
     c = PoliteClient(transport=httpx.MockTransport(handler), delay=0)
     with pytest.raises(PostingClosedError):
         careers_page.fetch_one("https://wayne.example/careers/old-1", c)
+
+
+def _workday(status, body=None):
+    seen = []
+
+    def handler(req):
+        seen.append(str(req.url))
+        if "/wday/cxs/" in str(req.url):
+            return httpx.Response(status, json=body or {})
+        return httpx.Response(200, text="<html><body><div id='root'></div></body></html>")
+    return PoliteClient(transport=httpx.MockTransport(handler), delay=0), seen
+
+
+WD = "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Santa-Clara-CA/Software-Intern_R123"
+
+
+def test_workday_posting_read_from_its_json_and_gone_when_404():
+    from app.sources.base import SourceError
+    c, seen = _workday(404)
+    with pytest.raises(SourceError, match="HTTP 404"):
+        careers_page.fetch_one(WD, c)
+    assert seen[0] == "https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/External/job/Santa-Clara-CA/Software-Intern_R123"
+
+
+def test_workday_posting_that_cant_be_applied_to_is_closed():
+    from app.sources.base import PostingClosedError
+    c, _ = _workday(200, {"jobPostingInfo": {"title": "Software Intern", "canApply": False}})
+    with pytest.raises(PostingClosedError):
+        careers_page.fetch_one(WD, c)
+
+
+def test_open_workday_posting_is_not_closed():
+    c, _ = _workday(200, {"jobPostingInfo": {"title": "Software Intern", "canApply": True}})
+    assert careers_page.fetch_one(WD, c) is None

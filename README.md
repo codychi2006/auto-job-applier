@@ -38,6 +38,7 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
 - **Update postings** re-reads every source.
   - Changed postings are refreshed, and their score is cleared if the requirements changed.
   - Postings a source no longer lists are marked **Closed** and hidden. Tick "Show closed" to see them. Jobs you applied to always stay visible.
+  - A job counts as open only when its company's own job board (Greenhouse, Lever, Ashby, Workable) lists it. Jobs from Simplify and the other lists are checked against that board, or their own page is read (Workday through its job data), up to 150 pages a run, least recently read first. A job whose page or board says it's closed stays closed even if Simplify still lists it.
   - New postings are added.
   - A source that fails to load never closes anything.
 - **Queue best jobs** on the Jobs page queues every job at a minimum fit score or higher, best first, and keeps N applications in progress at once (**Queue selected** does the same for the jobs you tick).

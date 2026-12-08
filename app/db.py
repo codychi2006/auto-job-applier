@@ -131,6 +131,8 @@ MIGRATIONS = [("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jo
               ("jobs", "term", "TEXT"), ("jobs", "category", "TEXT"), ("jobs", "job_type", "TEXT"),
               ("jobs", "interest_score", "INTEGER"), ("jobs", "interest_summary", "TEXT"),
               ("jobs", "closed_at", "TEXT"),
+              # "page": the job's own page said it's closed, so a feed still listing it doesn't reopen it
+              ("jobs", "closed_by", "TEXT"), ("jobs", "checked_at", "TEXT"),
               ("experiences", "degree", "TEXT DEFAULT ''"), ("experiences", "field_of_study", "TEXT DEFAULT ''"),
               ("experiences", "gpa", "TEXT DEFAULT ''"), ("experiences", "location", "TEXT DEFAULT ''"),
               ("question_aliases", "is_question", "INTEGER DEFAULT 1"), ("question_aliases", "answer_type", "TEXT"),
@@ -410,8 +412,8 @@ def update_posting(source: str, external_id: str, job: dict) -> str | None:
         if "description" in changes:
             changes["scored_resume_id"] = None  # requirements changed: score again
         result = "updated" if changes else "same"
-        if row["closed_at"]:
-            changes["closed_at"] = None
+        if row["closed_at"] and row["closed_by"] != "page":
+            changes["closed_at"] = changes["closed_by"] = None
             result = "reopened"
         if changes:
             c.execute(f"UPDATE jobs SET {', '.join(k + '=?' for k in changes)} WHERE id=?",
@@ -419,9 +421,9 @@ def update_posting(source: str, external_id: str, job: dict) -> str | None:
         return result
 
 
-def close_job(job_id: int) -> None:
+def close_job(job_id: int, by: str = "page") -> None:
     with db() as c:
-        c.execute("UPDATE jobs SET closed_at=? WHERE id=? AND closed_at IS NULL", (now(), job_id))
+        c.execute("UPDATE jobs SET closed_at=?, closed_by=? WHERE id=? AND closed_at IS NULL", (now(), by, job_id))
 
 
 def close_unseen(source: str, seen_ids: set) -> int:
@@ -430,7 +432,7 @@ def close_unseen(source: str, seen_ids: set) -> int:
         rows = c.execute("SELECT id FROM jobs WHERE source=? AND closed_at IS NULL", (source,)).fetchall()
         gone = [r["id"] for r in rows if r["id"] not in seen_ids]
         for i in gone:
-            c.execute("UPDATE jobs SET closed_at=? WHERE id=?", (now(), i))
+            c.execute("UPDATE jobs SET closed_at=?, closed_by='feed' WHERE id=?", (now(), i))
     return len(gone)
 
 
@@ -447,8 +449,8 @@ def find_duplicate(job: dict) -> int | None:
 
 def reopen(job_id: int) -> bool:
     with db() as c:
-        return c.execute("UPDATE jobs SET closed_at=NULL WHERE id=? AND closed_at IS NOT NULL",
-                         (job_id,)).rowcount > 0
+        return c.execute("UPDATE jobs SET closed_at=NULL, closed_by=NULL WHERE id=? AND closed_at IS NOT NULL"
+                         " AND COALESCE(closed_by, '') != 'page'", (job_id,)).rowcount > 0
 
 
 def clear_scored_marks(interest_too: bool = False) -> None:
