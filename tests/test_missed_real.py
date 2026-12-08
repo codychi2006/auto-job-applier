@@ -112,3 +112,28 @@ def test_bamboohr_dropdown_is_named_by_its_label_not_its_current_text(session):
     assert st.label == "State" and st.required
     plan = filler.plan_fill(fields, {"location": "Syosset, NY"}, lambda label, ftype: None)
     assert plan.known.get(state.selector) == "New York"
+
+
+def _state_plan():
+    st = Field("#st", "State", "listbox", required=True)
+    return st, filler.FillPlan(known={"#st": "New York"}, known_fields=[st])
+
+
+def test_a_pick_the_site_lost_is_tried_again(session):
+    # ECM Tek: the app picked New York, reported nothing, and State was empty on the page
+    session.open_job({"id": 1, "url": (FORMS / "toggle_menu.html").as_uri(), "apply_url": None, "apply_mode": "auto"})
+    page = lambda: session._page(1)
+    session.call(lambda ctx: page().evaluate("() => { window.DROP_FIRST = true; }"))
+    st, plan = _state_plan()
+    problems = session.call(lambda ctx: filler.fill(page(), plan, {}))
+    assert problems == [] and session.call(lambda ctx: page().inner_text("#st")) == "New York"
+
+
+def test_a_pick_that_never_sticks_is_flagged(session, monkeypatch):
+    session.open_job({"id": 1, "url": (FORMS / "toggle_menu.html").as_uri(), "apply_url": None, "apply_mode": "auto"})
+    page = lambda: session._page(1)
+    session.call(lambda ctx: page().evaluate(
+        "() => { document.getElementById('fab-menu48').addEventListener('click', e => e.stopImmediatePropagation(), true); }"))
+    st, plan = _state_plan()
+    problems = session.call(lambda ctx: filler.fill(page(), plan, {}))
+    assert len(problems) == 1 and "State" in problems[0] and "didn't keep" in problems[0]

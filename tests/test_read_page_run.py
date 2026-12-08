@@ -427,3 +427,19 @@ def test_slow_lookup_doesnt_hold_saved_answers(tmp_db, monkeypatch):
     assert fake.prefilled[0][1] == {"#c": "blue"}
     gate.set()
     wait_for(lambda: states(run)[ids[0]] in ("ready", "done"))
+
+
+# ---- optional questions the candidate should answer ----
+PAY_C = MapControl(id="c7", kind="text", label="Desired Pay", required=False)
+
+
+def test_optional_question_claude_says_to_ask_stops_the_page(tmp_db, monkeypatch):
+    # ECM Tek: Desired Pay is optional, Claude can't answer it, and the page was finished with it empty
+    answers.record("Favorite color", "text", "blue", "new", None)
+    qid = answers.record("Favorite color", "text", "blue", "confirmed", None)
+    _claude(monkeypatch, [PageRead(items=[ReadItem(question="Desired Pay", controls=["c7"], do="ask", source="guess")],
+                                   disagree=[])])
+    jid, run = _run(tmp_db, Mapped(controls=[COLOR_C, PAY_C], fields=[COLOR]))
+    assert states(run)[jid] == "ready"
+    q = next(q for q in run.slot(jid).plan.questions if q.field.label == "Desired Pay")
+    assert q.ask_you and not q.not_question

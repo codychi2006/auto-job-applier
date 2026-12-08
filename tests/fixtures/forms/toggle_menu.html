@@ -15,5 +15,6 @@ const list = document.getElementById('fab-menu48'), menu = document.getElementBy
 for (const s of states) list.insertAdjacentHTML('beforeend', `<div role="option" aria-selected="false"><div>${s}</div></div>`);
 btn.addEventListener('click', () => { menu.style.display = menu.style.display === 'none' ? 'block' : 'none'; });
 list.addEventListener('click', e => { const o = e.target.closest('[role=option]'); if (!o) return;
-  btn.textContent = o.innerText; btn.setAttribute('aria-label', 'State ' + o.innerText); menu.style.display = 'none'; });
+  if (window.DROP_FIRST && !window.dropped) { window.dropped = true; menu.style.display = "none"; return; }  // the first pick is lost (the menu closed under it)
+  btn.textContent = o.innerText; btn.setAttribute("aria-label", "State " + o.innerText); menu.style.display = "none"; });
 </script></body></html>

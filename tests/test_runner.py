@@ -400,3 +400,28 @@ def test_tab_with_no_form_and_open_posting_still_asks_for_the_form(tmp_db):
     wait_for(lambda: states(run).get(ids[0]) == "error")
     assert run.slot(ids[0]).error == runner.NO_FORM
     assert not tmp_db.get_job(ids[0])["closed_at"]
+
+
+class BlockedSession(ClosedSession):
+    """Tesla: the site shows "Access Denied ... on this server" to the app's browser."""
+    def __init__(self):
+        super().__init__(closed=False)
+
+    def site_blocked(self, job_id):
+        return True
+
+
+def test_site_that_blocks_the_apps_browser_is_handed_to_you(tmp_db):
+    ids = seed(tmp_db, 1)
+    run = make_run(tmp_db, ids, 1, BlockedSession())
+    wait_for(lambda: states(run).get(ids[0]) == "error")
+    assert run.slot(ids[0]).error == runner.SITE_BLOCKED
+    assert tmp_db.get_job(ids[0])["apply_mode"] == "manual"
+
+
+def test_block_pages_are_recognized():
+    from app.sources.base import says_blocked
+    assert says_blocked("Access Denied\nYou don't have permission to access \"http://www.tesla.com/careers\" on this "
+                        "server.\nReference #18.6a3c1702.1733690000.1b2c3d4")
+    assert says_blocked("Sorry, you have been blocked. You are unable to access example.com")
+    assert not says_blocked("Software Engineer Intern. Access to denied parking is limited. Apply now " * 5)

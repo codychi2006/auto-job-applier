@@ -39,6 +39,18 @@ _CLOSED_RE = re.compile(
     re.I)
 
 
+_BLOCKED_RE = re.compile(
+    r"you don'?t have permission to access .{0,200} on this server"  # Akamai (Tesla)
+    r"|sorry, you have been blocked"                                  # Cloudflare
+    r"|request unsuccessful\. incapsula"                               # Imperva
+    r"|^\s*access denied\s*$", re.I | re.M)
+
+
+def says_blocked(text: str | None) -> bool:
+    """A short page that says the site refused this browser (a bot wall), not the job page."""
+    return bool(text) and len(text) < 3000 and bool(_BLOCKED_RE.search(text))
+
+
 def says_closed(text: str | None) -> bool:
     """Page text that says the posting no longer takes applications."""
     return bool(text) and bool(_CLOSED_RE.search(re.sub(r"\s+", " ", text)))

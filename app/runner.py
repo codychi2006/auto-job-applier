@@ -142,6 +142,9 @@ def check_steps(steps, snap: dict, questions: dict, profile: dict, has_resume: b
 
 NO_FORM = ("Couldn't find the application form on the job page. Its tab is still open in the app's browser: "
            "get to the form there (or fill it in by hand), then press Continue.")
+SITE_BLOCKED = ("This site refused the app's browser (it showed an \"Access Denied\" page), though it opens in your own "
+                "browser. The app doesn't try to get around that: apply in your own browser, then mark the job applied. "
+                "It's moved to the apply-yourself list so runs skip it.")
 POSTING_CLOSED = "This posting is no longer accepting applications, so the app marked it closed."
 SIGN_IN = ("This site needs an account before the application. Add your email on the Profile page and press "
            "Continue: the app signs in, or creates the account and shows you its password.")
@@ -642,6 +645,9 @@ class Run:
             db.update_job(slot.job_id, apply_mode="manual")
             return
         if not fields:
+            if self._site_blocked(slot.job_id):
+                db.update_job(slot.job_id, apply_mode="manual")
+                return self._fail(slot, SITE_BLOCKED)
             if self._posting_closed(slot.job_id):
                 db.close_job(slot.job_id)
                 return self._fail(slot, POSTING_CLOSED)
@@ -659,6 +665,17 @@ class Run:
         if filler.is_gate(fields):  # e.g. a sign-in choice page with a privacy box: not questions
             return self._after(slot, *self._resolve(slot.job_id, "unknown", []), resume="open", new_page=False)
         self._plan(slot, fields)
+
+    def _site_blocked(self, job_id) -> bool:
+        """Did the site show the app's browser an "Access Denied" page instead of the job?"""
+        check = getattr(self._session(), "site_blocked", None)
+        try:
+            blocked = bool(check and check(job_id))
+        except Exception:
+            blocked = False
+        if blocked:
+            trace.log("site_blocked", job=job_id)
+        return blocked
 
     def _posting_closed(self, job_id) -> bool:
         """Does the job's tab say the posting no longer takes applications?"""
@@ -711,6 +728,7 @@ class Run:
                 return outcome, new
             flagged += [(f.label, "the site still refused it after a fix") for _, f, _ in pending]
         said = "; ".join(f"{label}: {err}" for label, err in flagged) or "; ".join(alerts)
+        trace.log("next.refused", job=slot.job_id, flagged=said[:1000])  # what the site said, for the log
         return NEXT_STUCK + (f" The site flagged: {said}." if said else "")
 
     def _resolve(self, job_id, outcome, fields):
@@ -1688,7 +1706,8 @@ class Run:
         plan = slot.plan
         if plan is None or plan.manual or slot.problems or slot.missed or slot.read_cut:
             return False  # an Education / Work Experience entry that didn't fill is in slot.problems
-        if any(q.guess_note or q.claude_note or q.changed_rule or q.draft for q in plan.questions if not q.not_question):
+        if any(q.guess_note or q.claude_note or q.changed_rule or q.draft or (q.ask_you and not (q.lookup and q.lookup.answer))
+               for q in plan.questions if not q.not_question):
             return False  # Claude guessed, drafted, doubts your answer, or changed a rule: you look first
         return all(not q.no_memory and q.lookup is not None and q.lookup.auto and q.lookup.answer
                    for q in plan.questions if q.field.required and not q.not_question)
