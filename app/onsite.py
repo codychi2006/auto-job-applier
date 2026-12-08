@@ -163,6 +163,7 @@ class StepState:
     plan: object          # filler.FillPlan
     filled: dict          # selector -> value the app typed in
     recorded: dict = dataclasses.field(default_factory=dict)  # selector -> value already saved to memory
+    host: str = ""        # the site's host, for its rule exceptions
 
 
 def _norm(v) -> str:
@@ -188,10 +189,83 @@ def step_values(plan, current: dict, prev: StepState | None) -> dict:
     return out
 
 
+def flag_notes(plan) -> dict:
+    """Questions Claude answered or questioned, with why: outlined orange in the tab, the note on hover."""
+    out = {}
+    for q in plan.questions:
+        if q.not_question:
+            continue
+        if q.changed_rule:
+            out[q.field.selector] = f"Claude changed a rule: {q.changed_rule}"
+        elif q.claude_note:
+            out[q.field.selector] = q.claude_note
+        elif q.guess_note:
+            note = q.guess_note
+            out[q.field.selector] = note if note.startswith("Claude") else f"Claude's guess: {note}"
+    return out
+
+
 def highlight_selectors(plan) -> list[str]:
-    """Fields C should look at: every question not answered automatically, and the file inputs."""
-    out = [q.field.selector for q in plan.questions if not (q.lookup is not None and q.lookup.auto and q.lookup.answer)]
+    """Fields C should look at (yellow): every question not answered automatically and not flagged by Claude
+    (those are orange, see flag_notes), and the file inputs."""
+    flagged = flag_notes(plan)
+    out = [q.field.selector for q in plan.questions
+           if not q.not_question and q.field.selector not in flagged
+           and not (q.lookup is not None and q.lookup.auto and q.lookup.answer)]
     return out + [s for s in (plan.resume_selector, plan.cover_selector) if s]
+
+
+def apply_exceptions(host: str, plan, profile: dict) -> None:
+    """Claude's narrower rules for one question on this site (rule exceptions) go before the general rules, as in a
+    run: a Profile-filled field or a question with one is answered by it (or skipped)."""
+    from . import readpage, rules
+    from .answers import Lookup, rule_kind
+    from .filler import PlanQuestion, fit_lookup
+    if not host:
+        return
+
+    def find(text):
+        try:
+            return rules.exception_for(host, text)
+        except Exception:
+            return None
+
+    def value(ex):
+        if ex["better_kind"] == "profile_key":
+            return (profile or {}).get(ex["better"]) or None
+        return ex["better"] or None
+    for f in list(plan.known_fields):
+        ex = find(f.label)
+        if ex is None:
+            continue
+        plan.known.pop(f.selector, None)
+        plan.known_fields.remove(f)
+        q = PlanQuestion(f, Lookup(None, "short", None, False), refs=[readpage.RuleRef("exception", ex["rule_kind"], "claude")])
+        if ex["better_kind"] == "skip":
+            q.not_question = q.no_memory = True
+        else:
+            q.lookup = Lookup(None, "short", value(ex), True)
+        plan.questions.append(q)
+    for q in plan.questions:
+        if q.no_memory or q.refs:
+            continue
+        ex = find(q.text)
+        if ex is None:
+            continue
+        q.refs = [readpage.RuleRef("exception", ex["rule_kind"], "claude")]
+        if ex["better_kind"] == "skip":
+            q.not_question = q.no_memory = True
+            q.lookup = Lookup(None, "short", None, False)
+        elif ex["better_kind"] == "reading":
+            q.ask = ex["better"]
+        else:
+            q.lookup = Lookup(None, rule_kind(q.text, q.field.field_type), value(ex), True)
+            fit_lookup(q)
+
+
+def _answered(q) -> bool:
+    """Answered by a rule exception: the lookup must not replace it."""
+    return any(r.kind == "exception" for r in q.refs) and (q.not_question or (q.lookup is not None and q.lookup.answer))
 
 
 def safe_lookup(lookup):
@@ -241,6 +315,13 @@ def learn_step(state: StepState | None, values: dict) -> int:
         if sel in state.recorded and state.recorded[sel] == v:
             continue
         label, ftype = q.text, q.field.field_type
+        if state.host and lk is not None and lk.answer and v != _norm(lk.answer) and \
+                (q.changed_rule or any(r.kind == "exception" for r in q.refs)):
+            try:  # C changed what Claude's narrower rule gave: it was wrong, forget it (as on Review)
+                from . import rules
+                rules.forget_exceptions_for(state.host, label)
+            except Exception:
+                pass
         if lk is not None and lk.auto and lk.answer:
             if not v and sel not in state.filled:
                 continue  # the app couldn't set it; C did nothing

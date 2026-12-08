@@ -279,3 +279,62 @@ def test_remembered_not_a_question_is_dropped_onsite(tmp_db):
     real = filler.PlanQuestion(filler.Field("#r", "Visa?", "text"), None)
     assert onsite.read_questions([helper, real]) == [real]
     assert helper.not_question and helper.no_memory
+
+
+# ---- human-style filling: rule exceptions, flags ----
+def test_apply_exceptions_answers_question_and_profile_field(tmp_db):
+    from app import filler, onsite, rules
+    rules.save_exception("www.linkedin.com", "Pronouns", "question_match", "they/them", "value", "r")
+    rules.save_exception("www.linkedin.com", "First name", "profile_map", "preferred_name", "profile_key", "r")
+    rules.save_exception("www.linkedin.com", "Fax", "reading", "", "skip", "r")
+    plan = _plan([F("#fn", "First name", "text"), F("#p", "Pronouns", "text"), F("#x", "Fax", "text")], {})
+    onsite.apply_exceptions("www.linkedin.com", plan, {"first_name": "Jordan", "preferred_name": "Jo"})
+    assert "#fn" not in plan.known
+    by = {q.field.selector: q for q in plan.questions}
+    assert by["#fn"].lookup.answer == "Jo" and by["#fn"].lookup.auto
+    assert by["#p"].lookup.answer == "they/them" and by["#p"].refs[0].kind == "exception"
+    assert by["#x"].not_question and by["#x"].no_memory
+    assert onsite.step_values(plan, {}, None) == {"#fn": "Jo", "#p": "they/them"}
+
+
+def test_apply_exceptions_other_site_untouched(tmp_db):
+    from app import onsite, rules
+    rules.save_exception("other.test", "Pronouns", "question_match", "they/them", "value", "r")
+    plan = _plan([F("#p", "Pronouns", "text")], {})
+    onsite.apply_exceptions("www.linkedin.com", plan, {})
+    assert plan.questions[0].lookup.answer is None
+
+
+def test_flag_notes_and_highlights():
+    from app import onsite
+    plan = _plan([F("#g", "Gender", "text"), F("#w", "Why us?", "textarea"), F("#d", "Doubt", "text"),
+                  F("#c", "Changed", "text"), F("#y", "Plain", "text")], {})
+    by = {q.field.selector: q for q in plan.questions}
+    by["#g"].guess_note = "assumed from resume"
+    by["#w"].guess_note = "Claude's draft: read it before you submit."
+    by["#d"].claude_note = "Claude thinks: No — reason"
+    by["#c"].changed_rule = "wrong choice"
+    notes = onsite.flag_notes(plan)
+    assert notes == {"#g": "Claude's guess: assumed from resume", "#w": "Claude's draft: read it before you submit.",
+                     "#d": "Claude thinks: No — reason", "#c": "Claude changed a rule: wrong choice"}
+    assert set(onsite.highlight_selectors(plan)) == {"#y"}
+
+
+def test_learn_changed_exception_answer_forgets_it(tmp_db):
+    from app import onsite, readpage, rules
+    rules.save_exception("www.linkedin.com", "Pronouns", "question_match", "they/them", "value", "r")
+    plan = _plan([F("#p", "Pronouns", "text")], {})
+    onsite.apply_exceptions("www.linkedin.com", plan, {})
+    st = onsite.StepState(1, plan, {"#p": "they/them"}, host="www.linkedin.com")
+    onsite.learn_step(st, {"#p": "she/her"})
+    assert rules.exception_for("www.linkedin.com", "Pronouns") is None
+
+
+def test_learn_kept_exception_answer_stays(tmp_db):
+    from app import onsite, rules
+    rules.save_exception("www.linkedin.com", "Pronouns", "question_match", "they/them", "value", "r")
+    plan = _plan([F("#p", "Pronouns", "text")], {})
+    onsite.apply_exceptions("www.linkedin.com", plan, {})
+    st = onsite.StepState(1, plan, {"#p": "they/them"}, host="www.linkedin.com")
+    onsite.learn_step(st, {"#p": "they/them"})
+    assert rules.exception_for("www.linkedin.com", "Pronouns") is not None
