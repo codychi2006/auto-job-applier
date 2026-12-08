@@ -55,7 +55,13 @@ SCAN_JS = r"""
     if (lb) { const t = lb.split(' ').map(id => document.getElementById(id)).filter(Boolean).map(x => x.innerText).join(' '); if (t) return clean(t); }
     return '';
   };
+  // A counter id (FabricTextField-73, input-12, React's :r5:) changes when the site draws the box again (BambooHR
+  // redraws its address boxes once the country list loads): a name that only this box has is kept instead.
+  const counterId = id => /[-_:]\d+:?$|^:r/.test(id);
+  const byName = el => el.name && document.querySelectorAll(`${el.tagName}[name="${CSS.escape(el.name)}"]`).length === 1
+    ? `${el.tagName.toLowerCase()}[name="${el.name.replace(/"/g, '\\"')}"]` : '';
   const sel = el => {
+    if (el.id && counterId(el.id) && byName(el)) return byName(el);
     if (el.id) return '#' + CSS.escape(el.id);
     const aid = el.getAttribute('data-automation-id');
     if (aid && document.querySelectorAll(`[data-automation-id="${CSS.escape(aid)}"]`).length === 1) return `[data-automation-id="${aid}"]`;
@@ -1885,7 +1891,7 @@ def _set(page, f: Field, value: str) -> None:
         except Exception:  # styled checkbox hidden behind its label
             page.eval_on_selector(f.selector, "(e, want) => { if (e.checked !== want) e.click(); }", want)
     else:
-        page.fill(f.selector, value)
+        page.fill(f.selector, value, timeout=5000)  # a box that's gone fails in seconds, not half a minute
 
 
 def fill(page, plan: FillPlan, answers: dict, resume_path=None, cover_letter_path=None,
@@ -1907,7 +1913,12 @@ def fill(page, plan: FillPlan, answers: dict, resume_path=None, cover_letter_pat
                                 + (f" A copy of the page was saved to {e.saved} if you want to send it in." if e.saved else ""))
             except Exception as e:  # best effort; C sees the empty field and fills it
                 if f.field_type in DROPDOWNS:
-                    problems.append(f"Couldn't pick “{value}” for “{f.label}”. Choose it in the tab yourself.")
+                    _close_dropdown(page)
+                    why = (str(e).strip().splitlines() or [""])[0][:120]
+                    saved = snapshot(page, f"dropdown-{f.label}")
+                    problems.append(f"Couldn't pick “{value}” for “{f.label}” ({e.__class__.__name__}: {why}). "
+                                    "Choose it in the tab yourself."
+                                    + (f" A copy of the page was saved to {saved} if you want to send it in." if saved else ""))
     if resume_path and plan.resume_selector:
         page.set_input_files(plan.resume_selector, str(resume_path))
     if cover_letter_path and plan.cover_selector:
