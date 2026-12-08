@@ -1,0 +1,33 @@
+<!doctype html>
+<html><body>
+<h1>Apply: Software Engineer</h1>
+<form id="app">
+  <div class="row"><label for="name">Full name *</label><input id="name" value="SECRETVALUE"></div>
+  <div class="row"><label for="pro">Pronouns</label>
+    <select id="pro"><option value="">Select...</option><option>she/her</option><option>he/him</option><option>they/them</option></select></div>
+  <div class="row"><label for="pw">Password</label><input id="pw" type="password"></div>
+  <div class="q">
+    <p>Will you need sponsorship?</p>
+    <div role="radiogroup">
+      <div role="radio" aria-checked="false" tabindex="0" onclick="pick(this)">Yes</div>
+      <div role="radio" aria-checked="false" tabindex="0" onclick="pick(this)">No</div>
+    </div>
+  </div>
+  <div class="q">
+    <span>Anything else we should know?</span>
+    <div><div contenteditable="true" style="min-height:40px;border:1px solid #999"></div></div>
+  </div>
+  <div class="q">
+    <span>Open to relocation?</span>
+    <div><button type="button" aria-pressed="false" onclick="press(this)">Yes</button><button type="button" aria-pressed="false" onclick="press(this)">No</button></div>
+  </div>
+  <input name="helper" aria-hidden="true" tabindex="-1" style="opacity:0;height:1px">
+  <button type="submit">Submit application</button>
+</form>
+<p>Unrelated footer</p>
+<script>
+function pick(el){ el.parentElement.querySelectorAll('[role=radio]').forEach(r => r.setAttribute('aria-checked', r === el ? 'true' : 'false')); }
+function press(b){ b.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b ? 'true' : 'false')); }
+document.getElementById('app').addEventListener('submit', e => e.preventDefault());
+</script>
+</body></html>
