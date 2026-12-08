@@ -286,7 +286,7 @@ def _profile_run(tmp_db, fake, profile):
     run = make_run(tmp_db, ids, 1, fake)
     run._profile = lambda: profile
     wait_for(lambda: states(run).get(ids[0]) == "ready")
-    run.save_review(ids[0], {f"a_{ids[0]}_0": "blue"})
+    run.save_review(ids[0], {f"skip_{ids[0]}_0": "on"})  # nothing saved: each run of this helper stops the same way
     wait_for(lambda: states(run).get(ids[0]) in ("done", "error"))
     return ids[0], run
 
