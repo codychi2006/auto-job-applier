@@ -31,6 +31,9 @@
 <label>What I want to do (used for the interest score)<textarea name="interest" rows="4" placeholder="Roles, domains, kinds of problems, things you want to avoid">{{ interest }}</textarea></label>
 <label>Parallel Claude lookups (1–5; lower uses your plan more gently)<input name="parallel_lookups" value="{{ parallel_lookups }}" size="3"></label>
 <div><button class="primary">Save</button></div></form>
+<h3 id="own-chrome">Filling in your own Chrome</h3>
+<p>Chrome extension: <b>{{ 'connected' if ext_connected else 'not connected' }}</b>.
+<small>For sites that refuse the app's browser: install the extension from the app's <code>extension</code> folder (see the README), then use <b>Open in my Chrome</b> on the job.</small></p>
 {% if site_accounts %}<h3>Accounts the app created</h3>
 <table><tr><th>Site</th><th>Email</th><th>Password</th><th>Created</th></tr>
 {% for a in site_accounts %}<tr><td>{{ a.host }}</td><td>{{ a.email }}</td><td><code>{{ a.password }}</code></td><td>{{ a.created_at[:10] }}</td></tr>{% endfor %}</table>{% endif %}

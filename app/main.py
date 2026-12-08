@@ -58,6 +58,15 @@ def _iso_date(answer, month_only=False, parts=""):
 templates.env.filters["iso_date"] = _iso_date
 
 
+def _own_chrome(job) -> bool:
+    """An apply-yourself job (e.g. the site refused the app's browser) that the extension's box can fill in C's
+    own Chrome. LinkedIn and the like have their own box in the app's browser."""
+    return filler.is_manual(job) and not is_blocked(job["apply_url"] or job["url"])
+
+
+templates.env.globals["own_chrome"] = _own_chrome
+
+
 # ---- background work ----
 TASKS: dict[str, dict] = {}
 LIBRARY_DRAFTS: dict[int, list] = {}
@@ -167,9 +176,8 @@ def ext_status():
 
 
 @app.get("/ext/toolbar.js")
-def ext_toolbar(request: Request):
-    if not extbridge.from_extension(request.headers):
-        return PlainTextResponse("Only the job applier's Chrome extension may load this.", status_code=403)
+def ext_toolbar():
+    """The box's script. Holds nothing private (Chrome sends no Origin on the extension's GETs to check)."""
     return PlainTextResponse(_EXT_SHIMS + filler.toolbar_script(None), media_type="text/javascript")
 
 
@@ -605,7 +613,7 @@ def _profile(request: Request, **extra):
                 auto_submit=db.get_setting("auto_submit", "1") != "0",
                 readings=answers.readings(), question_matches=answers.question_matches(),
                 choice_matches=rules.choice_matches(), read_pages=rules.read_pages(), exceptions=rules.exceptions(),
-                field_fixes=fieldfix.field_fixes())
+                field_fixes=fieldfix.field_fixes(), ext_connected=extbridge.BRIDGE.connected())
 
 
 @app.post("/page-patterns/forget")

@@ -1,0 +1,14 @@
+<html><head><title>Apply: Software Engineer Intern | Acme Careers</title></head>
+<body>
+<h1>Software Engineer Intern</h1>
+<form id="app" onsubmit="return false">
+  <label for="fn">First name</label><input id="fn" name="first_name">
+  <label for="em">Email</label><input id="em" name="email" type="email">
+  <label for="auth">Are you legally authorized to work in the United States?</label>
+  <select id="auth"><option value="">Select an option</option><option>Yes</option><option>No</option></select>
+  <label for="why">Why do you want to work at Acme?</label><textarea id="why"></textarea>
+  <label for="cv">Resume/CV</label><input type="file" id="cv" name="resume">
+  <button id="next" type="button" onclick="document.getElementById('done').textContent = 'next clicked'">Next</button>
+  <div id="done"></div>
+</form>
+</body></html>

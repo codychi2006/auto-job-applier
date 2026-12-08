@@ -114,3 +114,14 @@ auto-appliers manage it: inside the Chrome C normally uses, with C present, clic
 ## Left to the builder
 
 Message shapes, reconnect timing, exact JS of each `RemotePage` op, how the port is configured for tests.
+
+## Changes made while building
+
+- `/ext/toolbar.js` isn't Origin-checked: Chrome sends no Origin on an extension's own GET requests, and the box's
+  script holds nothing private. The WebSocket, which carries C's answers, still checks it.
+- No `/ext/file` route: the resume's bytes go inside the one `eval` step that sets the file box, so the extension
+  only ever runs code steps.
+- Extra permissions: `webNavigation` (to see the tab pass through `/ext/open/<job>`, which a redirect never shows
+  as the tab's address) and `alarms` (to wake the extension each minute to reconnect when the app starts later).
+- **Open in my Chrome** is on the job page and in For later on the Review page (where blocked jobs land), not in
+  the Jobs table.

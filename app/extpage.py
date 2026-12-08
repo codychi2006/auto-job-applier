@@ -193,9 +193,11 @@ class RemotePage:
 
     def set_input_files(self, selector: str, files, timeout=None) -> None:
         path = Path(str(files))
-        self._send({"op": "file", "tab": self.tab, "selector": selector, "name": path.name,
-                    "mime": mimetypes.guess_type(path.name)[0] or "application/octet-stream",
-                    "b64": base64.b64encode(path.read_bytes()).decode()})
+        mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        self._run(f"const el = __ajaEl({_js(selector)}); const bin = atob({_js(base64.b64encode(path.read_bytes()).decode())}); "
+                  "const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); "
+                  f"const dt = new DataTransfer(); dt.items.add(new File([u], {_js(path.name)}, {{type: {_js(mime)}}})); "
+                  "el.files = dt.files; __ajaChanged(el); return null;")
 
     def wait_for_timeout(self, ms) -> None:
         time.sleep(ms / 1000)

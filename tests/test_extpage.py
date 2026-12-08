@@ -79,10 +79,12 @@ def test_query_selector_all_gives_indexed_elements():
 def test_set_input_files_sends_the_file_itself(tmp_path):
     f = tmp_path / "Ada Resume.pdf"
     f.write_bytes(b"%PDF-1.4 hi")
-    b = FakeBridge({"ok": True, "result": {"v": True}})
+    b = FakeBridge()
     RemotePage(b, 4).set_input_files("#resume", str(f))
-    assert b.sent == [{"op": "file", "tab": 4, "selector": "#resume", "name": "Ada Resume.pdf",
-                       "mime": "application/pdf", "b64": "JVBERi0xLjQgaGk="}]
+    (msg,) = b.sent
+    assert msg["op"] == "eval" and msg["tab"] == 4
+    for part in ('"#resume"', '"Ada Resume.pdf"', '"application/pdf"', '"JVBERi0xLjQgaGk="', "DataTransfer"):
+        assert part in msg["code"]
 
 
 def test_select_option_by_label_then_value():
