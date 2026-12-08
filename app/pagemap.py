@@ -22,9 +22,10 @@ MAP_JS = r"""
     root = forms.length && count(forms[0]) ? forms[0] : document.body;
   }
   // Ids: an element keeps its id across maps; new ones continue the numbering.
-  let next = 0;
-  document.querySelectorAll('[data-aja-id]').forEach(e => { next = Math.max(next, +e.getAttribute('data-aja-id').slice(1) + 1); });
-  const tag = el => { if (!el.hasAttribute('data-aja-id')) el.setAttribute('data-aja-id', 'c' + (next++)); return el.getAttribute('data-aja-id'); };
+  // The counter only goes up (kept on <html>), so a box the site re-drew never gets an old box's id.
+  const docEl = document.documentElement;
+  let next = +(docEl.dataset.ajaNext || 0);
+  const tag = el => { if (!el.hasAttribute('data-aja-id')) { el.setAttribute('data-aja-id', 'c' + (next++)); docEl.dataset.ajaNext = String(next); } return el.getAttribute('data-aja-id'); };
   const byIds = ids => clean((ids || '').split(' ').map(id => document.getElementById(id)).filter(Boolean).map(x => x.innerText).join(' '));
   const star = t => /\*/.test(t || '');
   const reqMark = l => !!l && (star(l.innerText) || ['::after', '::before'].some(p => /\*/.test(getComputedStyle(l, p).content || '')));
@@ -59,6 +60,9 @@ MAP_JS = r"""
     return [near(g), false];
   };
   const optText = el => clean(((el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el.closest('label') || {}).innerText || el.getAttribute('aria-label') || el.value || el.innerText);
+  const chip = el => { const box = el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id^="formField"]');
+    const items = box ? [...box.querySelectorAll('[data-automation-id=selectedItem]')] : [];
+    return items.map(x => clean(x.innerText)).filter(Boolean).join('; '); };
   const blank = /^(select( one)?|choose( one)?|please select|select\.\.\.|--.*|)$/i;
   const common = els => { let a = els[0].parentElement; while (a && !els.every(e => a.contains(e))) a = a.parentElement; return a; };
 
@@ -131,9 +135,12 @@ MAP_JS = r"""
       const on = isInput ? el.checked : el.getAttribute('aria-checked') === 'true';
       if (!label) label = optText(el);
       c = {kind: 'checkbox', options: [], state: on ? 'checked' : '', filled: on};
-    } else if (role === 'combobox' || el.getAttribute('aria-autocomplete') === 'list') {
-      const st = isInput ? clean(el.value) : (blank.test(clean(el.innerText)) ? '' : clean(el.innerText));
-      c = {kind: 'combobox', options: [], state: st, filled: !!st};
+    } else if (chip(el)) {  // Workday search box already answered: the chip is the answer, never retyped
+      c = {kind: 'combobox', options: [], state: chip(el), filled: true};
+    } else if (role === 'combobox' || el.getAttribute('aria-autocomplete') === 'list' || el.getAttribute('data-automation-id') === 'searchBox') {
+      // A typed search box can hold what was typed (an address): only filled / empty, never its text.
+      const st = isInput ? '' : (blank.test(clean(el.innerText)) ? '' : clean(el.innerText));
+      c = {kind: 'combobox', options: [], state: st, filled: isInput ? !!el.value : !!st};
     } else if (el.tagName === 'BUTTON') {
       const st = blank.test(clean(el.innerText)) ? '' : clean(el.innerText);
       c = {kind: 'listbox', options: [], state: st, filled: !!st};

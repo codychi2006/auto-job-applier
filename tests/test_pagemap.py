@@ -95,3 +95,29 @@ def test_outline_shows_notes():
     c = MapControl(id="c1", kind="text", label="Phone", options=[], required=True, state="", filled=False)
     pm = PageMap(lines=["\x00c1"], controls={"c1": c}, sig="s", cut=False)
     assert pm.outline({"c1": "rule: your Profile phone"}) == '[c1] text "Phone" empty [required] rule: your Profile phone'
+
+
+def test_ids_never_reused_after_rerender(session):
+    _open(session, "human2.html")
+    a, _ = session.page_map(1, [])
+    old = next(c.id for c in a.controls.values() if c.label == "Need sponsorship?")
+    session.call(lambda ctx: session._page(1).evaluate(
+        "() => { const s = document.getElementById('slot'); s.innerHTML = '<label for=b>If yes, explain</label><input id=b>'; }"))
+    b, _ = session.page_map(1, [])
+    new = next(c.id for c in b.controls.values() if c.label == "If yes, explain")
+    assert new != old and new not in a.controls
+
+
+def test_combobox_text_never_in_outline(session):
+    _open(session, "human2.html")
+    pm, _ = session.page_map(1, [])
+    assert "Main St" not in pm.outline()
+    addr = next(c for c in pm.controls.values() if c.label == "Address")
+    assert addr.filled and addr.state == ""
+
+
+def test_workday_chip_counts_as_filled(session):
+    _open(session, "human2.html")
+    pm, _ = session.page_map(1, [])
+    sk = next(c for c in pm.controls.values() if c.label == "Skills")
+    assert sk.filled and sk.state == "Python"

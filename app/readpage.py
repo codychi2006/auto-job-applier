@@ -10,11 +10,11 @@ from dataclasses import dataclass, field as dfield
 from typing import Literal
 
 from . import answers, db, filler, rules
-from .ai import CONTACT_KEYS
 from .answers import Lookup
 from .pagemap import field_for
 
 MAX_ROUNDS = 3
+SHARED_KEYS = ("school", "degree", "major", "grad_date", "gpa")  # Profile values Claude may see; others: key only
 
 
 @dataclass
@@ -79,7 +79,7 @@ def notes_for(plan, links: dict) -> dict:
             continue
         k = profile_key(f.label) or "detail"
         val = plan.known.get(f.selector, "")
-        notes[cid] = f"rule: your Profile {k}" + ("" if k in CONTACT_KEYS else f' "{val}"')
+        notes[cid] = f"rule: your Profile {k}" + (f' "{val}"' if k in SHARED_KEYS else "")
     for q in plan.questions:
         cid = links.get(q.field.selector)
         if not cid:
@@ -122,16 +122,19 @@ def _value(it, c, profile) -> str | None:
     return v
 
 
-def _apply(q, value, source, note) -> None:
+def _apply(q, value, source, note, trusted: bool) -> None:
     lk = q.lookup or Lookup(None, "short", None, False)
-    guess = source in ("guess", "resume", "rule")  # "rule" with no rule behind it: Claude's own answer
+    guess = not trusted
     q.lookup = dataclasses.replace(lk, answer=value, auto=not guess)
     if guess:
         q.guess_note = note or "Claude's guess"
 
 
-def merge(plan, read, pm, links: dict, profile: dict, host: str) -> Merge:
-    """Merge Claude's read into plan (in place). links: scanned field selector -> map control id."""
+def merge(plan, read, pm, links: dict, profile: dict, host: str, saved=()) -> Merge:
+    """Merge Claude's read into plan (in place). links: scanned field selector -> map control id. saved: your saved
+    short answers. Only a Profile detail named by key, or one of your saved answers, is trusted; anything else
+    Claude answers is its guess."""
+    saved = {(a or "").strip().lower() for a in saved or ()}
     out = Merge()
     by_id = {}
     for q in plan.questions:
@@ -169,8 +172,7 @@ def merge(plan, read, pm, links: dict, profile: dict, host: str) -> Merge:
                 plan.questions.append(nq)
             continue
         if where == "already" or (where is None and c.filled) or c.kind == "file":
-            out.refused.append(it.question)  # never type over what the site filled, never upload
-            continue
+            continue  # never type over what the site filled, never upload: left as it is, quietly
         if it.source == "essay":
             if where == "q":
                 obj.draft = True
@@ -193,7 +195,9 @@ def merge(plan, read, pm, links: dict, profile: dict, host: str) -> Merge:
             q.ask = it.question if it.question != c.label else ""
             plan.questions.append(q)
             out.new.append(q)
-        _apply(q, value, it.source, it.note)
+        trusted = (it.source == "profile" and bool(it.profile_key)) or \
+            (it.source == "saved" and value.strip().lower() in saved)
+        _apply(q, value, it.source, it.note, trusted)
         if q.guess_note:
             out.guesses += 1
     for d in read.disagree:

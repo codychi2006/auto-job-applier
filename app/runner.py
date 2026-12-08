@@ -1069,7 +1069,7 @@ class Run:
         except Exception as e:
             trace.log("page.read", job=job_id, error=str(e)[:200])
             return None
-        merge = readpage.merge(plan, got, pm, links, profile, slot.host)
+        merge = readpage.merge(plan, got, pm, links, profile, slot.host, saved=[a for _, a in saved])
         self._draft_essays(slot, plan, job)
         for q in merge.new:
             if q.no_memory or q.not_question or not hasattr(session, "locate_question"):
@@ -1093,11 +1093,14 @@ class Run:
                   cut=pm.cut)
         return merge
 
+    def _has_followups(self, slot) -> bool:
+        return slot.read_pm is not None and self._reads_page() and hasattr(self._session(), "fill_more")
+
     def _followups(self, slot) -> list:
         """Questions that appeared after filling ("If yes, explain"): read and filled, up to MAX_ROUNDS rounds.
         If they keep coming after that, the page waits for C. Returns what couldn't be filled."""
         session, plan = self._session(), slot.plan
-        if slot.read_pm is None or not self._reads_page() or not hasattr(session, "fill_more"):
+        if not self._has_followups(slot):
             return []
         seen, problems = set(slot.read_pm.controls), []
         for rnd in range(1, readpage.MAX_ROUNDS + 2):
@@ -1121,7 +1124,7 @@ class Run:
             values = {k: v for k, v in filler.prefill_values(plan).items() if k not in before}
             if values:
                 try:
-                    problems += list(session.fill_more(slot.job_id, plan, values) or [])
+                    problems += list(session.fill_more(slot.job_id, dataclasses.replace(plan, known={}), values) or [])
                     slot.prefilled.update(values)
                 except Exception as e:
                     problems.append(f"Couldn't fill the questions that appeared after filling: {e}")
@@ -1325,10 +1328,24 @@ class Run:
             self._forget_exceptions(slot, [q for q in slot.plan.questions
                                            if any(f"“{q.field.label}”" in p for p in slot.problems)])
             slot.prefilled = {}  # follow-up rounds add what they type; this page's prefill joins it below
-            slot.problems += self._followups(slot)
         except Exception as e:
             trace.log("prefill.failed", job=job_id, error=str(e))
             return self._fail(slot, str(e))
+        if self._has_followups(slot):  # Claude reads again off the browser worker, so other jobs keep moving
+            self._pool.submit(self._followups_then_ready, slot, values)
+            return
+        self._prefill_done(slot, values)
+
+    def _followups_then_ready(self, slot, values):
+        try:
+            slot.problems += self._followups(slot)
+        except Exception as e:
+            trace.log("prefill.failed", job=slot.job_id, error=str(e))
+            return self._fail(slot, str(e))
+        self._prefill_done(slot, values)
+
+    def _prefill_done(self, slot, values):
+        job_id = slot.job_id
         trace.log("prefill", job=job_id, problems=slot.problems[:5], auto_continue=self._can_continue(slot))
         plan = slot.plan
         resume_only = (plan.resume_selector and not plan.questions and not plan.known and not slot.problems

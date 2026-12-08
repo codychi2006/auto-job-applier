@@ -68,19 +68,21 @@ def _run(tmp_db, fake, interpret=lambda *a: ("", ""), profile=None):
     def next_job(exclude):
         return None if ids[0] in exclude else tmp_db.get_job(ids[0])
     runner.close()
-    run = runner.start_run(1, next_job, no_ai, profile=lambda: profile or {}, resume_path=lambda: None,
+    prof = {**{f"k{i}": f"v{i}" for i in range(3, 7)}, **(profile or {})}  # what _fill(i) names by key
+    run = runner.start_run(1, next_job, no_ai, profile=lambda: prof, resume_path=lambda: None,
                            session=lambda: fake, interpret=interpret)
     wait_for(lambda: states(run).get(ids[0]) in ("ready", "done", "error"))
     return ids[0], run
 
 
-def sponsor(value="No", source="profile"):
+def sponsor(value="No", source="saved"):
     return ReadItem(question="Will you need sponsorship?", controls=["c2"], do="press", value=value, source=source,
                     note="assumed" if source == "guess" else "")
 
 
 @pytest.fixture(autouse=True)
-def _cleanup():
+def _cleanup(tmp_db):
+    answers.record("Do you need visa sponsorship?", "radio", "No", "new", None)  # what sponsor() claims as saved
     yield
     runner.close()
 
@@ -226,7 +228,7 @@ def _c(i):
 
 def _fill(i):
     return PageRead(items=[ReadItem(question=f"Follow-up {i}", controls=[f"c{i}"], do="type", value=f"v{i}",
-                                    source="profile")], disagree=[])
+                                    source="profile", profile_key=f"k{i}")], disagree=[])
 
 
 def test_followup_question_filled(tmp_db, monkeypatch):
@@ -261,3 +263,23 @@ def test_followup_values_count_as_prefilled(tmp_db, monkeypatch):
     wait_for(lambda: states(run)[jid] == "ready")
     assert run.slot(jid).prefilled.get('[data-aja-id="c3"]') == "v3"
     assert run.slot(jid).prefilled.get('[data-aja-id="c2"]') == "No"
+
+
+
+def test_followups_run_off_the_browser_worker_and_skip_profile(tmp_db, monkeypatch):
+    import threading
+    _claude(monkeypatch, [PageRead(items=[sponsor()], disagree=[]), _fill(3)])
+    first = Field("#f", "First name", "text", required=True)
+
+    class Watch(Mapped):
+        def prefill_job(self, job_id, plan, values, resume_path):
+            self.worker = threading.current_thread()
+            super().prefill_job(job_id, plan, values, resume_path)
+
+        def fill_more(self, job_id, plan, values):
+            self.more_thread, self.more_known = threading.current_thread(), dict(plan.known)
+            return super().fill_more(job_id, plan, values)
+    fake = Watch(fields=[COLOR, first], grow=[_c(3)])
+    jid, run = _run(tmp_db, fake, profile={"first_name": "Ann"})
+    wait_for(lambda: fake.more and states(run)[jid] == "ready")
+    assert fake.more_thread is not fake.worker and fake.more_known == {}

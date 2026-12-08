@@ -33,8 +33,8 @@ def q_on(sel, label="Q", answer=None, auto=False, ftype="text", options=(), refs
 
 def test_new_control_becomes_question(tmp_db):
     plan = FillPlan()
-    m = readpage.merge(plan, read(item("c1", "No", "profile", do="press")),
-                       pm_of(ctrl("c1", "radio_group", "Sponsorship?", ["Yes", "No"])), {}, {}, HOST)
+    m = readpage.merge(plan, read(item("c1", "No", "saved", do="press")),
+                       pm_of(ctrl("c1", "radio_group", "Sponsorship?", ["Yes", "No"])), {}, {}, HOST, saved={"No"})
     q = plan.questions[0]
     assert q.from_read and q.field.selector == '[data-aja-id="c1"]' and q.lookup.answer == "No" and q.lookup.auto
     assert m.new == [q]
@@ -91,9 +91,9 @@ def test_filled_box_not_overwritten(tmp_db):
     plan = FillPlan()
     plan.already.append(Field(selector="#x", label="Q", field_type="text", value="parsed"))
     m = readpage.merge(plan, read(item("c1", "other")), pm_of(ctrl("c1", filled=True)), {"#x": "c1"}, {}, HOST)
-    assert plan.questions == [] and m.refused
+    assert plan.questions == [] and m.refused == []  # left alone quietly: not a question for you
     m = readpage.merge(plan, read(item("c2", "other")), pm_of(ctrl("c2", filled=True)), {}, {}, HOST)
-    assert plan.questions == [] and m.refused
+    assert plan.questions == [] and m.refused == []
 
 
 def test_rule_wins_without_disagree(tmp_db):
@@ -204,3 +204,27 @@ def test_refs_for_question_match_and_saved(tmp_db):
     other.lookup = Lookup(a, "short", "Yes", False)
     assert [r.kind for r in readpage.refs_for(exact)] == ["saved_answer"]
     assert [r.kind for r in readpage.refs_for(other)] == ["saved_answer", "question_match"]
+
+
+def test_profile_claim_without_key_is_a_guess(tmp_db):
+    plan = FillPlan()
+    readpage.merge(plan, read(item("c1", "No", "profile")), pm_of(ctrl("c1")), {}, {}, HOST)
+    assert not plan.questions[0].lookup.auto and plan.questions[0].guess_note
+
+
+def test_saved_claim_trusted_only_when_it_is_a_saved_answer(tmp_db):
+    plan = FillPlan()
+    readpage.merge(plan, read(item("c1", "Yes", "saved"), item("c2", "Maybe", "saved")),
+                   pm_of(ctrl("c1"), ctrl("c2")), {}, {}, HOST, saved={"Yes"})
+    a, b = plan.questions
+    assert a.lookup.auto and not a.guess_note
+    assert not b.lookup.auto and b.guess_note
+
+
+def test_notes_never_show_name_or_address(tmp_db):
+    plan = FillPlan()
+    for sel, label, val in (("#n", "Full name", "Jane Doe"), ("#c", "City", "Springfield")):
+        plan.known[sel] = val
+        plan.known_fields.append(Field(selector=sel, label=label, field_type="text"))
+    notes = readpage.notes_for(plan, {"#n": "c1", "#c": "c2"})
+    assert "Jane Doe" not in notes["c1"] and "Springfield" not in notes["c2"]
