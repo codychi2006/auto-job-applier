@@ -1,0 +1,27 @@
+<html><head><title>Software Engineer Intern | Acme | LinkedIn</title></head>
+<body>
+<h1>Software Engineer Intern</h1>
+<div class="job-details-jobs-unified-top-card__company-name">Acme</div>
+<div id="job-details"><p>Build things with Python.</p></div>
+<div role="dialog" aria-label="Apply to Acme">
+  <div id="step">
+    <label for="fn">First name</label><input id="fn">
+    <div class="q">
+      <p>Will you need visa sponsorship?</p>
+      <div role="radiogroup" id="spons">
+        <div role="radio" aria-checked="false" tabindex="0" onclick="pick(this)">Yes</div>
+        <div role="radio" aria-checked="false" tabindex="0" onclick="pick(this)">No</div>
+      </div>
+    </div>
+    <div id="more"></div>
+  </div>
+  <button id="next" type="button">Next</button>
+</div>
+<script>
+function pick(el){
+  el.parentElement.querySelectorAll('[role=radio]').forEach(r => r.setAttribute('aria-checked', r === el ? 'true' : 'false'));
+  if (el.textContent.trim() === 'Yes' && !document.getElementById('why'))
+    document.getElementById('more').innerHTML = '<label for="why">Which visa do you need?</label><input id="why">';
+}
+</script>
+</body></html>
