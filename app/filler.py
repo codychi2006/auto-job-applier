@@ -741,6 +741,24 @@ def _fill_date(page, f: Field, value: str) -> None:
         type_into(page, f'[data-aja-dp="{i}"]', text[p])
 
 
+def _trace(event, **data):
+    from . import trace
+    trace.log(event, **data)
+
+
+def _trace_url(url):
+    from . import trace
+    return trace.clean_url(url)
+
+
+def _page_url(page) -> str:
+    """The tab's address for the log; never raises (the log must not change what the app does)."""
+    try:
+        return _trace_url(page.url)
+    except Exception:
+        return ""
+
+
 def scan_form(page, root: str | None = None) -> list[Field]:
     from .sections import tag_sections
     tag_sections(page)
@@ -755,6 +773,7 @@ def scan_form_anywhere(page) -> list[Field]:
     for frame in page.frames[1:]:
         try:
             if frame.url.startswith(("http", "file")) and frame.evaluate(SCAN_JS):
+                _trace("goto.iframe", url=_trace_url(frame.url), page=_page_url(page))
                 page.goto(frame.url, wait_until="domcontentloaded")
                 page.wait_for_timeout(500)
                 return scan_form(page)
@@ -834,9 +853,11 @@ def _click_apply(page, cands: list[dict], tried: set):
         href = c.get("href") or ""
         try:
             if href.startswith(("http", "file")) and href.split("#")[0] != page.url.split("#")[0]:
+                _trace("goto.apply_link", text=c["text"], url=_trace_url(href))
                 page.goto(href, wait_until="domcontentloaded")  # same tab, even for target=_blank links
                 return page
             before = list(page.context.pages)
+            _trace("click.apply", text=c["text"], page=_page_url(page))
             page.click('[data-aja-apply="%d"]' % c["i"], timeout=5000)
             page.wait_for_timeout(1500)
             new = [p for p in page.context.pages if p not in before]
@@ -1072,6 +1093,7 @@ def next_page(page, wait_ms: int = 20000, hops: int = 3):
     Between steps Workday clears the page and shows only a spinner, then draws the footer before the questions.
     Neither of those is the next page: wait for its questions (or the Submit-only page) before deciding."""
     info = _next_info(page)
+    _trace("next_page.buttons", page=_page_url(page), info=info)
     if info is None:
         return "unknown", page, []
     if not info["next"]:
@@ -1345,6 +1367,7 @@ def run_steps(page, steps, resume_path=None, wait_ms: int = 5000):
     for what it brings (following a new tab) but never presses Next on its own. Raises ValueError for anything
     unsafe or a target that isn't on the page. Returns the page (a click may open a new tab)."""
     for do, target, value in steps:
+        _trace("step", do=do, target=target, page=_page_url(page))
         if do == "click":
             if is_final_text(target):
                 raise ValueError(f"Won't press “{target}”: only you submit applications.")
@@ -1353,7 +1376,8 @@ def run_steps(page, steps, resume_path=None, wait_ms: int = 5000):
             before = _page_sig(page, scan_form_anywhere(page))
             pages_before = list(page.context.pages)
             page.click('[data-aja-act="1"]', force=True, timeout=5000)
-            _, page, _ = _after_click(page, before, pages_before, wait_ms)
+            got, page, _ = _after_click(page, before, pages_before, wait_ms)
+            _trace("step.click_result", target=target, result=got, page=_page_url(page))
         elif do == "tick":
             fill_by_label(page, [(target, TICK)])
         elif do == "upload_resume":
@@ -2004,6 +2028,8 @@ class BrowserSession:
                     return fields
             if page is None or page.is_closed():
                 page = self._pages[job["id"]] = ctx.new_page()
+            _trace("goto.job", job=job["id"], url=_trace_url(url), cont=cont,
+                   was=_page_url(page) if page is not None else "")
             page.goto(url, wait_until="domcontentloaded")
             if is_blocked(page.url):  # redirected to a site that forbids automation
                 return None

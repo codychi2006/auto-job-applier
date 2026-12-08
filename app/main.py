@@ -9,11 +9,11 @@ from pathlib import Path
 import docx
 from starlette.concurrency import run_in_threadpool
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, answers, classify, db, fieldfix, filler, finder, onsite, prescore, rules, runner
+from . import ai, answers, classify, db, fieldfix, filler, finder, onsite, prescore, rules, runner, trace
 from .resume import ResumeError, extract_text
 from .sources import ats, careers_page
 from .sources.base import PoliteClient, is_blocked, make_job
@@ -415,6 +415,14 @@ def _cover_file(job_id: int) -> Path | None:
 def _later_jobs():
     return [j for j in db.list_jobs(limit=5000)
             if j["prep_error"] or (j["apply_mode"] == "manual" and j["status"] in ("new", "saved"))]
+
+
+@app.get("/trace.log")
+def trace_log():
+    """The page-decision log, to send in when a run gets stuck (no typed values, no query strings)."""
+    p = trace.path()
+    text = p.read_text(encoding="utf-8") if p.exists() else ""
+    return PlainTextResponse(text, headers={"Content-Disposition": 'attachment; filename="trace.log"'})
 
 
 @app.get("/run/state")
