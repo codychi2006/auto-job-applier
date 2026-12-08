@@ -331,7 +331,8 @@ def test_after_told_steps_reach_a_sign_in_page_the_app_carries_on_by_itself(tmp_
 
     def act(job_id, action, button=None, fills=(), on_create=None):
         acts.append(action)
-        return "next", [COLOR]  # signed in: the questions come
+        fake.snap = dict(FORM_SNAP)  # signed in: the questions come
+        return "next", [COLOR]
     fake.act_on_page = act
 
     def to_sign_in(job_id, steps, resume_path=None):  # landed on the sign-in page

@@ -835,7 +835,9 @@ class Run:
         email = filler.account_email()
         safe = fills_ok and (
             (action == "click" and button in (snap.get("buttons") or []) and not filler.is_final_text(button))
-            or (action == "sign_in" and bool(filler.known_passwords(host)))
+            # signing in needs a password box on the page: on a sign-in choice page ("Sign in with email") it
+            # does nothing, and the page would be prepared again and again
+            or (action == "sign_in" and "password" in types.values() and bool(filler.known_passwords(host)))
             or (action == "create_account" and bool(email)))
         if not safe:
             trace.log("assist.unsafe", job=job_id, fp=fp, action=action, button=button, remembered=bool(known))
@@ -850,8 +852,11 @@ class Run:
                 job_id, "create_account", on_create=lambda pw: filler.remember_account(host, email, pw, job_id))
         else:
             outcome, fields = session.act_on_page(job_id, "sign_in")
+        moved = outcome != "stuck" and self._moved(job_id, fp)
         trace.log("assist.acted", job=job_id, fp=fp, action=action, button=button, outcome=outcome,
-                  fields=trace.fields(fields), remembered=bool(known))
+                  fields=trace.fields(fields), remembered=bool(known), moved=moved)
+        if outcome != "stuck" and not moved:  # "worked" but the tab still shows this page: not a new page
+            outcome = "stuck"
         if outcome == "stuck":  # it didn't move the page: don't trust this answer again
             if known:
                 db.forget_page_pattern(host, fp)

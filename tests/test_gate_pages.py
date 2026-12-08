@@ -35,6 +35,7 @@ class Gate(FakeSession):
 
     def act_on_page(self, job_id, action, button=None, fills=(), on_create=None):
         self.done.append((action, button, list(fills)))
+        self.snap = dict(GATE, headings=["Application questions"], buttons=["Next"], inputs=[["Favorite color", "text"]])
         return "next", [COLOR]
 
     def watch_page(self, job_id):

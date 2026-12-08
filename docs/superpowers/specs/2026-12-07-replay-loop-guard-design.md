@@ -32,3 +32,18 @@ page.
 Fix: when the saved steps take the tab off the page, `_plan` carries on from where they went
 (`_after(_resolve(outcome))`, as right after telling Claude). When the steps change nothing, the page is prepared as
 it is. Either way the steps run once per job and page, so a page that comes back isn't replayed again.
+
+## Follow-up 2: what C's page log showed (2026-12-08)
+The page log from a real OCLC run (Workday) showed the actual loop; neither earlier guess was it:
+- OCLC's sign-in choice page (`/apply/autofillWithResume`: "Sign in with Apple / Google / email", a "Choose one"
+  list and a privacy confirm drawn as a button) is read as a question page, prepared, and auto-continued. Next finds
+  no Next button, so the page goes to `_assist`.
+- The rule remembered for that page was **"sign in"**, not C's told steps. Signing in does nothing on a page without
+  a password box (`filler.sign_in` stops at once), yet `act_on_page` reported "next" because the page still had
+  boxes. `_after` then counted the same page as page 2, 3, 4 ... and prepared it again each time.
+
+Fix:
+- "sign in" is only safe on a page that shows a password box (remembered or Claude's). Otherwise the rule is
+  forgotten and the app stops for C.
+- Any remembered or Claude step that "worked" but left the tab on the same page counts as stuck (rule forgotten).
+- Claude is told that "sign in" needs a password box, and to click the email option on a page of sign-in choices.
