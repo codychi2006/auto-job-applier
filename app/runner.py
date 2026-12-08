@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
-from . import ai, answers, db, fieldfix, filler, readpage, rules, trace
+from . import ai, answers, db, fieldfix, filler, mailcodes, readpage, rules, trace
 from .pagemap import field_for
 from .ai_models import MissedQuestion
 from .sections import entries_for, skills_for, websites_for
@@ -160,9 +160,14 @@ NOT_SUBMITTED = "Not submitted by the app because this was new this time: "
 FINAL_PAGE = ("That was the last page before Submit. Check every page in the tab and press the site's Submit "
               "button yourself.")
 MISSED_NOTE = "Before you press Submit, answer these in the tab (the app couldn't find them): "
+NO_EMAIL_CODE = ("Couldn't find the code in your email within 2 minutes. Type it in the browser tab and press "
+                 "Continue.")
+NO_EMAIL_LINK = ("Couldn't find the verification email within 2 minutes. Open its link yourself (in the app's "
+                 "browser), then press Continue.")
+EMAIL_TROUBLE = "Couldn't read your email for this step ({}). Do it in the browser tab and press Continue."
 IN_PROGRESS = ("opening", "looking up", "prefilling", "ready", "filling", "next page", "captcha",
-               "following your instruction")
-PREPARING = ("opening", "looking up", "prefilling", "next page")
+               "following your instruction", "checking email")
+PREPARING = ("opening", "looking up", "prefilling", "next page", "checking email")
 FINISHED = ("done", "manual", "error", "dropped")
 FAILED = ("manual", "error")
 
@@ -214,6 +219,8 @@ class Slot:
     read: object = None                              # readpage.Merge of Claude's last read of this page
     read_pm: object = None                           # the page map that read was made from
     read_cut: bool = False                           # Claude couldn't read the whole page (or follow-ups kept coming)
+    seen_at: dict = dfield(default_factory=dict)     # page fingerprint -> when this job first reached it (email codes)
+    mail_note: str | None = None                     # why reading the emailed code / link didn't work, for the pause
 
     def __post_init__(self):
         self.extras = _EXTRAS.setdefault(self.job_id, self.extras)  # kept across Continue / Try again
@@ -641,6 +648,9 @@ class Run:
                 return self._pause(slot, NO_FORM + (f" Claude thinks this is: {note}" if note else ""), "open")
             return self._pause(slot, NO_FORM, "open")
         if filler.needs_sign_in(fields):
+            got = self._verify_email(slot) if filler.account_email() else None
+            if got is not None:
+                return self._after(slot, *got, None, resume="open", new_page=False)
             return self._pause(slot, SIGN_IN_FAILED if filler.account_email() else SIGN_IN, "open")
         if filler.is_gate(fields):  # e.g. a sign-in choice page with a privacy box: not questions
             return self._after(slot, *self._resolve(slot.job_id, "unknown", []), resume="open", new_page=False)
@@ -728,6 +738,8 @@ class Run:
             return self._pause(slot, got, resume)
         if outcome == "unknown":
             msg = UNEXPECTED_PAGE + (f" Claude thinks this is: {note}" if note else "")
+            if slot.mail_note:
+                msg, slot.mail_note = slot.mail_note, None
             if self._pause(slot, msg, resume, fail=False):
                 return
             self._watch(job_id)
@@ -740,6 +752,9 @@ class Run:
             return
         if outcome == "next":
             if filler.needs_sign_in(fields):
+                got = self._verify_email(slot)
+                if got is not None:
+                    return self._after(slot, *got, None, resume=resume, new_page=new_page)
                 return self._fail(slot, SIGN_IN_FAILED)
             with self._cond:
                 if new_page:
@@ -913,6 +928,8 @@ class Run:
         known = db.page_pattern(host, fp)
         told = bool(known and known["action"] == "steps")
         slot_ = self.slot(job_id)
+        if slot_ is not None:
+            slot_.seen_at.setdefault(fp, time.time())
         trace.log("assist.page", job=job_id, fp=fp, page=trace.page(snap), rule=known["action"] if known else None,
                   done_before=bool(slot_ and ("assist", fp) in slot_.replayed))
         if told:  # C told Claude what to do here before: do it again, once per job and page
@@ -956,10 +973,14 @@ class Run:
             self._novel("handled a page it hadn't seen", self.slot(job_id))
             trace.log("assist.claude", job=job_id, fp=fp, kind=kind, action=action, button=button, note=note)
             fills = [(f.input, filler.TICK if f.profile_key == "check" else f.profile_key) for f in v.fills]
+            if action == "enter_code" and v.code_input:
+                fills = [f for f in fills if f[1] != mailcodes.CODE_KEY] + [(v.code_input, mailcodes.CODE_KEY)]
         if action == "create_account" and filler.has_account(host):
             action = "sign_in"  # never a second account: it would lose the first password
         types = {label: t for label, t in snap.get("inputs") or []}
-        values = [(label, filler.TICK if key == filler.TICK else profile.get(key, "")) for label, key in fills]
+        code_box = next((label for label, key in fills if key == mailcodes.CODE_KEY), None)
+        values = [(label, filler.TICK if key == filler.TICK else profile.get(key, "")) for label, key in fills
+                  if key != mailcodes.CODE_KEY]
         fills_ok = all(label in types and value and ((value == filler.TICK) == (types[label] == "checkbox"))
                        and types[label] != "password" for label, value in values)
         email = filler.account_email()
@@ -968,13 +989,28 @@ class Run:
             # signing in needs a password box on the page: on a sign-in choice page ("Sign in with email") it
             # does nothing, and the page would be prepared again and again
             or (action == "sign_in" and "password" in types.values() and bool(filler.known_passwords(host)))
-            or (action == "create_account" and bool(email)))
+            or (action == "create_account" and bool(email))
+            or (action == "enter_code" and bool(code_box) and types.get(code_box) not in (None, "password")
+                and button in (snap.get("buttons") or []) and not filler.is_final_text(button))
+            or (action == "open_link" and hasattr(session, "open_link")))
+        if safe and action in ("enter_code", "open_link") and not mailcodes.configured():
+            trace.log("assist.no_email_setup", job=job_id, fp=fp, action=action)
+            return "unknown", [], note, False  # set up on the Profile page; until then C does it
         if not safe:
             trace.log("assist.unsafe", job=job_id, fp=fp, action=action, button=button, remembered=bool(known))
             if known:
                 db.forget_page_pattern(host, fp)
             return "unknown", [], note, False
-        if action == "click":
+        if action in ("enter_code", "open_link"):
+            since = slot_.seen_at.get(fp, time.time()) if slot_ is not None else time.time()
+            got = self._from_email(slot_, host, since, "code" if action == "enter_code" else "link")
+            if got is None:
+                return "unknown", [], note, False
+            if action == "enter_code":
+                outcome, fields = session.act_on_page(job_id, "click", button, fills=values + [(code_box, got)])
+            else:
+                outcome, fields = session.open_link(job_id, got)
+        elif action == "click":
             outcome, fields = session.act_on_page(job_id, "click", button, fills=values) if values else \
                 session.act_on_page(job_id, "click", button)
         elif action == "create_account":
@@ -987,6 +1023,10 @@ class Run:
                   fields=trace.fields(fields), remembered=bool(known), moved=moved)
         if outcome != "stuck" and not moved:  # "worked" but the tab still shows this page: not a new page
             outcome = "stuck"
+        if outcome == "stuck" and action in ("sign_in", "create_account") and slot_ is not None:
+            got = self._verify_email(slot_)  # e.g. Workday won't sign in until the new account's email is verified
+            if got is not None:
+                outcome, fields = got
         if outcome == "stuck":  # it didn't move the page: don't trust this answer again
             if known:
                 db.forget_page_pattern(host, fp)
@@ -996,6 +1036,64 @@ class Run:
         elif not told:  # never write over what C told Claude for this page
             db.save_page_pattern(host, fp, kind, action, button, note, fills=[list(f) for f in fills])
         return outcome, fields, None, True
+
+    def _from_email(self, slot, host, since, want) -> str | None:
+        """The code or link the site emailed (read from Gmail, waiting up to 2 minutes), or None with slot.mail_note
+        saying why. Never logs the code or the link."""
+        prev = slot.state if slot is not None else None
+        if slot is not None:
+            with self._cond:
+                slot.state = "checking email"
+                self._cond.notify_all()
+        try:
+            found = mailcodes.fetch(host, since, want=want)
+            trouble = None
+        except mailcodes.MailError as e:
+            found, trouble = None, str(e)
+        except Exception as e:
+            found, trouble = None, type(e).__name__
+        finally:
+            if slot is not None:
+                with self._cond:
+                    if slot.state == "checking email":
+                        slot.state = prev
+                    self._cond.notify_all()
+        value = found and (found.code if want == "code" else found.link)
+        trace.log("mail.fetch", job=slot.job_id if slot else None, want=want, found=bool(value),
+                  sender=found.sender if found else None, trouble=trouble)
+        if not value and slot is not None:
+            slot.mail_note = EMAIL_TROUBLE.format(trouble) if trouble else (
+                NO_EMAIL_CODE if want == "code" else NO_EMAIL_LINK)
+        return value or None
+
+    def _verify_email(self, slot):
+        """Sign-in didn't let the app in, which often means the new account's email isn't verified yet: open the
+        site's verification link from Gmail, then sign in again. (outcome, fields) when that got past the sign-in,
+        else None (C is asked, as before)."""
+        session = self._session()
+        host = self._page_host(slot.job_id)
+        if not (mailcodes.configured() and host and filler.has_account(host) and hasattr(session, "open_link")):
+            return None
+        acct = db.site_account(host) or {}
+        try:
+            from datetime import datetime
+            since = datetime.fromisoformat(acct.get("created_at") or "").timestamp()
+        except ValueError:
+            since = time.time() - 600
+        link = self._from_email(slot, host, since, "link")
+        slot.mail_note = None  # a missing link falls back to the usual sign-in message
+        if not link:
+            return None
+        try:
+            session.open_link(slot.job_id, link)
+            outcome, fields = session.act_on_page(slot.job_id, "sign_in")
+        except Exception as e:
+            trace.log("mail.verify_failed", job=slot.job_id, error=type(e).__name__)
+            return None
+        trace.log("mail.verify", job=slot.job_id, outcome=outcome)
+        if outcome == "stuck" or (outcome == "next" and filler.needs_sign_in(fields)):
+            return None
+        return outcome, fields
 
     def _moved(self, job_id, fp) -> bool:
         """Whether the tab shows a different page than the one with fingerprint fp."""

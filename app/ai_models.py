@@ -130,10 +130,11 @@ class PageVerdict(BaseModel):
     """What an application page the app doesn't recognize is, and what to do on it."""
     kind: Literal["sign_in", "create_account", "email_step", "continue", "verification", "confirmation", "error",
                   "other"]
-    action: Literal["click", "sign_in", "create_account", "ask"]
+    action: Literal["click", "sign_in", "create_account", "enter_code", "open_link", "ask"]
     button: str | None = None
     note: str
     fills: list[PageFill] = []
+    code_input: str | None = None  # enter_code: the box the emailed code goes in
 
 
 class MissedQuestion(BaseModel):

@@ -1,0 +1,11 @@
+<html><body>
+<div id="wait"><h1>Check your email</h1><p>We sent you a link. Click it to verify your email.</p><button>Resend</button></div>
+<form id="form" style="display:none"><h1>Application</h1>
+<label for="why">Why do you want to work here?</label><textarea id="why" required></textarea>
+<button type="button">Next</button></form>
+<script>
+if (sessionStorage.getItem('seen')) { document.getElementById('wait').style.display = 'none';
+  document.getElementById('form').style.display = ''; }
+sessionStorage.setItem('seen', '1');
+</script>
+</body></html>

@@ -415,8 +415,11 @@ PAGE_INSTRUCTIONS = (
     "password box; on a page that only offers ways to sign in (e.g. 'Sign in with Google', 'Sign in with email'), "
     "'click' the email option instead, which opens the sign-in form; 'create_account' "
     "for a page that asks to create an account (the app makes the password itself and saves it). Never put anything "
-    "in password boxes yourself. Choose 'ask' only when the candidate must act: an email or phone verification code, "
-    "a CAPTCHA, an error the site shows, or a required box no Profile key fits. Never choose a button that submits, "
+    "in password boxes yourself. For a page asking for a code that was emailed to the candidate, choose "
+    "'enter_code': code_input is the exact label of the code box from Inputs and button the button that sends it; the "
+    "app reads the code from the candidate's email. For a page saying a verification link was emailed (click the link "
+    "in the email to go on), choose 'open_link'; the app opens the link from the email. Choose 'ask' only when the "
+    "candidate must act: a phone (text message) code, a CAPTCHA, an error the site shows, or a required box no Profile key fits. Never choose a button that submits, "
     "applies, sends, finishes or completes the application. note: one short line describing the page.")
 
 
