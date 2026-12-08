@@ -34,3 +34,8 @@ def test_two_submit_buttons_presses_nothing(page):
     page.goto((FORMS / "submit_two.html").as_uri())
     assert filler.submit_application(page, wait_ms=1000) == "no_button"
     assert page.evaluate("window.presses || 0") == 0
+
+
+def test_thank_you_already_on_the_form_is_not_a_confirmation(page):
+    page.goto((FORMS / "submit_interest.html").as_uri())
+    assert filler.submit_application(page, wait_ms=1500) == "unconfirmed"

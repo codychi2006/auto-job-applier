@@ -1179,6 +1179,11 @@ def submit_application(page, wait_ms: int = 20000) -> str:
         return "no_button"
     if count != 1:
         return "no_button"
+    body = "() => document.body ? document.body.innerText : ''"
+    try:  # "Thank you for your interest" on the form itself must not count as a confirmation
+        seen = len(CONFIRMED.findall(page.evaluate(body) or ""))
+    except Exception:
+        seen = 0
     try:
         page.click('[data-aja-submit="1"]', timeout=5000)
     except Exception:
@@ -1188,10 +1193,10 @@ def submit_application(page, wait_ms: int = 20000) -> str:
         page.wait_for_timeout(500)
         waited += 500
         try:
-            text = page.evaluate("() => document.body ? document.body.innerText : ''")
+            text = page.evaluate(body)
         except Exception:  # navigating to the confirmation page
             continue
-        if CONFIRMED.search(text or ""):
+        if len(CONFIRMED.findall(text or "")) > seen:
             return "submitted"
     return "unconfirmed"
 
