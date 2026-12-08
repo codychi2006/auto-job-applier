@@ -50,9 +50,9 @@
 {% for m in choice_matches %}<tr><td>{{ m.question }}</td><td>{{ m.norm_answer }}</td><td>{% if m.choice %}{{ m.choice }}{% else %}<i>none fits (you pick)</i>{% endif %}</td><td>{{ m.uses }}</td>
 <td><form method="post" action="/learned/forget-choice"><input type="hidden" name="norm_answer" value="{{ m.norm_answer }}"><input type="hidden" name="options_sig" value="{{ m.options_sig }}"><input type="hidden" name="strict" value="{{ m.strict }}"><button>Forget</button></form></td></tr>{% endfor %}</table>{% endif %}
 {% if field_fixes %}<h4>How it fills odd fields</h4>
-<p><small>Fields that didn't take a value typed the usual way, and the fix that worked on that site.</small></p>
+<p><small>Fields that didn't take a value typed the usual way, or that the site flagged, and the fix that worked on that site.</small></p>
 <table><tr><th>Site</th><th>Field</th><th>Fix</th><th>Used</th><th></th></tr>
-{% for x in field_fixes %}<tr><td>{{ x.host }}</td><td>{{ x.label_norm }}</td><td>{% if x.fix.fix == 'format' %}types the date as {{ x.fix.pattern }}{% elif x.fix.fix == 'type_keys' %}types it key by key{% elif x.fix.fix == 'type_enter' %}types it, then presses Enter{% elif x.fix.fix == 'type_pick_first' %}types {% if x.fix.text %}“{{ x.fix.text }}”{% else %}it{% endif %}, then picks the first suggestion{% else %}clicks its label{% endif %}</td><td>{{ x.uses }}</td>
+{% for x in field_fixes %}<tr><td>{{ x.host }}</td><td>{{ x.label_norm }}</td><td>{% if x.fix.fix == 'format' %}types the date as {{ x.fix.pattern }}{% elif x.fix.fix == 'digits' %}types the digits as {{ x.fix.pattern }}{% elif x.fix.fix == 'type_keys' %}types it key by key{% elif x.fix.fix == 'type_enter' %}types it, then presses Enter{% elif x.fix.fix == 'type_pick_first' %}types {% if x.fix.text %}“{{ x.fix.text }}”{% else %}it{% endif %}, then picks the first suggestion{% else %}clicks its label{% endif %}</td><td>{{ x.uses }}</td>
 <td><form method="post" action="/learned/forget-fix"><input type="hidden" name="host" value="{{ x.host }}"><input type="hidden" name="label_norm" value="{{ x.label_norm }}"><input type="hidden" name="field_type" value="{{ x.field_type }}"><button>Forget</button></form></td></tr>{% endfor %}</table>{% endif %}
 {% if checked_pages %}<h4>Pages already checked for missed questions</h4>
 <table><tr><th>Site</th><th>Pages</th><th>Last</th><th></th></tr>

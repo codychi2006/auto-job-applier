@@ -1,0 +1,22 @@
+<html><body><form id="f" onsubmit="return false;">
+<div class="q"><label for="ph">Phone</label><input id="ph" type="text" aria-describedby="ph-err"><span id="ph-err" class="msg"></span></div>
+<div class="q"><label for="nm">Preferred name</label><input id="nm" type="text"></div>
+<div class="q"><label for="pr">Pronouns</label><input id="pr" type="text"><span class="error" id="pr-e"></span></div>
+<div id="alert" role="alert"></div>
+<button type="button" id="next" onclick="next_()">Save and Continue</button>
+<button type="submit" onclick="window.clicked=true">Submit</button>
+</form>
+<div id="done" hidden><h2>Step 2</h2></div>
+<script>
+function next_() {
+  const ph = document.getElementById('ph'), pr = document.getElementById('pr');
+  let bad = false;
+  document.getElementById('ph-err').textContent = ''; ph.removeAttribute('aria-invalid');
+  document.getElementById('pr-e').textContent = '';
+  if (!/^\(\d{3}\) \d{3}-\d{4}$/.test(ph.value)) { document.getElementById('ph-err').textContent = 'Use the format (555) 555-5555'; ph.setAttribute('aria-invalid', 'true'); bad = true; }
+  if (!pr.value) { document.getElementById('pr-e').textContent = 'This field is required'; bad = true; }
+  document.getElementById('alert').textContent = bad ? 'Please fix the errors below.' : '';
+  if (!bad) { document.getElementById('f').hidden = true; document.getElementById('done').hidden = false; }
+}
+</script>
+</body></html>

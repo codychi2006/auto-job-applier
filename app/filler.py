@@ -2089,6 +2089,14 @@ class BrowserSession:
             return _with_sections(page, fill(page, plan, values, resume_path), sections)
         return self.call(go, timeout=300)
 
+    def fix_site_errors(self, job_id: int, items, fixer=None):
+        """Next was refused: fix what the site flagged where a safe fix exists (see fieldfix.fix_flagged)."""
+        def go(ctx):
+            page = self._page(job_id)
+            pending, flagged = fieldfix.fix_flagged(page, items, fixer)
+            return pending, flagged, fieldfix.page_alerts(page)
+        return self.call(go, timeout=300)
+
     def next_page(self, job_id: int):
         """Move the job's tab to the application's next page. Returns (outcome, fields): see next_page()."""
         def go(ctx):
