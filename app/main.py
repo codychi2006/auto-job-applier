@@ -496,13 +496,27 @@ def run_stop():
 
 
 @app.post("/later/{job_id}/retry", response_class=HTMLResponse)
-def later_retry(request: Request, job_id: int):
-    """Start this job over from its link (Continue picks up from the tab instead)."""
+async def later_retry(request: Request, job_id: int):
+    """Try again with Claude. With a note and the job's tab still stopped in this run: Claude does the note there.
+    Otherwise start over from the link: Claude's own rule for the page it stopped on is forgotten, Claude looks at a
+    page with no form, and the note (if any) is done where the job stops."""
     job = db.get_job(job_id)
     if not job:
         raise HTTPException(404)
+    text = str((await request.form()).get("text", "") or "").strip()
+    run = runner.current()
+    slot = run.slot(job_id) if run is not None else None
+    if text and slot is not None and slot.state == "error":
+        try:
+            await run_in_threadpool(run.tell, job_id, text)
+        except runner.NotReady as e:
+            return _error(request, str(e), 409)
+        return back(f"/review/{job_id}")
+    runner.forget_failed_page(job_id)
     db.update_job(job_id, prep_error=None)
-    err = _start_or_join(db.get_job(job_id))
+    again = dict(db.get_job(job_id))
+    again["_claude"], again["_tell"] = True, text
+    err = _start_or_join(again)
     if err:
         return _error(request, err, 409)
     return back(f"/review/{job_id}")

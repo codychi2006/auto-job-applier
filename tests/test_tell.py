@@ -296,7 +296,8 @@ def test_later_links_to_tell_claude_for_a_paused_page(client, tmp_db, monkeypatc
     wait_for(lambda: states(run).get(jid) == "ready")
     run.save_review(jid, {f"a_{jid}_0": "blue"})
     wait_for(lambda: states(run).get(jid) == "error")
-    assert f'href="/review/{jid}">Tell Claude what to do' in client.get("/review").text
+    later = client.get("/review").text
+    assert f'action="/later/{jid}/retry"' in later and 'name="text"' in later and "Try again with Claude" in later
     r = client.get(f"/review/{jid}")
     assert f'action="/review/{jid}/tell"' in r.text and "Continue" in r.text
 

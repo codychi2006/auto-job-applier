@@ -26,6 +26,19 @@ CAPTCHA_TIMEOUT = ("The CAPTCHA in the browser window wasn't solved within 15 mi
                    "Continue.")
 MAX_ASSISTS = 3  # assisted steps (remembered or Claude's) on unrecognized pages, per Next
 _PAUSED: dict[int, dict] = {}  # job id -> summary of the unexpected page it paused on, to learn from C's Continue
+_FAILED_AT: dict[int, tuple] = {}  # job id -> (host, layout fingerprint) of the page it last stopped on
+
+
+def forget_failed_page(job_id: int) -> None:
+    """Try again with Claude: forget Claude's own rule for the page this job last stopped on, so Claude looks at it
+    fresh. What C told Claude or what the app learned from C is kept."""
+    at = _FAILED_AT.pop(job_id, None)
+    if not at:
+        return
+    rule = db.page_pattern(*at)
+    if rule and rule.get("source", "claude") == "claude":
+        db.forget_page_pattern(*at)
+        trace.log("retry.forgot_rule", job=job_id, fp=at[1])
 
 
 def learn_from(snap: dict, events: list[dict], profile: dict) -> dict | None:
@@ -186,6 +199,7 @@ class Slot:
     recheck_note: str | None = None                  # what "Check this page again" did, for Review
     missed_all: list = dfield(default_factory=list)  # the same, for every page of this application
     told: str | None = None                          # what Claude / a saved rule did on this page, for Review
+    pending_tell: str = ""                           # Try again with Claude: C's note, used where the job stops
     fp: tuple | None = None                          # (host, layout fingerprint) of this page when it came up
     fp_page: int = 0                                 # which page fp belongs to
     replayed: set = dfield(default_factory=set)      # (page, fingerprint) of rules already run, never twice
@@ -544,17 +558,41 @@ class Run:
         if slot is None:
             return
         trace.log("fail", job=slot.job_id, msg=(msg or "")[:200])
+        self._remember_failed_page(slot.job_id)
         with self._cond:
             slot.state, slot.error = "error", msg
+            text, slot.pending_tell = slot.pending_tell, ""
             self._cond.notify_all()
         db.update_job(slot.job_id, prep_error=msg)
+        if text:  # Try again with Claude came with a note: Claude does it here, as if C typed it on Review
+            trace.log("retry.tell", job=slot.job_id)
+            try:
+                self.tell(slot.job_id, text)
+            except NotReady as e:
+                msg = f"{msg} Your note for Claude wasn't done: {e}"
+                with self._cond:
+                    slot.error = msg
+                    self._cond.notify_all()
+                db.update_job(slot.job_id, prep_error=msg)
+
+    def _remember_failed_page(self, job_id) -> None:
+        session = self._session()
+        if not hasattr(session, "snapshot_page"):
+            return
+        try:
+            snap = session.snapshot_page(job_id)
+        except Exception:  # e.g. the tab closed
+            return
+        _FAILED_AT[job_id] = (snap.get("host", ""), filler.page_fingerprint(snap))
 
     def _open(self, slot: Slot, job):
         if dict(job).get("_continue"):
             with self._cond:
                 self._captchas.pop(job["id"], None)
             self._learn(job["id"])
-        trace.log("open", job=slot.job_id, cont=bool(dict(job).get("_continue")))
+        slot.pending_tell = dict(job).get("_tell") or ""
+        claude = bool(dict(job).get("_claude"))
+        trace.log("open", job=slot.job_id, cont=bool(dict(job).get("_continue")), claude=claude)
         try:
             opener = self._session().open_job
             if self._resume_path() and _takes(opener, "prefer_autofill"):  # Workday: let the resume fill the form
@@ -576,6 +614,11 @@ class Run:
             if self._posting_closed(slot.job_id):
                 db.close_job(slot.job_id)
                 return self._fail(slot, POSTING_CLOSED)
+            if claude:  # Try again with Claude: Claude looks at the page (e.g. clicks Apply) before C does
+                outcome, fields, note = self._resolve(slot.job_id, "unknown", [])
+                if outcome != "unknown":
+                    return self._after(slot, outcome, fields, note, resume="open", new_page=False)
+                return self._pause(slot, NO_FORM + (f" Claude thinks this is: {note}" if note else ""), "open")
             return self._pause(slot, NO_FORM, "open")
         if filler.needs_sign_in(fields):
             return self._pause(slot, SIGN_IN_FAILED if filler.account_email() else SIGN_IN, "open")
@@ -1372,6 +1415,7 @@ class Run:
                 self._to_next.append(job_id)
             else:
                 slot.state = "ready"
+                slot.pending_tell = ""  # got to a form for Review: the note was for a stop that didn't come
             self._cond.notify_all()
         if not resume_only and self._can_continue(slot):
             slot.auto_pages.append(slot.page)
