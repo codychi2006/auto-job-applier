@@ -1757,8 +1757,8 @@ def prefill_values(plan: FillPlan) -> dict:
         lk = q.lookup
         if q.no_memory or lk is None or not lk.answer:
             continue
-        if lk.auto or q.field.field_type not in CHOICE_TYPES:
-            out[q.field.selector] = lk.answer
+        if lk.auto or q.guess_note or q.changed_rule or q.field.field_type not in CHOICE_TYPES:
+            out[q.field.selector] = lk.answer  # Claude's guesses go in too: you see them flagged on Review
     return out
 
 

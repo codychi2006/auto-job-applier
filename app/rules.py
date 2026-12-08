@@ -130,6 +130,13 @@ def forget_exception(host: str, question_norm: str, rule_kind: str) -> None:
                   (host or "", question_norm, rule_kind))
 
 
+def forget_exceptions_for(host: str, question: str) -> None:
+    """Every exception for this question on this site (C changed the answer, or the field didn't take it)."""
+    from .answers import normalize
+    with db.db() as c:
+        c.execute("DELETE FROM rule_exceptions WHERE host=? AND question_norm=?", (host or "", normalize(question)))
+
+
 def exceptions() -> list[dict]:
     with db.db() as c:
         return [dict(r) for r in c.execute("SELECT * FROM rule_exceptions ORDER BY host, created_at")]
