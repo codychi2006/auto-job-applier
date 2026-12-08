@@ -437,19 +437,6 @@ def review_page(request: Request):
     return page(request, "review.html", run=run.snapshot() if run else None, later=_later_jobs())
 
 
-@app.post("/review/{job_id}/snapshot", response_class=HTMLResponse)
-def review_snapshot(request: Request, job_id: int):
-    """Save the job's tab as it is now (HTML plus the fields the app found), for reporting missed questions."""
-    try:
-        path = filler.session().debug_snapshot(job_id)
-    except Exception as e:
-        return _error(request, f"Couldn't save the page: {e}", 409)
-    if not path:
-        return _error(request, "Couldn't save the page.", 500)
-    return page(request, "error.html", message=f"Saved the page to {path} (and the questions the app found to "
-                                               f"{path[:-5]}.fields.json). Send both files to get missed questions fixed.")
-
-
 @app.post("/review/{job_id}/recheck")
 def review_recheck(request: Request, job_id: int):
     """Scan the form again and have Claude re-read every field; the new readings are saved for next time."""

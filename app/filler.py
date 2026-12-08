@@ -2355,18 +2355,6 @@ class BrowserSession:
             return self._recs.pop(job_id, [])
         return self.call(go)
 
-    def debug_snapshot(self, job_id: int) -> str | None:
-        """Save the job's tab, plus what the app finds on it, for C to send in when questions are missed."""
-        def go(ctx):
-            import json
-            page = self._page(job_id)
-            path = snapshot(page, f"page-{job_id}")
-            if path:
-                found = [dict(f.__dict__) for f in scan_form_anywhere(page)]
-                Path(path).with_suffix(".fields.json").write_text(json.dumps(found, indent=1), encoding="utf-8")
-            return path
-        return self.call(go)
-
     def rescan(self, job_id: int) -> list:
         """The job's tab's fields once the page stops changing, dropdown choices included."""
         def go(ctx):
