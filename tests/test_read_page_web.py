@@ -66,7 +66,7 @@ def test_profile_lists_exceptions_with_forget(tmp_db):
 def test_review_says_when_followups_kept_coming(tmp_db, monkeypatch):
     from tests.test_read_page_run import _c, _fill
     _claude(monkeypatch, [PageRead(items=[sponsor()], disagree=[]), _fill(3), _fill(4), _fill(5)])
-    fake = Mapped(fields=[COLOR], grow=[_c(3), _c(4), _c(5), _c(6)])
+    fake = Mapped(fields=[COLOR], grow=[_c(3), _c(4), _c(5), _c(6)], grow_on_prefill=False)
     jid, run = _run(tmp_db, fake)
     from tests.test_runner import wait_for, states
     wait_for(lambda: states(run)[jid] == "ready" and run.slot(jid).read_cut)

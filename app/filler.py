@@ -386,8 +386,16 @@ def _scroll_more(page, patient: bool = False) -> bool:
     return False
 
 
-def _all_option_texts(page, first: list[dict]) -> list[dict]:
-    """Every choice of the open list, scrolling through lists that only draw what's in view."""
+SEARCH_LIST_MAX = 150  # a search box with a longer list (schools, cities, employers) is left to typing
+
+
+class TooManyChoices(Exception):
+    pass
+
+
+def _all_option_texts(page, first: list[dict], limit: int | None = None) -> list[dict]:
+    """Every choice of the open list, scrolling through lists that only draw what's in view. Past limit choices,
+    raises TooManyChoices."""
     seen, out = set(), []
     opts = first
     for _ in range(400):
@@ -395,6 +403,8 @@ def _all_option_texts(page, first: list[dict]) -> list[dict]:
             if o["text"] not in seen:
                 seen.add(o["text"])
                 out.append(o)
+        if limit is not None and len(out) > limit:
+            raise TooManyChoices()
         if not _scroll_more(page, patient=len(out) >= 20):
             break
         opts = page.evaluate(OPTIONS_JS)
@@ -464,8 +474,14 @@ class ChoiceNotFound(ValueError):
 
 
 def _read_choices(page, f: Field, max_groups: int = 20) -> list[str]:
-    """All choices of a dropdown; a choice that opens a sub-menu becomes "Group > Choice" for each of its choices."""
-    top = _all_option_texts(page, _open_dropdown(page, f))
+    """All choices of a dropdown; a choice that opens a sub-menu becomes "Group > Choice" for each of its choices.
+    A search box (combobox) with more than SEARCH_LIST_MAX choices gets none: it is filled by typing."""
+    try:
+        top = _all_option_texts(page, _open_dropdown(page, f),
+                                limit=SEARCH_LIST_MAX if f.field_type == "combobox" else None)
+    except TooManyChoices:
+        _close_dropdown(page)
+        return []
     out, groups = [], []
     for o in top:
         (groups if o["parent"] else out).append(o["text"])

@@ -1,0 +1,31 @@
+<html><head><style>.pop{border:1px solid #ccc;position:absolute;background:#fff}</style></head><body>
+<!-- Greenhouse-like School search box: thousands of schools, drawn a few at a time and loaded 50 more after you reach
+     the end; typing narrows the list. -->
+<label for="fn">First Name</label><input id="fn">
+<label for="sc">School</label>
+<input id="sc" role="combobox" aria-autocomplete="list" onclick="openList('')" oninput="openList(this.value)">
+<div id="pop"></div>
+<script>
+const ALL = Array.from({length: 3000}, (_, i) => 'School ' + String(i).padStart(4, '0')).concat(['Stony Brook University']);
+const pop = document.getElementById('pop');
+document.addEventListener('keydown', e => { if (e.key === 'Escape') pop.innerHTML = ''; });
+function openList(q) {
+  const items = ALL.filter(t => t.toLowerCase().includes(q.toLowerCase()));
+  let loaded = Math.min(50, items.length);
+  pop.innerHTML = '<div class="pop" role="listbox" id="vl" style="height:140px;width:240px;overflow-y:auto"><div id="vin" style="position:relative"></div></div>';
+  const vl = document.getElementById('vl'), vin = document.getElementById('vin');
+  let pending = false;
+  const draw = () => {
+    vin.style.height = (loaded * 20) + 'px';
+    const first = Math.floor(vl.scrollTop / 20);
+    vin.innerHTML = items.slice(first, Math.min(first + 8, loaded)).map((t, k) =>
+      `<div role="option" style="position:absolute;top:${(first + k) * 20}px;height:20px">${t}</div>`).join('');
+    vin.querySelectorAll('[role=option]').forEach(el => el.onclick = () => { document.getElementById('sc').value = el.innerText; pop.innerHTML = ''; });
+    if (!pending && loaded < items.length && vl.scrollTop + vl.clientHeight >= vl.scrollHeight - 2) {
+      pending = true;
+      setTimeout(() => { loaded = Math.min(items.length, loaded + 50); pending = false; draw(); }, 700);
+    }
+  };
+  vl.onscroll = draw; draw();
+}
+</script></body></html>
