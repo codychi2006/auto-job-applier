@@ -483,11 +483,15 @@ def _find_option(page, opts: list[dict], value: str) -> int | None:
         return None
 
 
+_last_pick = {"text": None}  # the choice last clicked: what a dropdown should show after a pick
+
+
 def _click_option(page, i: int) -> None:
     """Click choice i of the open list at its spot on screen. Lists that redraw while scrolling (virtual lists)
     replace the element, so bring it into view, find it again by its text, then click by position."""
     text = page.evaluate("i => { const e = document.querySelector(`[data-aja-opt=\"${i}\"]`); "
                          "if (!e) return null; e.scrollIntoView({block: 'nearest'}); return e.dataset.ajaText || null; }", i)
+    _last_pick["text"] = text or _last_pick.get("text")
     page.wait_for_timeout(250)
     box = page.evaluate("""t => {
       const clean = s => (s || '').replace(/\\s+/g, ' ').trim();
@@ -2010,6 +2014,42 @@ def _set(page, f: Field, value: str) -> None:
         page.fill(f.selector, value, timeout=5000)  # a box that's gone fails in seconds, not half a minute
 
 
+SHOWN_CHOICE_JS = r"""
+(sel) => {
+  // What a dropdown shows as picked now; null when the page doesn't say in a way the app can read.
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const el = document.querySelector(sel);
+  if (!el) return null;
+  const blank = t => /^(select( an?)?( one| option)?|choose( one)?|please (select|choose)( one)?|)$/i.test(
+    String(t || '').replace(/[^a-z ]/gi, ' ').replace(/\s+/g, ' ').trim());
+  if (el.tagName === 'BUTTON' || (el.getAttribute('role') === 'combobox' && el.tagName !== 'INPUT')) {
+    const t = clean(el.innerText); return blank(t) ? '' : t;
+  }
+  if (el.tagName === 'INPUT') {  // a search box: a Workday chip or react-select's single value beside it
+    const box = el.closest('[data-automation-id^="formField"], [class*="select__control"], [class*="container"]') || el.parentElement;
+    const shown = box && box.querySelector('[data-automation-id=selectedItem], [class*="single-value"], [class*="singleValue"]');
+    if (shown) return clean(shown.innerText);
+    return el.value ? clean(el.value) : null;
+  }
+  return null;
+}
+"""
+
+
+def _kept(page, f: Field, value: str) -> bool | None:
+    """Does the dropdown show the pick? None: it can't be told from the page (left unchecked)."""
+    try:
+        shown = page.evaluate(SHOWN_CHOICE_JS, f.selector)
+    except Exception:
+        return None
+    if shown is None:
+        return None
+    picked = _last_pick.get("text") or value.split(SEP)[-1]  # the site's wording of the pick (ai_pick may reword)
+    want = re.sub(r"[^a-z0-9]+", "", picked.lower())
+    got = re.sub(r"[^a-z0-9]+", "", shown.lower())
+    return bool(got) and (want in got or got in want)
+
+
 def fill(page, plan: FillPlan, answers: dict, resume_path=None, cover_letter_path=None,
          drafted: set | None = None) -> list[str]:
     """Fill known profile values and C's answers; upload files; never click submit.
@@ -2021,7 +2061,14 @@ def fill(page, plan: FillPlan, answers: dict, resume_path=None, cover_letter_pat
         f = by_sel.get(sel)
         if f and value not in (None, ""):
             try:
+                _last_pick["text"] = None
                 problem = fieldfix.set_checked(page, f, str(value), _set)  # saved fix, else Claude's pick, saved
+                if not problem and f.field_type in DROPDOWNS and _kept(page, f, str(value)) is False:
+                    _close_dropdown(page)
+                    _set(page, f, str(value))  # the site lost the pick (its menu closed under the click): once more
+                    if _kept(page, f, str(value)) is False:
+                        problem = (f"Picked “{value}” for “{f.label}”, but the site didn't keep it. "
+                                   "Choose it in the tab yourself.")
                 if problem:
                     problems.append(problem)
             except ChoiceNotFound as e:
