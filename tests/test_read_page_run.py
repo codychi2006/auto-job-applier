@@ -17,11 +17,13 @@ class Mapped(FakeSession):
     def __init__(self, controls=(COLOR_C, SPONSOR), grow=(), sig="s1", **kw):
         super().__init__(**kw)
         self.controls, self.grow, self.sig = list(controls), list(grow), sig
+        self.start = len(self.controls)
         self.maps, self.more, self.located = 0, [], []
 
     def _pm(self):
         cs = {c.id: c for c in self.controls}
-        return PageMap(lines=[CTRL + c.id for c in self.controls], controls=cs, sig=self.sig, cut=False)
+        sig = self.sig if len(cs) <= self.start else f"{self.sig}+{len(cs)}"  # new questions: a new sig, as on a real page
+        return PageMap(lines=[CTRL + c.id for c in self.controls], controls=cs, sig=sig, cut=False)
 
     def page_map(self, job_id, fields):
         self.maps += 1
@@ -143,7 +145,7 @@ def test_known_page_not_read_again(tmp_db, monkeypatch):
     qid = answers.record("Favorite color", "text", "blue", "new", None)
     calls = _claude(monkeypatch, exc=AssertionError("Claude called"))
     jid, run = _run(tmp_db, Mapped(controls=[COLOR_C], fields=[COLOR]))
-    assert calls == [] and states(run)[jid] in ("ready", "done")  # a saved answer is trusted now: the page may go on by itself
+    assert calls == [] and states(run)[jid] in ("ready", "done")
 
 
 def test_new_question_changes_sig_and_reads(tmp_db, monkeypatch):
@@ -175,17 +177,15 @@ def test_refused_item_on_red_card(tmp_db, monkeypatch):
     assert [m.question for m in run.slot(jid).missed] == ["Ghost question"]
 
 
-def test_session_without_page_map_reads_no_page_text(tmp_db, monkeypatch):
-    """The old missed-questions check is gone: a session without a page map gets no Claude page look at all."""
+def test_session_without_page_map_uses_old_check(tmp_db, monkeypatch):
     calls = _claude(monkeypatch, exc=AssertionError("Claude called"))
-    read = []
+    monkeypatch.setattr(runner, "missed_questions", lambda text, found: __import__("app.ai_models", fromlist=["x"]).MissedQuestions(questions=[]))
 
     class Texty(FakeSession):
         def page_text(self, job_id):
-            read.append(job_id)
             return "text"
     jid, run = _run(tmp_db, Texty(fields=[COLOR]))
-    assert calls == [] and read == [] and states(run)[jid] == "ready"
+    assert calls == [] and states(run)[jid] == "ready"
 
 
 def test_exception_forgotten_when_you_change_it(tmp_db, monkeypatch):
@@ -213,6 +213,14 @@ def test_exception_forgotten_when_field_fails(tmp_db, monkeypatch):
             return ["Couldn't pick “green” for “Favorite color”. Choose it in the tab yourself."], None
     _run(tmp_db, Failing(fields=[COLOR]))
     assert rules.exception_for(HOST, "Favorite color") is None
+
+
+def test_check_again_forces_read(tmp_db, monkeypatch):
+    answers.record("Favorite color", "text", "blue", "new", None)
+    calls = _claude(monkeypatch, [PageRead(items=[sponsor()], disagree=[]), PageRead(items=[], disagree=[])])
+    jid, run = _run(tmp_db, Mapped(fields=[COLOR]))
+    run.check_missed(jid)
+    assert len(calls) == 2
 
 
 # ---- Task 6: follow-up questions that appear after filling ----
@@ -277,3 +285,62 @@ def test_followups_run_off_the_browser_worker_and_skip_profile(tmp_db, monkeypat
     jid, run = _run(tmp_db, fake, profile={"first_name": "Ann"})
     wait_for(lambda: fake.more and states(run)[jid] == "ready")
     assert fake.more_thread is not fake.worker and fake.more_known == {}
+
+
+# ---- known pages are fast: no Claude when the rules cover them ----
+OPTIONAL = MapControl(id="c9", kind="text", label="Middle name", required=False)
+MIDDLE = Field("#m", "Middle name", "text")
+
+
+def test_read_with_a_guess_still_marks_page(tmp_db, monkeypatch):
+    answers.record("Favorite color", "text", "blue", "new", None)
+    _claude(monkeypatch, [PageRead(items=[sponsor("Yes", "guess")], disagree=[])])
+    _run(tmp_db, Mapped(fields=[COLOR]))
+    assert rules.read_page_known(HOST, "s1")
+
+
+def test_known_page_skips_read_with_optional_question_left_empty(tmp_db, monkeypatch):
+    rules.mark_read(HOST, "s1")
+    answers.record("Favorite color", "text", "blue", "new", None)
+    calls = _claude(monkeypatch, exc=AssertionError("Claude called"))
+    jid, run = _run(tmp_db, Mapped(controls=[COLOR_C, OPTIONAL], fields=[COLOR, MIDDLE]))
+    assert calls == [] and states(run)[jid] in ("ready", "done")
+
+
+def test_known_page_reads_when_a_required_question_is_empty(tmp_db, monkeypatch):
+    rules.mark_read(HOST, "s1")
+    calls = _claude(monkeypatch, [PageRead(items=[], disagree=[])])
+    _run(tmp_db, Mapped(controls=[COLOR_C], fields=[COLOR]))  # Favorite color is required, nothing saved
+    assert len(calls) == 1
+
+
+def _saved(text, value):
+    qid = answers.record(text, "text", value, "new", None)
+    answers.record(text, "text", value, "confirmed", None, qid)
+
+
+def test_followup_with_saved_answer_filled_without_claude(tmp_db, monkeypatch):
+    _saved("Favorite color", "blue")
+    _saved("Follow-up 3", "saved three")
+    rules.mark_read(HOST, "s1")
+    calls = _claude(monkeypatch, exc=AssertionError("Claude called"))
+    fake = Mapped(controls=[COLOR_C], fields=[COLOR], grow=[_c(3)])
+    jid, run = _run(tmp_db, fake)
+    wait_for(lambda: fake.more)
+    assert calls == [] and fake.more[0] == {'[data-aja-id="c3"]': "saved three"}
+    wait_for(lambda: states(run)[jid] in ("ready", "done"))
+    assert run.slot(jid).prefilled.get('[data-aja-id="c3"]') == "saved three"
+
+
+def test_followup_read_is_remembered(tmp_db, monkeypatch):
+    _saved("Favorite color", "blue")
+    calls = _claude(monkeypatch, [PageRead(items=[], disagree=[]), _fill(3)])
+    _run(tmp_db, Mapped(controls=[COLOR_C], fields=[COLOR], grow=[_c(3)]))
+    wait_for(lambda: len(calls) == 2)
+    wait_for(lambda: rules.read_page_known(HOST, "s1+2"))
+    runner.close()
+    calls2 = _claude(monkeypatch, exc=AssertionError("Claude called"))  # same page again: optional follow-up empty
+    fake = Mapped(controls=[COLOR_C], fields=[COLOR], grow=[_c(3)])
+    jid, run = _run(tmp_db, fake)
+    wait_for(lambda: states(run)[jid] in ("ready", "done"))
+    assert calls2 == []
