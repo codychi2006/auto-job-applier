@@ -130,6 +130,10 @@ NEXT_STUCK = ("The site didn't move to the next page, so it probably flagged som
 UNEXPECTED_PAGE = ("Needs you: the app reached a page it doesn't recognize (for example a sign-in or an email step), "
                    "so it stopped instead of marking this done. Do that step in the app's browser tab: the app "
                    "notices, learns it for next time and carries on by itself (or press Continue).")
+SUBMITTED = "Submitted: every page went on by itself and nothing was new this time, so the app pressed Submit."
+SUBMIT_UNCONFIRMED = ("The app pressed Submit, but the site didn't show that it went through. Check the tab before "
+                      "trying again; the app never presses Submit twice.")
+NOT_SUBMITTED = "Not submitted by the app because this was new this time: "
 FINAL_PAGE = ("That was the last page before Submit. Check every page in the tab and press the site's Submit "
               "button yourself.")
 MISSED_NOTE = "Before you press Submit, answer these in the tab (the app couldn't find them): "
@@ -170,6 +174,7 @@ class Slot:
     auto_pages: list = dfield(default_factory=list)  # pages saved and continued without a Review stop
     typed: dict = dfield(default_factory=dict)  # selector -> what the app typed on this page (prefill + review)
     error_retry: bool = False  # this page's site errors were already tried once
+    novel: list = dfield(default_factory=list)  # what Claude worked out new for this job this run (no auto-Submit)
     sections: object = None   # SectionReport for this page's Education / Work Experience, or None
     extras: set = dfield(default_factory=set)  # library project/leadership ids C ticked to add as jobs
     missed: list = dfield(default_factory=list)      # questions Claude saw on this page that the scan didn't find
@@ -227,11 +232,14 @@ class Run:
         self.size = _clamp(size)
         self._interpret = interpret  # ai.interpret_field: plain question for an odd field (None: no Claude)
         if picker is not None:  # asked once per answer and choice list, then a saved rule
-            picker = rules.remembering(picker)
+            picker = rules.remembering(picker, on_ask=lambda: self._novel("matched an answer to a form's choices"))
         self._picker = picker        # ai.pick_choice: the form choice meaning the same as an answer
         if picker is not None:
             filler.set_choice_picker(picker)  # the same fallback while filling dropdowns and search boxes
-        fieldfix.set_fixer(self._fix_field if interpret is not None else None)  # a field that didn't take its value
+        fieldfix.set_fixer(self._fix_field if interpret is not None else None)
+        self._ctx = threading.local()        # the slot a lookup thread is working for (see _novel)
+        self._browser_slot = None            # the slot whose prefill / fill is in the browser now
+        self._browser_lock = threading.RLock()  # a field that didn't take its value
         self._next_job = next_job
         self._lookup = lookup
         self._profile = profile
@@ -602,6 +610,7 @@ class Run:
             if outcome != "stuck":
                 for host, f, fix in pending:
                     fieldfix.save_fix(host, f.label, f.field_type, fix)
+                self._novel("fixed what the site flagged", slot)
                 return outcome, new
             flagged += [(f.label, "the site still refused it after a fix") for _, f, _ in pending]
         said = "; ".join(f"{label}: {err}" for label, err in flagged) or "; ".join(alerts)
@@ -652,13 +661,48 @@ class Run:
                     slot.page += 1
                 slot.prefilled, slot.typed, slot.error_retry = {}, {}, False
             return self._plan(slot, fields)
+        if outcome == "final" and self._submit(slot):
+            return
         with self._cond:
             slot.note = FINAL_PAGE if outcome == "final" else None
+            if outcome == "final" and slot.novel and self._submits():
+                slot.note += " " + NOT_SUBMITTED + "; ".join(slot.novel) + "."
             if slot.missed_all:
                 slot.note = " ".join(filter(None, [slot.note, MISSED_NOTE + "; ".join(
                     m.question for m in slot.missed_all) + "."]))
             slot.state = "done"
             self._cond.notify_all()
+
+    @staticmethod
+    def _submits() -> bool:
+        return db.get_setting("auto_submit", "1") != "0"
+
+    def _trusted(self, slot) -> bool:
+        """Every page went on by itself, nothing was new this time, nothing was missed."""
+        return (self._submits() and not slot.novel and not slot.missed_all and slot.page >= 1
+                and set(slot.auto_pages) >= set(range(1, slot.page + 1)))
+
+    def _submit(self, slot) -> bool:
+        """At the Submit-only page of a trusted job: press Submit once. True when the job is finished here."""
+        session = self._session()
+        if not hasattr(session, "submit") or not self._trusted(slot):
+            return False
+        try:
+            result = session.submit(slot.job_id)
+        except Exception:
+            result = "unconfirmed"
+        if result == "no_button":
+            return False
+        with self._cond:
+            if result == "submitted":
+                slot.note = SUBMITTED
+            else:
+                slot.note = SUBMIT_UNCONFIRMED
+            slot.state = "done"
+            self._cond.notify_all()
+        if result == "submitted":
+            db.update_job(slot.job_id, status="applied", applied_at=db.now())
+        return True
 
     def _pause(self, slot, msg, resume, fail=True) -> bool:
         """About to stop for C. With a CAPTCHA in the tab: show the tab and wait for C to solve it, then carry on
@@ -828,6 +872,7 @@ class Run:
             except Exception:
                 return "unknown", [], None, False
             kind, action, button, note = v.kind, v.action, v.button, v.note
+            self._novel("handled a page it hadn't seen", self.slot(job_id))
             trace.log("assist.claude", job=job_id, fp=fp, kind=kind, action=action, button=button, note=note)
             fills = [(f.input, filler.TICK if f.profile_key == "check" else f.profile_key) for f in v.fills]
         if action == "create_account" and filler.has_account(host):
@@ -904,6 +949,7 @@ class Run:
                 self._queue_prefill(slot)
 
         def run_one(q):
+            self._ctx.slot = slot
             try:
                 reading = self._read(q.field, force)
                 q.ask = reading.question if reading.question and reading.question != q.field.label else ""
@@ -919,6 +965,7 @@ class Run:
                 done_one()
 
         def run_check():
+            self._ctx.slot = slot
             try:
                 self._check_missed(slot, fields, force)
             finally:
@@ -950,6 +997,7 @@ class Run:
             with self._cond:
                 slot.missed, slot.learned = [], []
             return []
+        self._novel("read a page layout for missed questions", slot)
         try:
             text = session.page_text(slot.job_id)
             got = missed_questions(text, found)
@@ -997,6 +1045,7 @@ class Run:
     def _read(self, f, force: bool = False) -> "answers.Reading":
         """What the field asks (remembered per wording): plain question, whether it's a question, answer type."""
         def interpret(*a):
+            self._novel("read an odd field label")
             try:
                 return self._interpret(*a)
             except ai.AIStop as e:
@@ -1014,8 +1063,24 @@ class Run:
         plain = self._read(f).question
         return plain if plain and plain != f.label else ""
 
+    def _novel(self, why: str, slot=None) -> None:
+        """Note that Claude worked something out new for this job (it won't be submitted by the app)."""
+        slot = slot or getattr(self._ctx, "slot", None) or self._browser_slot
+        if slot is not None and why not in slot.novel:
+            slot.novel.append(why)
+
+    def _in_browser(self, slot, fn, *a, **kw):
+        """Run a prefill / fill for slot, so Claude hooks called from the browser know which job they serve."""
+        with self._browser_lock:
+            self._browser_slot = slot
+            try:
+                return fn(*a, **kw)
+            finally:
+                self._browser_slot = None
+
     def _fix_field(self, info):
         """Claude's pick of a safe fix for a field that didn't take its value (see fieldfix)."""
+        self._novel("worked out how to fill a field")
         try:
             return ai.fix_field(info)
         except ai.AIStop as e:
@@ -1062,7 +1127,11 @@ class Run:
         if self._no_ai:
             return no_ai_lookup(label, ftype)
         try:
-            return self._lookup(label, ftype)
+            before = answers.match_link(label)
+            got = self._lookup(label, ftype)
+            if before is None and got.question_id and (answers.match_link(label) or {}).get("question_id"):
+                self._novel("matched a question to one of your saved answers")
+            return got
         except ai.AIStop as e:
             self._stop_ai(e)
             return no_ai_lookup(label, ftype)
@@ -1098,8 +1167,9 @@ class Run:
         try:
             exps = db.active_experiences()
             edu, work, _ = entries_for(exps, slot.extras)
-            problems, report = _call(self._session().prefill_job, job_id, slot.plan, values, self._resume_path(),
-                                     sections=(edu, work, skills_for(exps), websites_for(self._profile())))
+            problems, report = self._in_browser(slot, _call, self._session().prefill_job, job_id, slot.plan, values,
+                                                self._resume_path(),
+                                                sections=(edu, work, skills_for(exps), websites_for(self._profile())))
             slot.sections = report if report is not None and report.any() else None
             slot.problems = problems + (report.problems if report is not None else [])
         except Exception as e:
@@ -1210,9 +1280,9 @@ class Run:
         if new:  # only the newly ticked extras: the resume's own entries were filled at prefill
             _, work, _ = entries_for(db.active_experiences(), new)
             sections = ([], [e for e in work if e.id in new])
-        problems, report = _call(session.fill_job, job_id,
-                                 dataclasses.replace(plan, known={}, known_fields=list(plan.known_fields)),
-                                 to_fill, None, cover_path, drafted, sections=sections)
+        problems, report = self._in_browser(slot, _call, session.fill_job, job_id,
+                                            dataclasses.replace(plan, known={}, known_fields=list(plan.known_fields)),
+                                            to_fill, None, cover_path, drafted, sections=sections)
         slot.extras |= new
         if report is not None:
             problems += report.problems

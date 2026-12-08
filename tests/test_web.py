@@ -380,3 +380,13 @@ def test_profile_lists_field_fixes_with_forget(client, tmp_db):
     client.post("/learned/forget-fix", data={"host": row["host"], "label_norm": row["label_norm"],
                                             "field_type": row["field_type"]})
     assert fieldfix.field_fixes() == []
+
+
+def test_auto_submit_switch(client, tmp_db):
+    assert 'name="auto_submit"' in client.get("/profile").text and tmp_db.get_setting("auto_submit", "1") == "1"
+    client.post("/profile", data={"auto_submit_shown": "1"})
+    assert tmp_db.get_setting("auto_submit", "1") == "0"
+    client.post("/profile", data={"auto_submit_shown": "1", "auto_submit": "1"})
+    assert tmp_db.get_setting("auto_submit", "1") == "1"
+    client.post("/profile", data={"first_name": "Sam"})  # a form without the switch leaves it alone
+    assert tmp_db.get_setting("auto_submit", "1") == "1"

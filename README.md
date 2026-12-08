@@ -27,6 +27,7 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
   - things you could go do to close real gaps
 - **Cover letters** you can edit.
 - **Answer memory:**
+  - a job where every page went on by itself and nothing was new this time is submitted by the app (Profile > Submitting turns this off); anything new stops before Submit
   - short answers fill themselves once you've given them; skipping one makes it wait for you again until you confirm it
   - writing answers you saved are reused as is (except one that names the company it was written for), and every version is kept
   - pages with Education / Work Experience entries go on by themselves unless an entry couldn't be filled

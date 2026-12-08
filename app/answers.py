@@ -98,6 +98,13 @@ def essay_written_for(qid: int) -> str:
     return (r["company"] or "") if r else ""
 
 
+def match_link(text: str) -> dict | None:
+    """The remembered match for this wording (question_matches row), or None."""
+    with db.db() as c:
+        r = c.execute("SELECT * FROM question_matches WHERE norm_text=?", (normalize(text),)).fetchone()
+    return dict(r) if r else None
+
+
 def question_matches() -> list[dict]:
     """Wordings Claude matched to a saved question (or to none), with that question's text."""
     with db.db() as c:
