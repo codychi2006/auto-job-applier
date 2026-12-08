@@ -1927,7 +1927,7 @@ READ_JS = r"""
     const el = document.querySelector(f.selector);
     if (!el) return null;
     if (f.type === 'checkbox') return el.checked ? 'Yes' : '';
-    if (f.type === 'buttons') { const b = el.querySelector('[aria-pressed=true]'); return b ? clean(b.innerText) : ''; }
+    if (f.type === 'buttons') { const b = el.querySelector('[aria-pressed=true], [role=radio][aria-checked=true]'); return b ? clean(b.innerText) : ''; }
     if (f.type === 'checkbox_group') return Array.from(el.querySelectorAll('input[type=checkbox]')).filter(c => c.checked)
       .map(c => clean(((c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || c.closest('label') || {}).innerText || c.value)).join('; ');
     if (f.type === 'date_parts') {
@@ -1971,6 +1971,15 @@ def mark_for_review(page, selectors) -> None:
         try:
             page.eval_on_selector(sel, "e => { e.style.outline = '3px solid #ffcc00'; "
                                        "e.title = 'Check this before you continue'; }")
+        except Exception:
+            pass
+
+
+def mark_flagged(page, notes: dict) -> None:
+    """Claude's answers C should check (guesses, drafts, doubts, changed rules): orange, the reason on hover."""
+    for sel, note in (notes or {}).items():
+        try:
+            page.eval_on_selector(sel, "(e, t) => { e.style.outline = '3px solid #ff8800'; e.title = t; }", note)
         except Exception:
             pass
 
