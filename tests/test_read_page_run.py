@@ -17,11 +17,13 @@ class Mapped(FakeSession):
     def __init__(self, controls=(COLOR_C, SPONSOR), grow=(), sig="s1", **kw):
         super().__init__(**kw)
         self.controls, self.grow, self.sig = list(controls), list(grow), sig
+        self.start = len(self.controls)
         self.maps, self.more, self.located = 0, [], []
 
     def _pm(self):
         cs = {c.id: c for c in self.controls}
-        return PageMap(lines=[CTRL + c.id for c in self.controls], controls=cs, sig=self.sig, cut=False)
+        sig = self.sig if len(cs) <= self.start else f"{self.sig}+{len(cs)}"  # new questions: a new sig, as on a real page
+        return PageMap(lines=[CTRL + c.id for c in self.controls], controls=cs, sig=sig, cut=False)
 
     def page_map(self, job_id, fields):
         self.maps += 1
@@ -143,7 +145,7 @@ def test_known_page_not_read_again(tmp_db, monkeypatch):
     qid = answers.record("Favorite color", "text", "blue", "new", None)
     calls = _claude(monkeypatch, exc=AssertionError("Claude called"))
     jid, run = _run(tmp_db, Mapped(controls=[COLOR_C], fields=[COLOR]))
-    assert calls == [] and states(run)[jid] in ("ready", "done")  # a saved answer is trusted after 1 answer
+    assert calls == [] and states(run)[jid] in ("ready", "done")
 
 
 def test_new_question_changes_sig_and_reads(tmp_db, monkeypatch):
@@ -309,3 +311,62 @@ def test_claude_sees_few_saved_answers_and_none_address_like(tmp_db, monkeypatch
     texts = [q for q, _ in got["saved"]]
     assert "Street address" not in texts and "Zip code" not in texts and len(texts) <= runner.SAVED_FOR_CLAUDE
     assert got["profile"].get("school") == "SBU" and "locations" not in got["profile"] and "keywords" not in got["profile"]
+
+
+# ---- known pages are fast: no Claude when the rules cover them ----
+OPTIONAL = MapControl(id="c9", kind="text", label="Middle name", required=False)
+MIDDLE = Field("#m", "Middle name", "text")
+
+
+def test_read_with_a_guess_still_marks_page(tmp_db, monkeypatch):
+    answers.record("Favorite color", "text", "blue", "new", None)
+    _claude(monkeypatch, [PageRead(items=[sponsor("Yes", "guess")], disagree=[])])
+    _run(tmp_db, Mapped(fields=[COLOR]))
+    assert rules.read_page_known(HOST, "s1")
+
+
+def test_known_page_skips_read_with_optional_question_left_empty(tmp_db, monkeypatch):
+    rules.mark_read(HOST, "s1")
+    answers.record("Favorite color", "text", "blue", "new", None)
+    calls = _claude(monkeypatch, exc=AssertionError("Claude called"))
+    jid, run = _run(tmp_db, Mapped(controls=[COLOR_C, OPTIONAL], fields=[COLOR, MIDDLE]))
+    assert calls == [] and states(run)[jid] in ("ready", "done")
+
+
+def test_known_page_reads_when_a_required_question_is_empty(tmp_db, monkeypatch):
+    rules.mark_read(HOST, "s1")
+    calls = _claude(monkeypatch, [PageRead(items=[], disagree=[])])
+    _run(tmp_db, Mapped(controls=[COLOR_C], fields=[COLOR]))  # Favorite color is required, nothing saved
+    assert len(calls) == 1
+
+
+def _saved(text, value):
+    qid = answers.record(text, "text", value, "new", None)
+    answers.record(text, "text", value, "confirmed", None, qid)
+
+
+def test_followup_with_saved_answer_filled_without_claude(tmp_db, monkeypatch):
+    _saved("Favorite color", "blue")
+    _saved("Follow-up 3", "saved three")
+    rules.mark_read(HOST, "s1")
+    calls = _claude(monkeypatch, exc=AssertionError("Claude called"))
+    fake = Mapped(controls=[COLOR_C], fields=[COLOR], grow=[_c(3)])
+    jid, run = _run(tmp_db, fake)
+    wait_for(lambda: fake.more)
+    assert calls == [] and fake.more[0] == {'[data-aja-id="c3"]': "saved three"}
+    wait_for(lambda: states(run)[jid] in ("ready", "done"))
+    assert run.slot(jid).prefilled.get('[data-aja-id="c3"]') == "saved three"
+
+
+def test_followup_read_is_remembered(tmp_db, monkeypatch):
+    _saved("Favorite color", "blue")
+    calls = _claude(monkeypatch, [PageRead(items=[], disagree=[]), _fill(3)])
+    _run(tmp_db, Mapped(controls=[COLOR_C], fields=[COLOR], grow=[_c(3)]))
+    wait_for(lambda: len(calls) == 2)
+    wait_for(lambda: rules.read_page_known(HOST, "s1+2"))
+    runner.close()
+    calls2 = _claude(monkeypatch, exc=AssertionError("Claude called"))  # same page again: optional follow-up empty
+    fake = Mapped(controls=[COLOR_C], fields=[COLOR], grow=[_c(3)])
+    jid, run = _run(tmp_db, fake)
+    wait_for(lambda: states(run)[jid] in ("ready", "done"))
+    assert calls2 == []

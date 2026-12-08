@@ -271,14 +271,14 @@ class PageMap:
 
 
 def _sig(host: str, lines: list, controls: dict) -> str:
+    """The page's questions (host, then each control's kind, label, choices and required flag, in page order).
+    Other text (the job title, help text, an uploaded file's name) is left out, so the same form for another job
+    is the same page; a new question changes it."""
     parts = [host]
     for line in lines:
-        if line.startswith(CTRL):
-            c = controls.get(line[1:])
-            if c:
-                parts.append(f"{c.kind}|{c.label}|{'|'.join(c.options)}")
-        else:
-            parts.append(line)
+        c = controls.get(line[1:]) if line.startswith(CTRL) else None
+        if c:
+            parts.append(f"{c.kind}|{c.label}|{'|'.join(c.options)}|{'req' if c.required else ''}")
     text = re.sub(r"\d+", "", "\n".join(parts).lower())
     return hashlib.sha1(text.encode()).hexdigest()[:20]
 

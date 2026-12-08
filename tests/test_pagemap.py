@@ -150,3 +150,19 @@ def test_small_search_form_is_not_mistaken_for_the_application(session):
     pm, _ = session.page_map(1, [])
     labels = {c.label for c in pm.controls.values()}
     assert "Have you ever worked for us before?" in labels and "First name" in labels
+
+
+def _raw(lines, controls):
+    return {"host": "acme.test", "lines": lines, "controls": controls}
+
+
+def test_sig_ignores_page_text_but_not_questions():
+    q = {"id": "c1", "kind": "text", "label": "Favorite color", "required": True}
+    a = pagemap.from_raw(_raw(["Apply for Software Intern", "\x00c1", "resume.pdf"], [q]))
+    b = pagemap.from_raw(_raw(["Apply for Data Analyst", "\x00c1", "Uploaded: cv-final.pdf"], [q]))
+    assert a.sig == b.sig  # the same questions: the same page, whatever job it is for
+    more = {"id": "c2", "kind": "radio_group", "label": "Need sponsorship?", "options": ["Yes", "No"]}
+    c = pagemap.from_raw(_raw(["Apply for Data Analyst", "\x00c1", "\x00c2"], [q, more]))
+    assert c.sig != b.sig
+    d = pagemap.from_raw(_raw(["\x00c1"], [{**q, "required": False}]))
+    assert d.sig != a.sig
