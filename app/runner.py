@@ -18,7 +18,7 @@ follow_instruction = ai.follow_instruction
 CAPTCHA_WAIT_S = 900  # how long a form waits for C to solve a CAPTCHA before it pauses with Continue
 CAPTCHA_POLL_S = 2
 YOU_WAIT_S = 1800  # how long a paused unexpected page is watched for C to handle it
-CAPTCHA_WAIT = "Solve the CAPTCHA in the browser window; the app carries on by itself once it's gone."
+CAPTCHA_WAIT = "Solve the CAPTCHA in the browser window (press Show tab); the app carries on by itself once it's gone."
 CAPTCHA_TIMEOUT = ("The CAPTCHA in the browser window wasn't solved within 15 minutes. Solve it there, then press "
                    "Continue.")
 MAX_ASSISTS = 3  # assisted steps (remembered or Claude's) on unrecognized pages, per Next
@@ -611,7 +611,7 @@ class Run:
             self._cond.notify_all()
 
     def _pause(self, slot, msg, resume, fail=True) -> bool:
-        """About to stop for C. With a CAPTCHA in the tab: show the tab and wait for C to solve it, then carry on
+        """About to stop for C. With a CAPTCHA in the tab: wait for C to solve it, then carry on
         (resume "open": pick up from the tab like Continue; "next": try Next again). Returns True when waiting."""
         session = self._session()
         try:
@@ -622,11 +622,7 @@ class Run:
             if fail:
                 self._fail(slot, msg)
             return False
-        try:
-            session.show_tab(slot.job_id)
-        except Exception:
-            pass
-        now = time.monotonic()
+        now = time.monotonic()  # the tab stays where it is: Review offers Show tab, so C isn't interrupted
         with self._cond:
             slot.state, slot.error = "captcha", CAPTCHA_WAIT
             self._captchas[slot.job_id] = [now + CAPTCHA_WAIT_S, now + CAPTCHA_POLL_S, resume]

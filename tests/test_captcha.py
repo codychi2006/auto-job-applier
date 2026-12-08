@@ -80,7 +80,7 @@ def _to_captcha(tmp_db, fake):
 def test_captcha_waits_then_carries_on(tmp_db, fast):
     fake = Captcha()
     jid, run = _to_captcha(tmp_db, fake)
-    assert fake.shown == [jid] and run.slot(jid).error == runner.CAPTCHA_WAIT
+    assert fake.shown == [] and run.slot(jid).error == runner.CAPTCHA_WAIT
     assert tmp_db.get_job(jid)["prep_error"] is None
     fake.solved = True
     wait_for(lambda: states(run).get(jid) == "done")

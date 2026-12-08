@@ -470,6 +470,16 @@ async def review_tell(request: Request, job_id: int):
     return back(f"/review/{job_id}")
 
 
+@app.post("/review/{job_id}/show")
+def review_show(request: Request, job_id: int):
+    """C pressed Show tab: bring the app's browser window forward with this job's tab."""
+    try:
+        filler.session().show_tab(job_id)
+    except Exception as e:
+        return _error(request, f"Couldn't show the tab: {e}", 409)
+    return back(f"/review/{job_id}")
+
+
 @app.post("/review/{job_id}/drop")
 def review_drop(request: Request, job_id: int):
     run = runner.current()

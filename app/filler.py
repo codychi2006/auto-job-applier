@@ -1858,14 +1858,34 @@ def mark_for_review(page, selectors) -> None:
 
 
 # ---- visible browser, owned by one worker thread (Playwright sync objects are thread-bound) ----
+MINIMIZED_ARGS = ["--start-minimized"]  # the window stays out of C's way; Show tab on Review brings it forward
+
+
 def _default_launcher(p, profile_dir: str):
+    kw = {"headless": False, "args": MINIMIZED_ARGS}
     try:
-        return p.chromium.launch_persistent_context(profile_dir, headless=False, channel="chrome")
+        return p.chromium.launch_persistent_context(profile_dir, channel="chrome", **kw)
     except Exception:
         exe = shutil.which("google-chrome") or shutil.which("chromium")
         if exe:
-            return p.chromium.launch_persistent_context(profile_dir, headless=False, executable_path=exe)
-        return p.chromium.launch_persistent_context(profile_dir, headless=False)
+            try:
+                return p.chromium.launch_persistent_context(profile_dir, executable_path=exe, **kw)
+            except Exception:
+                pass
+        return p.chromium.launch_persistent_context(profile_dir, **kw)
+
+
+def _restore_window(page) -> None:
+    """Un-minimize the browser window holding this page. Best effort: never raises."""
+    try:
+        cdp = page.context.new_cdp_session(page)
+        try:
+            win = cdp.send("Browser.getWindowForTarget")["windowId"]
+            cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": {"windowState": "normal"}})
+        finally:
+            cdp.detach()
+    except Exception:
+        pass
 
 
 def _with_sections(page, problems, sections):
@@ -1965,6 +1985,7 @@ class BrowserSession:
         def go(ctx):
             page = ctx.new_page()
             page.goto(url, wait_until="domcontentloaded")
+            _restore_window(page)
             page.bring_to_front()
         self.call(go)
 
@@ -1998,7 +2019,6 @@ class BrowserSession:
                 page.goto(url)  # opened for C to use by hand; nothing is read or filled
                 return None
             if cont and page is not None and not page.is_closed() and not is_blocked(page.url):
-                page.bring_to_front()
                 page, fields = self._advance(page, job, wait_ms=3000, prefer_autofill=prefer_autofill)
                 if looks_like_application(fields) or needs_sign_in(fields):
                     return fields
@@ -2045,7 +2065,6 @@ class BrowserSession:
             page = self._pages.get(job_id)
             if page is None or page.is_closed():
                 raise RuntimeError(TAB_CLOSED)
-            page.bring_to_front()
             return _with_sections(page, fill(page, plan, answers, resume_path, cover_letter_path, drafted), sections)
         return self.call(go, timeout=300)
 
@@ -2167,8 +2186,12 @@ class BrowserSession:
         return self.call(lambda ctx: has_captcha(self._page(job_id)))
 
     def show_tab(self, job_id: int) -> None:
-        """Bring the job's tab to the front, for C to solve what's there."""
-        self.call(lambda ctx: self._page(job_id).bring_to_front())
+        """C pressed Show tab: restore the window and bring the job's tab to the front. Only C's action does this."""
+        def go(ctx):
+            page = self._page(job_id)
+            _restore_window(page)
+            page.bring_to_front()
+        self.call(go)
 
     def watch_page(self, job_id: int) -> None:
         """While C handles a paused page in the tab: record their clicks and what they type (never passwords),
