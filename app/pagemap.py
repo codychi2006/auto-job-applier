@@ -19,7 +19,8 @@ MAP_JS = r"""
   let root = [...document.querySelectorAll('[role=dialog], dialog[open]')].find(d => shown(d) && count(d)) || null;
   if (!root) {
     const forms = [...document.querySelectorAll('form')].filter(shown).sort((a, b) => count(b) - count(a));
-    root = forms.length && count(forms[0]) ? forms[0] : document.body;
+    // A <form> is the application only when it holds most of the page's controls (not a header search box).
+    root = forms.length && count(forms[0]) && count(forms[0]) * 2 >= count(document.body) ? forms[0] : document.body;
   }
   // Ids: an element keeps its id across maps; new ones continue the numbering.
   // The counter only goes up (kept on <html>), so a box the site re-drew never gets an old box's id.
@@ -53,17 +54,28 @@ MAP_JS = r"""
     if (el.getAttribute('aria-label')) return [clean(el.getAttribute('aria-label')), false];
     return ['', false];
   };
+  // The question's own text inside a group's box ("<p>Have you worked here?</p>" above its radios), not an option's.
+  const innerTitle = g => {
+    const skip = 'label, button, [role=radio], [role=option], [role=button], [role=checkbox], input, select, textarea, option';
+    for (const el of g.querySelectorAll('*')) {
+      if (el.matches(skip) || el.closest(skip) || !shown(el)) continue;
+      const own = clean([...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(' '));
+      if (own) return [own.slice(0, 300), star([...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(' '))];
+    }
+    return null;
+  };
   const groupLabel = g => {
     const lg = g.querySelector('legend'); if (lg && clean(lg.innerText)) return [clean(lg.innerText), reqMark(lg)];
     const lb = byIds(g.getAttribute('aria-labelledby')); if (lb) return [lb, false];
     if (g.getAttribute('aria-label')) return [clean(g.getAttribute('aria-label')), false];
+    const t = innerTitle(g); if (t) return t;
     return [near(g), false];
   };
   const optText = el => clean(((el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el.closest('label') || {}).innerText || el.getAttribute('aria-label') || el.value || el.innerText);
   const chip = el => { const box = el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id^="formField"]');
     const items = box ? [...box.querySelectorAll('[data-automation-id=selectedItem]')] : [];
     return items.map(x => clean(x.innerText)).filter(Boolean).join('; '); };
-  const blank = /^(select( one)?|choose( one)?|please select|select\.\.\.|--.*|)$/i;
+  const blank = {test: t => /^(select( an?)?( one| option)?|choose( one)?|please (select|choose)( one)?|)$/i.test(String(t || '').replace(/[^a-z ]/gi, ' ').replace(/\s+/g, ' ').trim())};  // no choice yet ("Select...", "–Select–", "-- Choose --")
   const common = els => { let a = els[0].parentElement; while (a && !els.every(e => a.contains(e))) a = a.parentElement; return a; };
 
   const controls = []; const owner = new Map();  // element -> control id: its subtree is the control's
@@ -111,6 +123,21 @@ MAP_JS = r"""
     const [label] = groupLabel(box);
     const on = opts.find(x => x.getAttribute('aria-pressed') === 'true');
     add(box, {kind: 'buttons', label, options: texts, required: false, state: on ? clean(on.innerText) : '', filled: !!on});
+  }
+  // Plain choice buttons (Ashby draws Yes / No as ordinary buttons with no pressed state): 2-6 short buttons that
+  // are the only children of their box, under a question's text, and none of them a form action.
+  const action = /submit|apply|send|finish|complete|next|back|previous|continue|add|remove|delete|upload|cancel|save|edit|close|clear/i;
+  for (const b of root.querySelectorAll('button[type=button], [role=button]:not(button)')) {
+    const box = b.parentElement;
+    if (!box || rows.has(box) || taken(box)) continue; rows.add(box);
+    const kids = [...box.children].filter(shown);
+    const opts = kids.filter(x => x.matches('button, [role=button]'));
+    const texts = opts.map(x => clean(x.innerText || x.getAttribute('aria-label')));
+    if (opts.length < 2 || opts.length > 6 || opts.length !== kids.length) continue;
+    if (texts.some(t => !t || t.length > 30 || action.test(t))) continue;
+    const [label] = groupLabel(box);
+    if (!label) continue;
+    add(box, {kind: 'buttons', label, options: texts, required: false, state: '', filled: false});
   }
   // Single controls.
   const singles = 'input, select, textarea, [contenteditable=true], [role=combobox], button[aria-haspopup=listbox], [role=checkbox], [role=switch], [role=textbox], [role=spinbutton]';

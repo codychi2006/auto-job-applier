@@ -123,6 +123,35 @@ def test_workday_chip_counts_as_filled(session):
     assert sk.filled and sk.state == "Python"
 
 
+def test_radio_group_presses_the_radio_not_a_nearby_button(session):
+    _open(session, "human3.html")
+    pm, _ = session.page_map(1, [])
+    auth = next(c for c in pm.controls.values() if c.kind == "radio_group")
+    session.call(lambda ctx: filler._set(session._page(1), pagemap.field_for(auth), "No"))
+    got = session.call(lambda ctx: session._page(1).evaluate(
+        "() => [document.querySelector('input[value=no]').checked, [...document.querySelectorAll('[aria-pressed=true]')].length]"))
+    assert got == [True, 0]
+
+
+def test_plain_choice_buttons_are_a_question(session):
+    _open(session, "human3.html")
+    pm, _ = session.page_map(1, [])
+    over = [c for c in pm.controls.values() if c.label == "Are you over 18?"]
+    assert len(over) == 1 and over[0].kind == "buttons" and over[0].options == ["Yes", "No"]
+    assert not any(c.options == ["Add another", "Remove"] for c in pm.controls.values())
+    session.call(lambda ctx: filler._set(session._page(1), pagemap.field_for(over[0]), "No"))
+    on = session.call(lambda ctx: session._page(1).evaluate(
+        "() => [...document.querySelectorAll('button')].filter(b => b.dataset.on).map(b => b.innerText)"))
+    assert on == ["No"]
+
+
+def test_small_search_form_is_not_mistaken_for_the_application(session):
+    _open(session, "human4.html")
+    pm, _ = session.page_map(1, [])
+    labels = {c.label for c in pm.controls.values()}
+    assert "Have you ever worked for us before?" in labels and "First name" in labels
+
+
 def _raw(lines, controls):
     return {"host": "acme.test", "lines": lines, "controls": controls}
 

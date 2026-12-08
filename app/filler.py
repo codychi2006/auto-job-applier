@@ -115,7 +115,7 @@ SCAN_JS = r"""
     return false;
   };
   const sec = el => (el.closest('[data-aja-section]') || {dataset: {}}).dataset.ajaSection || '';  // inside Education / Work Experience
-  const blank = /^(select( one)?|choose( one)?|please select|--.*|)$/i;  // a dropdown showing no choice yet
+  const blank = {test: t => /^(select( an?)?( one| option)?|choose( one)?|please (select|choose)( one)?|)$/i.test(String(t || '').replace(/[^a-z ]/gi, ' ').replace(/\s+/g, ' ').trim())};  // no choice yet ("Select...", "–Select–", "-- Choose --")
   const out = []; const seenRadio = new Set(); const grouped = new Set(); const seenDate = new Set();
   // Checkbox groups: one question (the legend) whose answers are its ticked boxes. A fieldset / group holding only
   // checkboxes, 2 or more (Workday's "-CheckboxGroup" draws its options in a virtual list, so 1 drawn is enough).
@@ -1345,7 +1345,8 @@ QUESTION_TEXT_JS = r"""
   let root = [...document.querySelectorAll('[role=dialog], dialog[open]')].find(d => visible(d) && count(d)) || null;
   if (!root) {
     const forms = [...document.querySelectorAll('form')].filter(visible).sort((a, b) => count(b) - count(a));
-    root = forms.length && count(forms[0]) ? forms[0] : document.body;
+    // A <form> is the application only when it holds most of the page's controls (not a header search box).
+    root = forms.length && count(forms[0]) && count(forms[0]) * 2 >= count(document.body) ? forms[0] : document.body;
   }
   return (root ? root.innerText : '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim().slice(0, max);
 }
@@ -1425,12 +1426,14 @@ PRESS_IN_JS = r"""
   // A question from the page map: click the option whose text is the answer (button, ARIA radio, or native radio).
   const clean = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
   const box = document.querySelector(sel); if (!box) return 'gone';
-  for (const o of box.querySelectorAll('button, [role=button], [role=radio], [role=option]'))
-    if (clean(o.innerText || o.getAttribute('aria-label')) === clean(want)) { o.click(); return 'ok'; }
+  // Native radios first: a radio group's box can also hold another question's buttons with the same text.
   for (const r of box.querySelectorAll('input[type=radio], input[type=checkbox]')) {
     const l = (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)) || r.closest('label');
     if (clean((l && l.innerText) || r.value) === clean(want)) { (l || r).click(); if (!r.checked) r.click(); return 'ok'; }
   }
+  if (box.querySelector('input[type=radio]')) return 'none';
+  for (const o of box.querySelectorAll('button, [role=button], [role=radio], [role=option]'))
+    if (clean(o.innerText || o.getAttribute('aria-label')) === clean(want)) { o.click(); return 'ok'; }
   return 'none';
 }
 """
@@ -1786,6 +1789,7 @@ def _profile_choice(f, profile: dict) -> str | None:
 def plan_fill(fields: list[Field], profile: dict, lookup, skip_filled: bool = True) -> FillPlan:
     """Pure: decide what is known from the profile and what must be asked. lookup(label, field_type) -> Lookup."""
     plan = FillPlan()
+    unnamed = []  # file boxes that don't say what they're for ("file-input")
     for f in fields:
         if f.section:  # Education / Work Experience entry: filled from the library, not asked
             continue
@@ -1793,10 +1797,13 @@ def plan_fill(fields: list[Field], profile: dict, lookup, skip_filled: bool = Tr
             plan.already.append(f)
             continue
         if f.field_type == "file":
-            if _COVER.search(f.label) and not plan.cover_selector:
+            words = f"{f.label} {f.context}"
+            if _COVER.search(words) and not plan.cover_selector:
                 plan.cover_selector = f.selector
-            elif _RESUME.search(f.label) and not plan.resume_selector:
+            elif _RESUME.search(words) and not plan.resume_selector:
                 plan.resume_selector = f.selector
+            elif not _COVER.search(words):
+                unnamed.append(f)
             continue
         if f.field_type != "checkbox":
             v = _profile_choice(f, profile) if f.field_type in CHOICE_TYPES else _profile_value(f.label, profile)
@@ -1810,6 +1817,8 @@ def plan_fill(fields: list[Field], profile: dict, lookup, skip_filled: bool = Tr
                                                no_memory=True))
             continue
         plan.questions.append(PlanQuestion(f, lookup(f.label, f.field_type)))
+    if not plan.resume_selector and unnamed:  # an application's only unnamed file box takes the resume
+        plan.resume_selector = next((f.selector for f in unnamed if f.required), unnamed[0].selector)
     return plan
 
 
@@ -1988,7 +1997,8 @@ READ_JS = r"""
     if (f.type === 'radio') {
       if (!document.querySelector(f.selector)) return null;
       const c = document.querySelector(f.selector + ':checked');
-      return c ? clean((c.closest('label') || {}).innerText || c.value) : '';
+      const l = c && ((c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || c.closest('label'));
+      return c ? clean((l || {}).innerText || c.value) : '';
     }
     const el = document.querySelector(f.selector);
     if (!el) return null;

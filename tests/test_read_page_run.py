@@ -224,7 +224,7 @@ def _c(i):
 
 def _fill(i):
     return PageRead(items=[ReadItem(question=f"Follow-up {i}", controls=[f"c{i}"], do="type", value=f"v{i}",
-                                    source="profile", profile_key=f"k{i}")], disagree=[])
+                                    source="guess")], disagree=[])
 
 
 def test_followup_question_filled(tmp_db, monkeypatch):
@@ -279,6 +279,32 @@ def test_followups_run_off_the_browser_worker_and_skip_profile(tmp_db, monkeypat
     jid, run = _run(tmp_db, fake, profile={"first_name": "Ann"})
     wait_for(lambda: fake.more and states(run)[jid] == "ready")
     assert fake.more_thread is not fake.worker and fake.more_known == {}
+
+
+# ---- deferred review items ----
+def test_merge_error_means_no_read(tmp_db, monkeypatch):
+    from app import readpage
+    _claude(monkeypatch, [PageRead(items=[sponsor()], disagree=[])])
+    monkeypatch.setattr(readpage, "merge", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    jid, run = _run(tmp_db, Mapped(fields=[COLOR]))
+    assert states(run)[jid] == "ready" and len(run.slot(jid).plan.questions) == 1
+
+
+def test_claude_sees_few_saved_answers_and_none_address_like(tmp_db, monkeypatch):
+    got = {}
+
+    def fake(outline, profile, saved, resume, job, client=None):
+        got.update(profile=profile, saved=saved)
+        return PageRead(items=[], disagree=[])
+    monkeypatch.setattr(runner, "read_page", fake)
+    answers.record("Street address", "text", "12 Main St", "new", None)
+    answers.record("Zip code", "text", "11790", "new", None)
+    for i in range(60):
+        answers.record(f"Question number {i} about you", "text", f"a{i}", "new", None)
+    _run(tmp_db, Mapped(fields=[COLOR]), profile={"school": "SBU", "locations": "NYC", "keywords": "python"})
+    texts = [q for q, _ in got["saved"]]
+    assert "Street address" not in texts and "Zip code" not in texts and len(texts) <= runner.SAVED_FOR_CLAUDE
+    assert got["profile"].get("school") == "SBU" and "locations" not in got["profile"] and "keywords" not in got["profile"]
 
 
 # ---- known pages are fast: no Claude when the rules cover them ----

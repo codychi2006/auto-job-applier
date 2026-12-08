@@ -14,6 +14,7 @@
 {% if slot.state == 'ready' %}
 {{ tell(job) }}
 {% for p in slot.problems %}<div class="card bad">{{ p }}</div>{% endfor %}
+{% if slot.read_cut %}<div class="card bad">More questions kept appearing after Claude filled them (or the page was too long for one read), so this page waits for you. Look over the whole tab before you continue.</div>{% endif %}
 {% if slot.missed %}<div class="card bad">The app couldn't find these questions on this page. Answer them in the tab:
 <ul>{% for m in slot.missed %}<li>{{ m.question }}{% if m.required %} <b>(required)</b>{% endif %}</li>{% endfor %}</ul></div>{% endif %}
 {% if plan.already %}<details class="card"><summary>Already filled on the site, left as is ({{ plan.already|length }})</summary>

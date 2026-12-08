@@ -23,7 +23,7 @@ def test_checkbox_and_unchecked_types():
     assert fieldfix.stuck("checkbox", "Yes", "Yes") is True
     assert fieldfix.stuck("checkbox", "Yes", "") is False
     assert fieldfix.stuck("checkbox", "No", "") is True
-    for t in ("select", "radio", "combobox", "listbox", "buttons", "checkbox_group", "file"):
+    for t in ("select", "combobox", "listbox", "buttons", "checkbox_group", "file"):  # radios are checked now (Workday)
         assert fieldfix.stuck(t, "x", "") is None
 
 

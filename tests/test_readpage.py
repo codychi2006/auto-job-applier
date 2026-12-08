@@ -228,3 +228,12 @@ def test_notes_never_show_name_or_address(tmp_db):
         plan.known_fields.append(Field(selector=sel, label=label, field_type="text"))
     notes = readpage.notes_for(plan, {"#n": "c1", "#c": "c2"})
     assert "Jane Doe" not in notes["c1"] and "Springfield" not in notes["c2"]
+
+
+def test_disagree_on_question_without_lookup_is_safe(tmp_db):
+    plan = FillPlan()
+    q = q_on("#a")
+    q.lookup = None
+    plan.questions.append(q)
+    m = readpage.merge(plan, read(disagree=[_disagree()]), pm_of(ctrl("c1")), {"#a": "c1"}, {}, HOST)
+    assert m.notes == 1 and plan.questions[0].claude_note

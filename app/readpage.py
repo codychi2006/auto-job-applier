@@ -224,7 +224,9 @@ def _disagree(plan, d, by_id, profile, host, out) -> None:
         f = obj
         refs, text, current = _known_refs(f), f.label, plan.known.get(f.selector, "")
     else:
-        refs, text, current = obj.refs or refs_for(obj), obj.text, (obj.lookup.answer if obj.lookup else "")
+        if obj.lookup is None:
+            obj.lookup = Lookup(None, "short", None, False)
+        refs, text, current = obj.refs or refs_for(obj), obj.text, obj.lookup.answer
     better = d.better
     if d.better_kind == "profile_key":
         better = (profile or {}).get(d.better, "") or ""

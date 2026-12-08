@@ -45,6 +45,8 @@ def stuck(field_type: str, intended: str, current) -> bool | None:
         return bool(re.sub(r"\D", "", intended)) and re.sub(r"\D", "", intended) == re.sub(r"\D", "", current)
     if field_type in TEXTLIKE:
         return bool(current.strip()) and _alnum(intended) == _alnum(current)
+    if field_type == "radio":  # a styled radio (Workday) can ignore the click
+        return bool(current.strip()) and _alnum(intended) == _alnum(current)
     return None
 
 

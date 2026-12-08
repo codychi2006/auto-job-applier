@@ -1,0 +1,19 @@
+<!doctype html>
+<html><body>
+<form id="app">
+  <div class="q"><p>Are you authorized to work here?</p>
+    <div><label><input type="radio" name="auth" value="yes"> Yes</label></div>
+    <div class="other"><span>Open to relocation?</span>
+      <div><button type="button" aria-pressed="false" onclick="press(this)">Yes</button><button type="button" aria-pressed="false" onclick="press(this)">No</button></div></div>
+    <div><label><input type="radio" name="auth" value="no"> No</label></div>
+  </div>
+  <div class="q"><span>Are you over 18?</span>
+    <div><button type="button" onclick="this.dataset.on='1'">Yes</button><button type="button" onclick="this.dataset.on='1'">No</button></div></div>
+  <div><button type="button">Add another</button><button type="button">Remove</button></div>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+function press(b){ b.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b ? 'true' : 'false')); }
+document.getElementById('app').addEventListener('submit', e => e.preventDefault());
+</script>
+</body></html>
