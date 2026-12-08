@@ -87,3 +87,14 @@ def test_find_jobs_replaced_by_update_postings(client):
     r = client.get("/")
     assert "Find jobs" not in r.text and "Update postings" in r.text
     assert client.post("/find").status_code in (404, 405)
+
+
+@pytest.mark.parametrize("name", ["Figma", "Stripe", "Ramp", "Scale AI", "Hudson River Trading",
+                                  "Jane Street Capital", "Netflix", "Meta", "Anduril Industries", "Notion Labs"])
+def test_startups_count_as_big(name):
+    assert bigco.matches(name, {bigco.norm(n) for n in bigco.DEFAULT})
+
+
+@pytest.mark.parametrize("name", ["Mercury Systems", "Cruise Lines", "Acme"])
+def test_lookalikes_not_big(name):
+    assert not bigco.matches(name, {bigco.norm(n) for n in bigco.DEFAULT})
