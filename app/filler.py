@@ -354,22 +354,35 @@ def _close_dropdown(page) -> None:
 
 
 SCROLL_JS = r"""
-() => {
-  // Scroll the open list down one screen (long lists such as Country only draw what's in view).
+(jump) => {
+  // Scroll the open list down one screen (long lists such as Country only draw what's in view), or with jump
+  // straight to its end (a list that keeps every row in the page: only its next batch is missing).
   const first = document.querySelector('[data-aja-opt]');
   let box = first && first.parentElement;
   while (box && !(box.scrollHeight > box.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
   if (!box) return false;
   const before = box.scrollTop;
-  box.scrollTop = before + Math.max(40, box.clientHeight * 0.8);
+  box.scrollTop = jump ? box.scrollHeight : before + Math.max(40, box.clientHeight * 0.8);
   return box.scrollTop > before;
 }
 """
 
+KEEPS_ROWS_JS = r"""
+() => {
+  // Does the open list keep every loaded row in the page? A virtual list only has about a screenful of rows.
+  const rows = [...document.querySelectorAll('[data-aja-opt]')];
+  let box = rows[0] && rows[0].parentElement;
+  while (box && !(box.scrollHeight > box.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+  if (!box || rows.length < 2) return false;
+  const tall = rows.reduce((h, r) => h + r.getBoundingClientRect().height, 0);
+  return tall >= box.scrollHeight * 0.9 && tall > box.clientHeight * 2;
+}
+"""
 
-def _scroll_options(page) -> bool:
+
+def _scroll_options(page, jump: bool = False) -> bool:
     try:
-        moved = page.evaluate(SCROLL_JS)
+        moved = page.evaluate(SCROLL_JS, jump)
     except Exception:
         return False
     if moved:
@@ -377,10 +390,10 @@ def _scroll_options(page) -> bool:
     return moved
 
 
-def _scroll_more(page, patient: bool = False) -> bool:
+def _scroll_more(page, patient: bool = False, jump: bool = False) -> bool:
     """Scroll the open list on. At its end, a long list (patient) gets up to 2 seconds to load its next batch
     (Workday's Country list loads 50 at a time)."""
-    if _scroll_options(page):
+    if _scroll_options(page, jump):
         return True
     for _ in range(5 if patient else 0):
         page.wait_for_timeout(400)
@@ -388,9 +401,16 @@ def _scroll_more(page, patient: bool = False) -> bool:
             page.evaluate(OPTIONS_JS)  # the list redrew: mark its rows again so the scroll box can be found
         except Exception:
             return False
-        if _scroll_options(page):
+        if _scroll_options(page, jump):
             return True
     return False
+
+
+def _keeps_rows(page) -> bool:
+    try:
+        return bool(page.evaluate(KEEPS_ROWS_JS))
+    except Exception:
+        return False
 
 
 SEARCH_LIST_MAX = 150  # a search box with a longer list (schools, cities, employers) is left to typing
@@ -412,7 +432,8 @@ def _all_option_texts(page, first: list[dict], limit: int | None = None) -> list
                 out.append(o)
         if limit is not None and len(out) > limit:
             raise TooManyChoices()
-        if not _scroll_more(page, patient=len(out) >= 20):
+        # every row is already in the page's HTML: read at once above; only the next batch needs the end
+        if not _scroll_more(page, patient=len(out) >= 20, jump=_keeps_rows(page)):
             break
         opts = page.evaluate(OPTIONS_JS)
     return out
