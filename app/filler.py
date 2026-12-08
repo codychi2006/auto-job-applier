@@ -259,6 +259,13 @@ class PlanQuestion:
     not_question: bool = False  # Claude: placeholder/helper text, nothing to answer (left off Review)
     answer_type: str = ""    # Claude: yes_no | choice | search | date | number | text | writing ("" unknown)
     from_profile: bool = False  # the answer is a Profile value fitted onto this form's choices: filled, never saved
+    refs: list = dfield(default_factory=list)  # readpage.RuleRef: the rules behind this answer
+    from_read: bool = False  # found by Claude's page read (the scan missed it)
+    guess_note: str = ""     # Claude's guess: what it assumed (shown on Review, page waits)
+    claude_note: str = ""    # Claude disagrees with your answer: "Claude thinks: ..." (page waits)
+    claude_better: str = ""  # the answer Claude would give instead (Review's "Use Claude's answer")
+    changed_rule: str = ""   # Claude changed a rule it made for this question: why
+    draft: bool = False      # an essay question: the run drafts it with Claude
 
     @property
     def text(self) -> str:
@@ -1337,7 +1344,30 @@ def with_remembered(page, fields: list, rules: list) -> list:
     return out
 
 
+PRESS_IN_JS = r"""
+([sel, want]) => {
+  // A question from the page map: click the option whose text is the answer (button, ARIA radio, or native radio).
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const box = document.querySelector(sel); if (!box) return 'gone';
+  for (const o of box.querySelectorAll('button, [role=button], [role=radio], [role=option]'))
+    if (clean(o.innerText || o.getAttribute('aria-label')) === clean(want)) { o.click(); return 'ok'; }
+  for (const r of box.querySelectorAll('input[type=radio], input[type=checkbox]')) {
+    const l = (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)) || r.closest('label');
+    if (clean((l && l.innerText) || r.value) === clean(want)) { (l || r).click(); if (!r.checked) r.click(); return 'ok'; }
+  }
+  return 'none';
+}
+"""
+
+
 def _press_choice(page, f: Field, value: str) -> None:
+    if f.selector.startswith("[data-aja-id="):
+        got = page.evaluate(PRESS_IN_JS, [f.selector, value])
+        if got == "gone":
+            raise ChoiceNotFound(f"Couldn't find “{f.label}” on the page anymore.")
+        if got != "ok":
+            raise ChoiceNotFound(f"“{value}” isn't one of the choices for “{f.label}”.")
+        return
     if not page.evaluate(LOCATE_JS, f.context or f.label):
         raise ChoiceNotFound(f"Couldn't find “{f.label}” on the page anymore.")
     for b in page.query_selector_all(f"{QUESTION_BOX} button, {QUESTION_BOX} [role=button]"):
@@ -1781,8 +1811,8 @@ def prefill_values(plan: FillPlan) -> dict:
         lk = q.lookup
         if q.no_memory or lk is None or not lk.answer:
             continue
-        if lk.auto or q.field.field_type not in CHOICE_TYPES:
-            out[q.field.selector] = lk.answer
+        if lk.auto or q.guess_note or q.changed_rule or q.field.field_type not in CHOICE_TYPES:
+            out[q.field.selector] = lk.answer  # Claude's guesses go in too: you see them flagged on Review
     return out
 
 
@@ -2207,6 +2237,20 @@ class BrowserSession:
         except Exception:
             return fields
         return with_remembered(page, fields, rules) if rules else fields
+
+    def page_map(self, job_id: int, fields: list) -> tuple:
+        """The tab's page map (see pagemap.page_map) and which map control each scanned field belongs to."""
+        from . import pagemap
+
+        def go(ctx):
+            page = self._page(job_id)
+            pm = pagemap.page_map(page)
+            return pm, pagemap.link_fields(page, fields)
+        return self.call(go)
+
+    def fill_more(self, job_id: int, plan: FillPlan, values: dict) -> list:
+        """Fill values for questions found after the first fill (follow-ups). No uploads; never submits."""
+        return self.call(lambda ctx: fill(self._page(job_id), plan, values), timeout=300)
 
     def page_text(self, job_id: int) -> str:
         """The visible text of the job's application form (see question_text)."""

@@ -3,7 +3,7 @@ import re
 import threading
 
 from . import db, resumeskills
-from .ai_models import (BatchScores, ConnectionCheck, ResumeSummary, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
+from .ai_models import (PageRead, BatchScores, ConnectionCheck, ResumeSummary, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
                         QuestionMatch, ResumeFeedback, AiTone, ChoicePick, FieldMeaning, PageVerdict, PageSteps,
                         MissedQuestions, FieldFix)
 from .config import MODEL
@@ -518,3 +518,36 @@ def test_connection(client=None) -> str:
     if not out.ok:
         raise AIError("Claude answered, but not as expected.")
     return f"Working: {backend_name()}, scoring with {score_model()}, writing with {writing_model()}."
+
+
+CONTACT_KEYS = ("first_name", "last_name", "email", "phone", "location", "linkedin", "github", "website")
+
+READ_INSTRUCTIONS = (
+    "You fill one page of a job application the way the candidate would. You get an outline of the page in reading "
+    "order: text lines, and controls written as [id] kind \"label\" with their choices and whether they are filled. "
+    "Return one item per question on the page, naming the control id(s) it uses. do: type (text boxes), choose "
+    "(dropdowns, search boxes, radio groups), tick (checkboxes, checkbox groups: join several choices with '; '), "
+    "press (one choice button of a question), skip (not a question, nothing to answer). A line marked 'rule:' is "
+    "already answered by the app's saved rules: return source rule with that same answer, unless you are confident "
+    "it is wrong for this question; then also add a disagree entry for that control: about 'match' when the rule "
+    "picked the wrong saved answer, choice, Profile detail or reading of the question, about 'value' when the "
+    "answer itself seems wrong. scope: this_question_on_site when it is only wrong here, this_question_everywhere "
+    "when the rule is wrong in general. better_kind: value, profile_key, skip or reading (a better plain wording). "
+    "For contact details use profile_key (the app types the value). source profile or saved only when that answer "
+    "clearly answers the question; resume when the answer comes from the resume; guess, with a one-line note on "
+    "what you assumed, for anything else about the candidate; essay for open writing questions (leave value empty). "
+    "For choose and press, value must be one of the control's choices when they are listed. Never touch a control "
+    "shown as filled unless a rule covers it. Never press Submit, Apply, Send, Finish or Complete, and never use "
+    "upload boxes. " + HONESTY)
+
+
+def read_page(outline: str, profile: dict, saved, resume: str, job: dict, client=None) -> PageRead:
+    """Claude's answer for every question on the page map. Contact details go as Profile keys only."""
+    prof = "\n".join(f"- {k}" + ("" if k in CONTACT_KEYS else f": {v}") for k, v in (profile or {}).items() if v)
+    answers = "\n".join(f"- {q} -> {a}" for q, a in saved or []) or "(none)"
+    user = (f"Job: {job.get('title', '')} at {job.get('company', '')}\n"
+            f"Requirements: {requirements_excerpt(job.get('description') or '')}\n\n"
+            f"Profile (contact keys without values):\n{prof or '(none)'}\n\n"
+            f"Candidate's saved answers:\n{answers}\n\nResume summary:\n{resume or '(none)'}\n\n"
+            f"Page outline:\n{outline}")
+    return _call(PageRead, READ_INSTRUCTIONS, user, client=client, max_tokens=16000, model=writing_model())

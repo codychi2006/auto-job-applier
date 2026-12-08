@@ -9,12 +9,16 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
-from . import ai, answers, db, fieldfix, filler, rules, trace
+from . import ai, answers, db, fieldfix, filler, readpage, rules, trace
+from .ai_models import MissedQuestion
 from .sections import entries_for, skills_for, websites_for
 
 classify_page = ai.classify_page  # module attribute so tests can stand in for Claude
 missed_questions = ai.missed_questions
 follow_instruction = ai.follow_instruction
+read_page = ai.read_page
+draft_answer = ai.draft_answer
+resume_summary = ai.resume_summary
 CAPTCHA_WAIT_S = 900  # how long a form waits for C to solve a CAPTCHA before it pauses with Continue
 CAPTCHA_POLL_S = 2
 YOU_WAIT_S = 1800  # how long a paused unexpected page is watched for C to handle it
@@ -187,6 +191,10 @@ class Slot:
     fp: tuple | None = None                          # (host, layout fingerprint) of this page when it came up
     fp_page: int = 0                                 # which page fp belongs to
     replayed: set = dfield(default_factory=set)      # (page, fingerprint) of rules already run, never twice
+    host: str = ""                                   # this page's site, for rule exceptions and read pages
+    read: object = None                              # readpage.Merge of Claude's last read of this page
+    read_pm: object = None                           # the page map that read was made from
+    read_cut: bool = False                           # Claude couldn't read the whole page (or follow-ups kept coming)
 
     def __post_init__(self):
         self.extras = _EXTRAS.setdefault(self.job_id, self.extras)  # kept across Continue / Try again
@@ -946,13 +954,23 @@ class Run:
         plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None)
         trace.log("plan", job=slot.job_id, page_no=slot.page, fields=trace.fields(fields))
         slot.plan, slot.fields = plan, list(fields)
+        reads = self._reads_page()
+        slot.host = self._page_host(slot.job_id) if (reads or rules.exceptions()) else ""
+        slot.read, slot.read_pm, slot.read_cut = None, None, False
+        self._known_exceptions(slot, plan)
         pending = [q for q in plan.questions if not q.no_memory]
-        check = self._checks_missed()
+        check = self._checks_missed() and not reads
         with self._cond:
             slot.state = "looking up"
             slot.missed = []
+
+        def finish():
+            if reads:
+                self._pool.submit(self._read_then_prefill, slot, force)
+            else:
+                self._queue_prefill(slot)
         if not pending and not check:
-            return self._queue_prefill(slot)
+            return finish()
         left = [len(pending) + (1 if check else 0)]
         lock = threading.Lock()
 
@@ -961,7 +979,7 @@ class Run:
                 left[0] -= 1
                 last = left[0] == 0
             if last:
-                self._queue_prefill(slot)
+                finish()
 
         def run_one(q):
             self._ctx.slot = slot
@@ -972,6 +990,8 @@ class Run:
                 if not reading.is_question:  # placeholder/helper text: never asked, saved or filled
                     q.not_question = q.no_memory = True
                     q.lookup = answers.Lookup(None, "short", None, False)
+                    return
+                if self._use_exception(slot, q):
                     return
                 q.lookup = self._lookup_one(q.text, q.field.field_type)
                 self._guard_essay(slot, q)
@@ -992,6 +1012,204 @@ class Run:
 
     def _checks_missed(self) -> bool:
         return not self._no_ai and self._interpret is not None and hasattr(self._session(), "page_text")
+
+    def _reads_page(self) -> bool:
+        """Claude reads the whole page after the rules (needs Claude and a session that can map the page)."""
+        return not self._no_ai and self._interpret is not None and hasattr(self._session(), "page_map")
+
+    # ---- rule exceptions: Claude's narrower rules for one question on one site ----
+    def _exception_value(self, ex):
+        if ex["better_kind"] == "profile_key":
+            return (self._profile() or {}).get(ex["better"]) or None
+        return ex["better"] or None
+
+    def _use_exception(self, slot, q) -> bool:
+        """Apply a site exception to a question; True when it answers it (no lookup needed)."""
+        if not slot.host:
+            return False
+        try:
+            ex = rules.exception_for(slot.host, q.text)
+        except Exception:
+            return False
+        if ex is None:
+            return False
+        q.refs = [readpage.RuleRef("exception", ex["rule_kind"], "claude")]
+        if ex["better_kind"] == "skip":
+            q.not_question = q.no_memory = True
+            q.lookup = answers.Lookup(None, "short", None, False)
+            return True
+        if ex["better_kind"] == "reading":
+            q.ask = ex["better"]
+            return False
+        q.lookup = answers.Lookup(None, answers.rule_kind(q.text, q.field.field_type), self._exception_value(ex), True)
+        filler.fit_lookup(q)
+        return True
+
+    def _known_exceptions(self, slot, plan) -> None:
+        """A Profile-filled field with a site exception is answered by the exception instead."""
+        if not slot.host:
+            return
+        for f in list(plan.known_fields):
+            try:
+                ex = rules.exception_for(slot.host, f.label)
+            except Exception:
+                ex = None
+            if ex is None:
+                continue
+            plan.known.pop(f.selector, None)
+            plan.known_fields.remove(f)
+            q = filler.PlanQuestion(f, answers.Lookup(None, "short", None, False),
+                                    refs=[readpage.RuleRef("exception", ex["rule_kind"], "claude")])
+            if ex["better_kind"] == "skip":
+                q.not_question = q.no_memory = True
+            else:
+                q.lookup = answers.Lookup(None, "short", self._exception_value(ex), True)
+            plan.questions.append(q)
+
+    def _forget_exceptions(self, slot, qs) -> None:
+        for q in qs:
+            if slot.host and (any(r.kind == "exception" for r in q.refs) or q.changed_rule):
+                try:
+                    rules.forget_exceptions_for(slot.host, q.text)
+                except Exception:
+                    pass
+
+    # ---- Claude reads the page ----
+    def _read_then_prefill(self, slot, force=False):
+        try:
+            self._read_page(slot, force)
+        finally:
+            self._queue_prefill(slot)
+
+    def _read_context(self, job_id):
+        profile = {k: v for k, v in (self._profile() or {}).items() if v}
+        try:
+            saved = [(r["text"], r["answer"]) for r in answers.list_short() if r["answer"]][:200]
+        except Exception:
+            saved = []
+        job = dict(db.get_job(job_id) or {})
+        summary = ""
+        try:
+            r = db.get_resume()
+            summary = resume_summary(r) if r else ""
+        except ai.AIStop:
+            raise
+        except Exception:
+            summary = ""
+        return profile, saved, summary, job
+
+    def _read_page(self, slot, force: bool = False, new_only: set | None = None):
+        """Claude reads the page map after the rules and fills what they don't cover. Any failure: no read, the
+        rules' plan stands. Returns the Merge, or None."""
+        session, plan, job_id = self._session(), slot.plan, slot.job_id
+        try:
+            fields = [q.field for q in plan.questions] + list(plan.known_fields) + list(plan.already)
+            pm, links = session.page_map(job_id, fields)
+        except Exception:
+            return None
+        for q in plan.questions:
+            if not q.refs:
+                try:
+                    q.refs = readpage.refs_for(q)
+                except Exception:
+                    q.refs = []
+        answered = all(q.not_question or (q.lookup is not None and q.lookup.answer) for q in plan.questions)
+        if not force and new_only is None and answered and rules.read_page_known(slot.host, pm.sig):
+            slot.read_pm = pm
+            trace.log("page.read", job=job_id, skipped="known page")
+            return None
+        notes = readpage.notes_for(plan, links)
+        for cid in new_only or ():
+            notes[cid] = (notes.get(cid, "") + " (new)").strip()
+        outline = pm.outline(notes)
+        try:
+            profile, saved, summary, job = self._read_context(job_id)
+            got = read_page(outline, profile, saved, summary, job)
+        except ai.AIStop as e:
+            self._stop_ai(e)
+            return None
+        except Exception as e:
+            trace.log("page.read", job=job_id, error=str(e)[:200])
+            return None
+        merge = readpage.merge(plan, got, pm, links, profile, slot.host, saved=[a for _, a in saved])
+        self._draft_essays(slot, plan, job)
+        for q in merge.new:
+            if q.no_memory or q.not_question or not hasattr(session, "locate_question"):
+                continue
+            try:
+                host = session.locate_question(job_id, q.text)
+            except Exception:
+                host = None
+            if host is not None and host == slot.host and host:
+                db.save_question_rule(host, q.text, q.field.required)
+        refused = [MissedQuestion(question=t, required=False) for t in merge.refused]
+        with self._cond:
+            slot.missed = (slot.missed if new_only else []) + refused
+            slot.missed_all.extend(m for m in refused if m.question not in {x.question for x in slot.missed_all})
+            slot.read, slot.read_pm = merge, pm
+            slot.read_cut = slot.read_cut or pm.cut
+        if not (merge.guesses or merge.changes or merge.refused or merge.notes or pm.cut) and slot.host:
+            rules.mark_read(slot.host, pm.sig)
+        trace.log("page.read", job=job_id, controls=len(pm.controls), new=[q.text for q in merge.new][:10],
+                  guesses=merge.guesses, notes=merge.notes, changes=len(merge.changes), refused=merge.refused[:10],
+                  cut=pm.cut)
+        return merge
+
+    def _has_followups(self, slot) -> bool:
+        return slot.read_pm is not None and self._reads_page() and hasattr(self._session(), "fill_more")
+
+    def _followups(self, slot) -> list:
+        """Questions that appeared after filling ("If yes, explain"): read and filled, up to MAX_ROUNDS rounds.
+        If they keep coming after that, the page waits for C. Returns what couldn't be filled."""
+        session, plan = self._session(), slot.plan
+        if not self._has_followups(slot):
+            return []
+        seen, problems = set(slot.read_pm.controls), []
+        for rnd in range(1, readpage.MAX_ROUNDS + 2):
+            try:
+                pm, _ = session.page_map(slot.job_id, [])
+            except Exception:
+                return problems
+            new = set(pm.controls) - seen
+            if not new:
+                return problems
+            if rnd > readpage.MAX_ROUNDS:  # still growing: C looks at it
+                slot.read_cut = True
+                trace.log("page.followup", job=slot.job_id, round=rnd, new=len(new), stopped=True)
+                return problems
+            before = {q.field.selector for q in plan.questions} | set(plan.known)
+            merge = self._read_page(slot, force=True, new_only=new)
+            seen |= set(pm.controls)
+            trace.log("page.followup", job=slot.job_id, round=rnd, new=len(new))
+            if merge is None:
+                return problems
+            values = {k: v for k, v in filler.prefill_values(plan).items() if k not in before}
+            if values:
+                try:
+                    problems += list(session.fill_more(slot.job_id, dataclasses.replace(plan, known={}), values) or [])
+                    slot.prefilled.update(values)
+                except Exception as e:
+                    problems.append(f"Couldn't fill the questions that appeared after filling: {e}")
+                    return problems
+        return problems
+
+    def _draft_essays(self, slot, plan, job) -> None:
+        r = None
+        for q in plan.questions:
+            if not q.draft or (q.lookup is not None and q.lookup.answer):
+                continue
+            try:
+                r = r or db.get_resume()
+                if not r:
+                    return
+                out = draft_answer(q.text, job, r["text"], db.active_experiences())
+            except ai.AIStop as e:
+                self._stop_ai(e)
+                return
+            except Exception:
+                continue
+            q.lookup = answers.Lookup(None, "writing", out.text, False)
+            q.guess_note = "Claude's draft: read it before you submit."
 
     def _page_host(self, job_id) -> str:
         try:
@@ -1045,7 +1263,12 @@ class Run:
     def check_missed(self, job_id: int) -> list:
         """Check the job's page for questions the scan missed again (e.g. from a Review button), now."""
         slot = self.slot(job_id)
-        if slot is None or slot.plan is None or not hasattr(self._session(), "page_text"):
+        if slot is None or slot.plan is None:
+            return []
+        if self._reads_page():
+            self._read_page(slot, force=True)
+            return slot.missed
+        if not hasattr(self._session(), "page_text"):
             return []
         fields = [q.field for q in slot.plan.questions] + list(slot.plan.known_fields) + list(slot.plan.already)
         return self._check_missed(slot, fields, force=True)
@@ -1187,15 +1410,33 @@ class Run:
                                                 sections=(edu, work, skills_for(exps), websites_for(self._profile())))
             slot.sections = report if report is not None and report.any() else None
             slot.problems = problems + (report.problems if report is not None else [])
+            self._forget_exceptions(slot, [q for q in slot.plan.questions
+                                           if any(f"“{q.field.label}”" in p for p in slot.problems)])
+            slot.prefilled = {}  # follow-up rounds add what they type; this page's prefill joins it below
         except Exception as e:
             trace.log("prefill.failed", job=job_id, error=str(e))
             return self._fail(slot, str(e))
+        if self._has_followups(slot):  # Claude reads again off the browser worker, so other jobs keep moving
+            self._pool.submit(self._followups_then_ready, slot, values)
+            return
+        self._prefill_done(slot, values)
+
+    def _followups_then_ready(self, slot, values):
+        try:
+            slot.problems += self._followups(slot)
+        except Exception as e:
+            trace.log("prefill.failed", job=slot.job_id, error=str(e))
+            return self._fail(slot, str(e))
+        self._prefill_done(slot, values)
+
+    def _prefill_done(self, slot, values):
+        job_id = slot.job_id
         trace.log("prefill", job=job_id, problems=slot.problems[:5], auto_continue=self._can_continue(slot))
         plan = slot.plan
         resume_only = (plan.resume_selector and not plan.questions and not plan.known and not slot.problems
                        and slot.sections is None)
         with self._cond:
-            slot.prefilled = values
+            slot.prefilled = {**values, **slot.prefilled}
             if resume_only:  # Workday's "Autofill with Resume" upload page: nothing to review, go on
                 slot.state = "next page"
                 self._to_next.append(job_id)
@@ -1214,8 +1455,10 @@ class Run:
         """Move on without a Review stop only when every required question has a trusted answer (profile, a saved
         answer C gave and didn't skip since, or C's saved essay) and nothing failed to fill."""
         plan = slot.plan
-        if plan is None or plan.manual or slot.problems or slot.missed:
+        if plan is None or plan.manual or slot.problems or slot.missed or slot.read_cut:
             return False  # an Education / Work Experience entry that didn't fill is in slot.problems
+        if any(q.guess_note or q.claude_note or q.changed_rule or q.draft for q in plan.questions if not q.not_question):
+            return False  # Claude guessed, drafted, doubts your answer, or changed a rule: you look first
         return all(not q.no_memory and q.lookup is not None and q.lookup.auto and q.lookup.answer
                    for q in plan.questions if q.field.required and not q.not_question)
 
@@ -1275,6 +1518,8 @@ class Run:
                 if sel in slot.prefilled:
                     maybe_clear.append(q.field)
                 continue
+            if value != _norm(lk.answer):
+                self._forget_exceptions(slot, [q])
             action = "new" if lk.question_id is None else ("confirmed" if value == _norm(lk.answer) else "changed")
             saved = q.fitted_from if (action == "confirmed" and q.fitted_from) else value  # took the fit: confirms the saved answer
             records.append((q.text, q.field.field_type, saved, action, job_id, lk.question_id, lk.kind))

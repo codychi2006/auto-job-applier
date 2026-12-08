@@ -32,6 +32,7 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
   - writing answers you saved are reused as is (except one that names the company it was written for), and every version is kept
   - pages with Education / Work Experience entries go on by themselves unless an entry couldn't be filled
   - Claude's decisions (choice matches, question matches, odd labels, unknown pages) are saved as rules: see Profile > What the app has learned. A wrong rule can be dropped (Forget) or corrected: open **Fix with Claude** beside it and say what is wrong
+- **Claude reads every page like a person:** your saved rules fill what they cover first. Then Claude reads the whole page and fills the rest, including questions the app's scan missed and follow-up questions that appear after an answer (up to 3 rounds). An answer Claude had to guess is marked "Claude's guess" on Review, and the page waits for you. When Claude thinks one of its own rules is wrong for a question, it keeps a narrower rule for that site (Profile > Claude's narrower rules) or fixes the rule. It never changes your own answers; it only adds "Claude thinks: …" with a button to use its answer. A page Claude has read in full with nothing to flag isn't read again.
 - **Update postings** re-reads every source.
   - Changed postings are refreshed, and their score is cleared if the requirements changed.
   - Postings a source no longer lists are marked **Closed** and hidden. Tick "Show closed" to see them. Jobs you applied to always stay visible.

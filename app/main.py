@@ -583,7 +583,7 @@ def _profile(request: Request, **extra):
                 page_patterns=db.page_patterns(), question_rules=db.question_rules(),
                 auto_submit=db.get_setting("auto_submit", "1") != "0",
                 readings=answers.readings(), question_matches=answers.question_matches(),
-                choice_matches=rules.choice_matches(), checked_pages=rules.checked_pages(),
+                choice_matches=rules.choice_matches(), checked_pages=rules.checked_pages(), exceptions=rules.exceptions(),
                 field_fixes=fieldfix.field_fixes())
 
 
@@ -623,6 +623,13 @@ async def forget_question_match(request: Request):
 async def forget_reading(request: Request):
     form = await request.form()
     answers.forget_reading(str(form.get("norm_raw", "")))
+    return back("/profile")
+
+
+@app.post("/learned/forget-exception")
+async def forget_exception(request: Request):
+    form = await request.form()
+    rules.forget_exception(str(form.get("host", "")), str(form.get("question_norm", "")), str(form.get("rule_kind", "")))
     return back("/profile")
 
 

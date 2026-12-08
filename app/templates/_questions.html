@@ -6,7 +6,11 @@ Resume upload: {{ 'yes' if plan.resume_selector else 'no file field found' }}.</
 <div class="q {{ lk.kind }}">
  <label><b>{{ q.text }}</b>{% if q.field.required %} <span class="req">*</span>{% endif %}
  {% if q.ask and q.field.labelled %}<small class="site-asks">The site asks: “{{ q.field.label }}”</small>{% endif %}
- {% if not lk.auto and lk.answer and q.field.selector in prefilled %}<span class="badge">confirm · already typed into the form</span>{% endif %}</label>
+ {% if not lk.auto and lk.answer and q.field.selector in prefilled %}<span class="badge">confirm · already typed into the form</span>{% endif %}
+ {% if q.from_read %}<small class="site-asks">found by Claude (the app's scan missed it)</small>{% endif %}</label>
+ {% if q.guess_note %}<div class="guess"><span class="badge">Claude's guess</span> <small>{{ q.guess_note }}</small></div>{% endif %}
+ {% if q.claude_note %}<div class="guess"><small>{{ q.claude_note }}</small> <button type="button" onclick='useClaude("{{key}}", {{ q.claude_better|tojson }})'>Use Claude's answer</button></div>{% endif %}
+ {% if q.changed_rule %}<div class="guess"><small>Claude changed a rule: {{ q.changed_rule }}. It's used on this site from now on unless you change the answer.</small></div>{% endif %}
  {% if lk.auto %}<div class="auto">Auto: {{ lk.answer }}</div>
  {% elif lk.kind == 'writing' %}
    {% if lk.answer %}<small>You wrote this before. Is it still good for this job?</small>{% endif %}
@@ -43,6 +47,8 @@ Resume upload: {{ 'yes' if plan.resume_selector else 'no file field found' }}.</
 {% for i in range(plan.questions|length) %}{% if not plan.questions[i].field.required and not plan.questions[i].not_question %}{{ question(plan.questions[i], i) }}{% endif %}{% endfor %}</details>{% endif %}
 {% if skipped %}<p><small>Skipped, not questions: {% for q in skipped %}“{{ q.field.label if q.field.labelled else (q.field.context or q.field.label) }}”{{ ', ' if not loop.last }}{% endfor %}. If one of these does need an answer, fill it in the tab.</small></p>{% endif %}
 <script>
+function useClaude(key, v){ const els=document.getElementsByName('a_'+key);
+ for (const e of els){ if (e.type==='radio' || e.type==='checkbox') e.checked = (e.value===v); else e.value=v; } }
 async function draftIt(jid, key, q){ const b=new FormData(); b.append('question', q);
  const r=await fetch(`/jobs/${jid}/draft`,{method:'POST',body:b}); const j=await r.json();
  if(j.text){ document.getElementById('a_'+key).value=j.text; document.getElementById('d_'+key).value='1'; } else alert(j.error||'Draft failed'); }
