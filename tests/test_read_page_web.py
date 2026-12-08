@@ -61,3 +61,13 @@ def test_profile_lists_exceptions_with_forget(tmp_db):
     c.post("/learned/forget-exception", data={"host": ex["host"], "question_norm": ex["question_norm"],
                                               "rule_kind": ex["rule_kind"]})
     assert rules.exceptions() == []
+
+
+def test_review_says_when_followups_kept_coming(tmp_db, monkeypatch):
+    from tests.test_read_page_run import _c, _fill
+    _claude(monkeypatch, [PageRead(items=[sponsor()], disagree=[]), _fill(3), _fill(4), _fill(5)])
+    fake = Mapped(fields=[COLOR], grow=[_c(3), _c(4), _c(5), _c(6)])
+    jid, run = _run(tmp_db, fake)
+    from tests.test_runner import wait_for, states
+    wait_for(lambda: states(run)[jid] == "ready" and run.slot(jid).read_cut)
+    assert "More questions kept appearing" in _client().get(f"/review/{jid}").text

@@ -4,6 +4,7 @@ One worker thread drives the browser (open, prefill). Question lookups run in a 
 also passes the app-wide gate in ai._call. Saving a review happens on the request thread.
 """
 import dataclasses
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -17,6 +18,10 @@ classify_page = ai.classify_page  # module attribute so tests can stand in for C
 missed_questions = ai.missed_questions
 follow_instruction = ai.follow_instruction
 read_page = ai.read_page
+SAVED_FOR_CLAUDE = 50  # most recent saved short answers Claude sees when it reads a page
+# Saved answers Claude never sees: contact and address details (the app types those itself).
+_PRIVATE_Q = re.compile(r"address|street|zip|postal|post code|apartment|\bapt\b|\bcity\b|"
+                        r"phone|mobile|extension|e-?mail|\bname\b|birth|social security|\bssn\b", re.I)
 draft_answer = ai.draft_answer
 resume_summary = ai.resume_summary
 CAPTCHA_WAIT_S = 900  # how long a form waits for C to solve a CAPTCHA before it pauses with Continue
@@ -1082,9 +1087,11 @@ class Run:
             self._queue_prefill(slot)
 
     def _read_context(self, job_id):
-        profile = {k: v for k, v in (self._profile() or {}).items() if v}
+        keys = {k for k, _ in db.PROFILE_FIELDS}  # never the search filters
+        profile = {k: v for k, v in (self._profile() or {}).items() if v and k in keys}
         try:
-            saved = [(r["text"], r["answer"]) for r in answers.list_short() if r["answer"]][:200]
+            saved = [(r["text"], r["answer"]) for r in answers.list_short()
+                     if r["answer"] and not _PRIVATE_Q.search(r["text"] or "")][:SAVED_FOR_CLAUDE]
         except Exception:
             saved = []
         job = dict(db.get_job(job_id) or {})
@@ -1131,7 +1138,11 @@ class Run:
         except Exception as e:
             trace.log("page.read", job=job_id, error=str(e)[:200])
             return None
-        merge = readpage.merge(plan, got, pm, links, profile, slot.host, saved=[a for _, a in saved])
+        try:
+            merge = readpage.merge(plan, got, pm, links, profile, slot.host, saved=[a for _, a in saved])
+        except Exception as e:  # a bad read never leaves the page half-planned: the rules' plan stands
+            trace.log("page.read", job=job_id, error=f"merge: {e}"[:200])
+            return None
         self._draft_essays(slot, plan, job)
         for q in merge.new:
             if q.no_memory or q.not_question or not hasattr(session, "locate_question"):

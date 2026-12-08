@@ -112,6 +112,21 @@ MAP_JS = r"""
     const on = opts.find(x => x.getAttribute('aria-pressed') === 'true');
     add(box, {kind: 'buttons', label, options: texts, required: false, state: on ? clean(on.innerText) : '', filled: !!on});
   }
+  // Plain choice buttons (Ashby draws Yes / No as ordinary buttons with no pressed state): 2-6 short buttons that
+  // are the only children of their box, under a question's text, and none of them a form action.
+  const action = /submit|apply|send|finish|complete|next|back|previous|continue|add|remove|delete|upload|cancel|save|edit|close|clear/i;
+  for (const b of root.querySelectorAll('button[type=button], [role=button]:not(button)')) {
+    const box = b.parentElement;
+    if (!box || rows.has(box) || taken(box)) continue; rows.add(box);
+    const kids = [...box.children].filter(shown);
+    const opts = kids.filter(x => x.matches('button, [role=button]'));
+    const texts = opts.map(x => clean(x.innerText || x.getAttribute('aria-label')));
+    if (opts.length < 2 || opts.length > 6 || opts.length !== kids.length) continue;
+    if (texts.some(t => !t || t.length > 30 || action.test(t))) continue;
+    const [label] = groupLabel(box);
+    if (!label) continue;
+    add(box, {kind: 'buttons', label, options: texts, required: false, state: '', filled: false});
+  }
   // Single controls.
   const singles = 'input, select, textarea, [contenteditable=true], [role=combobox], button[aria-haspopup=listbox], [role=checkbox], [role=switch], [role=textbox], [role=spinbutton]';
   for (const el of root.querySelectorAll(singles)) {

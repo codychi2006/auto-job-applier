@@ -1349,12 +1349,14 @@ PRESS_IN_JS = r"""
   // A question from the page map: click the option whose text is the answer (button, ARIA radio, or native radio).
   const clean = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
   const box = document.querySelector(sel); if (!box) return 'gone';
-  for (const o of box.querySelectorAll('button, [role=button], [role=radio], [role=option]'))
-    if (clean(o.innerText || o.getAttribute('aria-label')) === clean(want)) { o.click(); return 'ok'; }
+  // Native radios first: a radio group's box can also hold another question's buttons with the same text.
   for (const r of box.querySelectorAll('input[type=radio], input[type=checkbox]')) {
     const l = (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)) || r.closest('label');
     if (clean((l && l.innerText) || r.value) === clean(want)) { (l || r).click(); if (!r.checked) r.click(); return 'ok'; }
   }
+  if (box.querySelector('input[type=radio]')) return 'none';
+  for (const o of box.querySelectorAll('button, [role=button], [role=radio], [role=option]'))
+    if (clean(o.innerText || o.getAttribute('aria-label')) === clean(want)) { o.click(); return 'ok'; }
   return 'none';
 }
 """
