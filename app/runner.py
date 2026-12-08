@@ -643,6 +643,8 @@ class Run:
         Returns (outcome, fields, note)."""
         note = None
         for _ in range(MAX_ASSISTS if hasattr(self._session(), "act_on_page") else 0):
+            if outcome == "next" and filler.needs_sign_in(fields):
+                outcome, fields = "unknown", []  # a step opened a sign-in form (e.g. "Sign in with email"): sign in
             if outcome != "unknown":
                 break
             try:
