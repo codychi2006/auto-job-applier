@@ -30,7 +30,10 @@ const TREE = [{t: 'Job Board', kids: ['LinkedIn', 'Indeed', 'Handshake']}, {t: '
 function openNested() {
   render(TREE, it => {
     if (!it.kids) { document.getElementById('src').innerText = it.t; return close(); }
-    render(it.kids.map(t => ({t})), k => { document.getElementById('src').innerText = it.t + ' / ' + k.t; close(); });
+    const kids = () => render(it.kids.map(t => ({t})), k => { document.getElementById('src').innerText = it.t + ' / ' + k.t; close(); });
+    if (!window.SLOW) return kids();
+    pop.innerHTML = '<div class="pop">Loading</div>';  // Workday fetches a category's choices: they show a moment later
+    setTimeout(kids, 1500);
   });
 }
 const SCHOOLS = ['Stony Brook University', 'Stanford University', 'SUNY Binghamton'];

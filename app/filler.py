@@ -86,14 +86,28 @@ SCAN_JS = r"""
     const l = box && (box.querySelector('legend') || titleOf(box) || box.querySelector('label'));
     return l ? strip(l.innerText) : '';
   };
+  // BambooHR: the button's label is on a hidden <select> beside it (label for="fab-select69": "State *").
+  const twinLabel = el => {
+    for (let n = el.parentElement, d = 0; n && d < 5; n = n.parentElement, d++) {
+      if (n.querySelectorAll('button[aria-haspopup=listbox], [role=combobox]:not(input)').length > 1) return null;
+      const s = n.querySelector('select[id]');
+      const l = s && document.querySelector(`label[for="${CSS.escape(s.id)}"]`);
+      if (l && clean(l.innerText)) return l;
+    }
+    return null;
+  };
+  // An aria-label often ends with the current choice ("State –Select–", "Country United States"): not the question.
+  const lessText = el => { const a = clean(el.getAttribute('aria-label')), t = clean(el.innerText);
+    return t && a.length > t.length && a.endsWith(t) ? a.slice(0, -t.length) : a; };
   const dropLabel = el => {
     if (el.id) { const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (l) return strip(l.innerText); }
+    const tw = twinLabel(el); if (tw) return strip(tw.innerText);
     const f = fieldLabel(el); if (f) return f;
     const lb = el.getAttribute('aria-labelledby');
     if (lb) { const t = lb.split(' ').map(id => document.getElementById(id)).filter(x => x && x !== el).map(x => x.innerText).join(' '); if (strip(t)) return strip(t); }
-    return strip(el.getAttribute('aria-label'));
+    return strip(lessText(el));
   };
-  const dropReq = el => /required/i.test(el.getAttribute('aria-label') || '') || (() => {
+  const dropReq = el => /required/i.test(el.getAttribute('aria-label') || '') || reqLabel(twinLabel(el)) || (() => {
     const box = fieldBox(el);
     return reqLabel(box && (box.querySelector('legend') || titleOf(box) || box.querySelector('label')));
   })();
@@ -700,10 +714,11 @@ def _choose(page, f: Field, value: str, use_ai: bool = True) -> None:
             saved = snapshot(page, f"dropdown-{f.label}")
             _close_dropdown(page)
             raise ChoiceNotFound(f"no choice matching \"{step}\"", saved)
+        before = [o["text"] for o in opts]
         _click_option(page, i)
         page.wait_for_timeout(600 if n < len(steps) - 1 else 300)
-        if n < len(steps) - 1:
-            opts = page.evaluate(OPTIONS_JS)
+        if n < len(steps) - 1:  # a group's choices can load a moment later (Workday): wait until the list changes
+            opts = _wait_for_options(page, before, 5000)
     if page.evaluate(OPTIONS_JS):  # multi-select lists stay open after a pick
         _close_dropdown(page)
 

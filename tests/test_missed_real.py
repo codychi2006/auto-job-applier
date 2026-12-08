@@ -98,3 +98,17 @@ def test_menu_left_open_by_reading_its_choices_still_takes_a_pick(session):
     assert "New York" in names
     session.call(lambda ctx: filler._set(page(), state, "New York"))
     assert session.call(lambda ctx: page().inner_text("#st")) == "New York"
+
+
+def test_bamboohr_dropdown_is_named_by_its_label_not_its_current_text(session):
+    # ECM Tek: State was read as "State –Select–" and optional, so the Profile's state never answered it and the
+    # app finished the page with it empty
+    session.open_job({"id": 1, "url": (FORMS / "toggle_menu.html").as_uri(), "apply_url": None, "apply_mode": "auto"})
+    fields = session.rescan(1)
+    state = next(f for f in fields if f.field_type == "listbox")
+    assert state.label == "State" and state.required
+    pm, _ = session.page_map(1, fields)
+    st = next(c for c in pm.controls.values() if c.kind == "listbox")
+    assert st.label == "State" and st.required
+    plan = filler.plan_fill(fields, {"location": "Syosset, NY"}, lambda label, ftype: None)
+    assert plan.known.get(state.selector) == "New York"

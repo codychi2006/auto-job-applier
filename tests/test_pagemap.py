@@ -166,3 +166,24 @@ def test_sig_ignores_page_text_but_not_questions():
     assert c.sig != b.sig
     d = pagemap.from_raw(_raw(["\x00c1"], [{**q, "required": False}]))
     assert d.sig != a.sig
+
+
+def test_a_box_carrying_another_boxs_id_gets_its_own(session):
+    # OCLC (Workday): "Have you previously worked for OCLC?" shared id c0 with the language button, so the map
+    # kept only one of them and Claude never saw the question
+    _open(session, "stale_ids.html")
+    pm, _ = session.page_map(1, [])
+    kinds = {c.label: c.kind for c in pm.controls.values()}
+    assert kinds.get("Have you previously worked for OCLC?") == "radio_group"
+    assert {"First Name", "Last Name"} <= set(kinds)
+    ids = session.call(lambda ctx: session._page(1).evaluate(
+        "() => [...document.querySelectorAll('[data-aja-id]')].map(e => e.getAttribute('data-aja-id'))"))
+    assert len(ids) == len(set(ids))
+
+
+def test_pages_read_under_older_instructions_are_read_again(monkeypatch):
+    # ECM Tek was marked read when Claude still hid optional questions: a new read version makes it new again
+    raw = {"host": "acme.test", "lines": ["\x00c1"], "controls": [{"id": "c1", "kind": "text", "label": "Desired Pay"}]}
+    before = pagemap.from_raw(raw).sig
+    monkeypatch.setattr(pagemap, "READ_VERSION", pagemap.READ_VERSION + 1)
+    assert pagemap.from_raw(raw).sig != before
