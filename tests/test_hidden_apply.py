@@ -123,3 +123,27 @@ def test_list_of_other_jobs_is_not_followed(page):
     jobs = "".join('<li data-href="https://boards.greenhouse.io/acme/jobs/other-%d">Job %d</li>' % (i, i) for i in range(5))
     open_careers(page, "<h1>Engineer</h1><ul>%s</ul>" % jobs)
     assert filler._apply_candidates(page, set()) == []
+
+
+# ---- C's page log (2026-12-08 04:28, OCLC on Workday): 2 s after the posting loaded, before Workday drew its Apply
+# button, the app followed the logo link (an image link to the careers home) and landed on the list of other jobs ----
+WD = "https://oclc.wd1.myworkdayjobs.com/en-US/OCLC_Careers/job/Dublin-OH--Hybrid/Software-Engineer-Summer-Intern_R1"
+LATE_APPLY = ('<a href="https://oclc.wd1.myworkdayjobs.com/en-US/OCLC_Careers"><img alt="" width=40 height=20></a>'
+              '<h1>Software Engineer Summer Intern</h1><div id="slot"></div>'
+              '<script>setTimeout(() => { const a = document.createElement("a"); a.href = location.href + "/apply"; '
+              'a.textContent = "Apply"; document.getElementById("slot").appendChild(a); }, 1500)</script>')
+
+
+def test_hidden_links_dont_cut_short_the_wait_for_a_late_apply_button(page):
+    page.route("https://oclc.wd1.myworkdayjobs.com/**", lambda r: r.fulfill(
+        status=200, content_type="text/html", body="<html><body>%s</body></html>" % (
+            LATE_APPLY if r.request.url == WD else "<h1>%s</h1>" % r.request.url)))
+    page.goto(WD)
+    page, _ = filler.reach_form(page, tries=1, wait_ms=5000)
+    assert page.url == WD + "/apply"
+
+
+def test_a_link_back_up_to_the_careers_home_is_never_an_apply_link(page):
+    open_careers(page, '<a href="https://oclc.wd1.myworkdayjobs.com/en-US/OCLC_Careers"><img alt=""></a><h1>Job</h1>',
+                 url=WD)
+    assert filler._hidden_candidates(page) == []

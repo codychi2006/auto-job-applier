@@ -40,3 +40,11 @@ Greenhouse iframe. The app should find and follow apply links like that, and sim
 - `_apply_candidates` merges them: frame links, then text Apply buttons (existing order), then attr links. Each has an
   `href`, so `_click_apply` opens it in the same tab; `tried` keys them by URL.
 - Every step is written to the page log (`goto.hidden_link`).
+
+## Follow-up: OCLC went to the list of other jobs (2026-12-08, from C's page log)
+Two seconds after the OCLC (Workday) posting loaded, before Workday drew its Apply button, `_settle` stopped waiting
+because a hidden candidate existed: the logo, an image link to the careers home (`/en-US/OCLC_Careers`). The app
+followed it and landed on the job list.
+- `_settle`: only a labelled Apply or a job-site frame ends the wait early; links from attributes or image links are
+  used only after the full wait.
+- `_hidden_candidates`: a link up the same site (its path is this page's path or a parent of it) is never a candidate.

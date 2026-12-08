@@ -889,13 +889,27 @@ HIDDEN_APPLY_JS = r"""
 """
 
 
+def _up_link(page, href: str) -> bool:
+    """A link back up the site this page is on (the logo link to the careers home, a jobs list): never the
+    application of this job."""
+    from urllib.parse import urlsplit
+    try:
+        here, there = urlsplit(page.url), urlsplit(href)
+    except Exception:
+        return False
+    if here.netloc.lower() != there.netloc.lower():
+        return False
+    up = there.path.rstrip("/")
+    return here.path.rstrip("/") == up or here.path.startswith(up + "/")
+
+
 def _hidden_candidates(page) -> list[dict]:
     """Job-site links hidden in frames, data attributes, onclick handlers and textless links."""
     try:
         found = page.evaluate(HIDDEN_APPLY_JS)
     except Exception:
         return []
-    found = [c for c in found if job_site_url(c["href"])]
+    found = [c for c in found if job_site_url(c["href"]) and not _up_link(page, c["href"])]
     if len([c for c in found if c["kind"] == "attr"]) > 2:  # a list of other jobs, not this job's application
         found = [c for c in found if c["kind"] == "frame"]
     return [{"text": c["href"], "href": c["href"], "hidden": c["kind"], "dialog": False} for c in found]
@@ -981,7 +995,9 @@ def _settle(page, tried: set, wait_ms: int, prefer_autofill: bool = False):
         if looks_like_application(fields) or needs_sign_in(fields):
             return wait_until_stable(page, fields), []
         cands = _apply_candidates(page, tried, prefer_autofill)
-        if cands or waited >= wait_ms:
+        # a labelled Apply or an embedded job-site frame ends the wait; links hidden in attributes or image links
+        # only once the page had its time to draw an Apply (Workday draws it late, and such a link may be another job)
+        if waited >= wait_ms or any(c.get("hidden") != "attr" for c in cands):
             return fields, cands
         page.wait_for_timeout(500)
         waited += 500
