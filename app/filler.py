@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import fieldfix
 from .config import data_dir
-from .sources.base import is_blocked, says_closed
+from .sources.base import is_blocked, says_blocked, says_closed
 
 
 PROFILE_MAP: dict[str, list[str]] = {
@@ -2593,6 +2593,11 @@ class BrowserSession:
     def posting_closed(self, job_id: int) -> bool:
         """The job's tab says the posting no longer takes applications."""
         return self.call(lambda ctx: says_closed(self._page(job_id).evaluate(
+            "() => document.body ? document.body.innerText : ''")))
+
+    def site_blocked(self, job_id: int) -> bool:
+        """The job's tab shows the site's "Access Denied" page (a bot wall) instead of the job."""
+        return self.call(lambda ctx: says_blocked(self._page(job_id).evaluate(
             "() => document.body ? document.body.innerText : ''")))
 
     def captcha_shown(self, job_id: int) -> bool:
