@@ -75,6 +75,9 @@ CREATE TABLE IF NOT EXISTS rule_exceptions (
     better_kind TEXT, reason TEXT, uses INTEGER DEFAULT 0, created_at TEXT,
     PRIMARY KEY (host, question_norm, rule_kind)
 );
+CREATE TABLE IF NOT EXISTS choice_lists (
+    key TEXT PRIMARY KEY, options TEXT NOT NULL, created_at TEXT
+);
 CREATE TABLE IF NOT EXISTS read_pages (
     host TEXT NOT NULL, sig TEXT NOT NULL, created_at TEXT, PRIMARY KEY (host, sig)
 );
