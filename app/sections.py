@@ -317,6 +317,21 @@ def _norm_skill(t: str) -> str:
     return re.sub(r"[\s.]+$", "", (t or "").strip().lower())
 
 
+def _search_skill(page, sel: str, sk: str) -> list:
+    """Type sk and press Enter, then wait for a fresh result list. Workday can leave the last skill's list open
+    after a pick; Enter then only closes it instead of searching, which used to skip every other skill. So when no
+    new results show, press Enter once more."""
+    from .filler import OPTIONS_JS, _wait_for_options
+    page.fill(sel, sk, timeout=3000)
+    for _ in range(2):
+        before = [o["text"] for o in page.evaluate(OPTIONS_JS)]
+        page.press(sel, "Enter")
+        opts = _wait_for_options(page, before, max_ms=2000)
+        if opts and [o["text"] for o in opts] != before:
+            return opts
+    return opts
+
+
 def fill_skills(page, skills: list, report) -> None:
     """Add each skill not on the page yet. Search-and-click boxes: type it, press Enter, click the result whose name
     means the same ("C++" picks "C++ Programming Language"; "Java" never picks "JavaScript"). A plain text box is filled only when empty."""
@@ -336,10 +351,7 @@ def fill_skills(page, skills: list, report) -> None:
         if any(same_skill(sk, c) for c in have):
             continue
         try:
-            page.fill(sel, sk, timeout=3000)
-            page.press(sel, "Enter")
-            page.wait_for_timeout(800)
-            opts = page.evaluate(OPTIONS_JS)
+            opts = _search_skill(page, sel, sk)
             i = next((o_i for o_i, o in enumerate(opts) if _norm_skill(o["text"]) == _norm_skill(sk)), None)
             if i is None:  # same skill under the site's own name
                 i = next((o_i for o_i, o in enumerate(opts) if same_skill(sk, o["text"])), None)
