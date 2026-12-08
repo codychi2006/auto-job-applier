@@ -45,6 +45,11 @@
  <button class="primary" id="queue-go" disabled title="Fills the ticked jobs' forms a few at a time for you to review. You press Submit in each tab, except trusted jobs the app submits by itself (Profile switch).">Queue selected to apply</button>
  <small>Tick jobs below. They're prepared in batches and show up on the Review page.</small>
 </form>
+{% macro pager_row() %}<div class="row pager"><small>{% if pager.total %}Showing {{ pager.first }}–{{ pager.last }} of {{ pager.total }}{% else %}Showing 0 jobs{% endif %}</small>
+ {% if pager.pages > 1 %}{% if pager.page > 1 %}<a href="{{ pager.url(pager.page - 1) }}">Previous</a>{% endif %}
+ <small>Page {{ pager.page }} of {{ pager.pages }}</small>
+ {% if pager.page < pager.pages %}<a href="{{ pager.url(pager.page + 1) }}">Next</a>{% endif %}{% endif %}</div>{% endmacro %}
+{{ pager_row() }}
 <table><tr><th><input type="checkbox" id="pick-all" title="Select all jobs shown"></th><th>Fit</th><th>Interest</th><th>Title</th><th>Company</th><th>Location</th><th>Source</th><th>Status</th></tr>
 {% for j in jobs %}<tr><td>{% if j.id in manual_ids %}<input type="checkbox" disabled title="Jobs from LinkedIn, Indeed, Handshake or Glassdoor are filled by hand">{% else %}<input type="checkbox" class="pick" name="job_id" value="{{ j.id }}" form="queue">{% endif %}</td><td class="score">{% if j.fit_score is not none %}{{ j.fit_score }}{% elif j.pre_score is not none %}<span class="pre" title="Free estimate from skill overlap; not scored by Claude yet">~{{ j.pre_score }}</span>{% else %}–{% endif %}</td>
 <td class="score">{{ j.interest_score if j.interest_score is not none else '–' }}</td>
@@ -52,6 +57,7 @@
 <td><small>{{ j.source }}</small></td><td>{{ j.status }}</td></tr>
 {% else %}<tr><td colspan="8">No jobs yet. Set your filters on the Profile page, then click Update postings.</td></tr>{% endfor %}
 </table>
+{{ pager_row() }}
 <script>
 (()=>{ const boxes=[...document.querySelectorAll('input.pick')], all=document.getElementById('pick-all');
  const sync=()=>{ const n=boxes.filter(b=>b.checked).length; document.getElementById('picked').textContent=n;

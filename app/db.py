@@ -131,6 +131,8 @@ MIGRATIONS = [("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jo
               ("jobs", "term", "TEXT"), ("jobs", "category", "TEXT"), ("jobs", "job_type", "TEXT"),
               ("jobs", "interest_score", "INTEGER"), ("jobs", "interest_summary", "TEXT"),
               ("jobs", "closed_at", "TEXT"),
+              # "page": the job's own page said it's closed, so a feed still listing it doesn't reopen it
+              ("jobs", "closed_by", "TEXT"), ("jobs", "checked_at", "TEXT"),
               ("experiences", "degree", "TEXT DEFAULT ''"), ("experiences", "field_of_study", "TEXT DEFAULT ''"),
               ("experiences", "gpa", "TEXT DEFAULT ''"), ("experiences", "location", "TEXT DEFAULT ''"),
               ("question_aliases", "is_question", "INTEGER DEFAULT 1"), ("question_aliases", "answer_type", "TEXT"),
@@ -334,9 +336,10 @@ KEEP_VISIBLE = ("applied", "interviewing", "offer")  # never hidden, even when t
 APPLIED_STATUSES = ("applied", "interviewing", "offer", "rejected")  # hidden from the Jobs list by default
 
 
-def list_jobs(status=None, q=None, min_score=None, limit=500, terms=None, categories=None, sort="fit",
-              show_closed=False, big_only=False, hide_applied=False):
-    sql, args = "SELECT * FROM jobs WHERE 1=1", []
+def _jobs_where(status=None, q=None, min_score=None, terms=None, categories=None, show_closed=False,
+                big_only=False, hide_applied=False) -> tuple[str, list]:
+    """The WHERE part shared by list_jobs and count_jobs, so the list and its count never disagree."""
+    sql, args = " WHERE 1=1", []
     if hide_applied:
         sql += f" AND status NOT IN ({', '.join('?' for _ in APPLIED_STATUSES)})"
         args += list(APPLIED_STATUSES)
@@ -360,17 +363,35 @@ def list_jobs(status=None, q=None, min_score=None, limit=500, terms=None, catego
     if categories:
         sql += f" AND category IN ({', '.join('?' for _ in categories)})"
         args += list(categories)
-    order = "COALESCE(fit_score, -1) DESC, COALESCE(pre_score, -1) DESC, found_at DESC, id DESC"
+    return sql, args
+
+
+def _register_is_big(c) -> None:
+    from . import bigco
+    normed = bigco.normed_names()
+    c.create_function("is_big", 1, lambda name: int(bigco.matches(name or "", normed)), deterministic=True)
+
+
+def list_jobs(status=None, q=None, min_score=None, limit=500, terms=None, categories=None, sort="fit",
+              show_closed=False, big_only=False, hide_applied=False, offset=0):
+    where, args = _jobs_where(status, q, min_score, terms, categories, show_closed, big_only, hide_applied)
+    # Among equal scores: top companies, then the newest postings (undated last), then newest found.
+    order = ("COALESCE(fit_score, -1) DESC, COALESCE(pre_score, -1) DESC, is_big(company) DESC, "
+             "COALESCE(posted_at, '') DESC, found_at DESC, id DESC")
     if sort == "interest":
         order = "COALESCE(interest_score, -1) DESC, " + order
-    sql += f" ORDER BY {order} LIMIT ?"
-    args.append(limit)
+    sql = f"SELECT * FROM jobs{where} ORDER BY {order} LIMIT ? OFFSET ?"
     with db() as c:
-        if big_only:
-            from . import bigco
-            normed = bigco.normed_names()
-            c.create_function("is_big", 1, lambda name: bigco.matches(name or "", normed), deterministic=True)
-        return c.execute(sql, args).fetchall()
+        _register_is_big(c)
+        return c.execute(sql, [*args, limit, max(0, offset)]).fetchall()
+
+
+def count_jobs(status=None, q=None, min_score=None, terms=None, categories=None, show_closed=False,
+               big_only=False, hide_applied=False) -> int:
+    where, args = _jobs_where(status, q, min_score, terms, categories, show_closed, big_only, hide_applied)
+    with db() as c:
+        _register_is_big(c)
+        return c.execute(f"SELECT COUNT(*) FROM jobs{where}", args).fetchone()[0]
 
 
 _SEASON_ORDER = {"Fall": 0, "Summer": 1, "Spring": 2, "Winter": 3}  # newest first: Winter 2027 is January
@@ -410,8 +431,8 @@ def update_posting(source: str, external_id: str, job: dict) -> str | None:
         if "description" in changes:
             changes["scored_resume_id"] = None  # requirements changed: score again
         result = "updated" if changes else "same"
-        if row["closed_at"]:
-            changes["closed_at"] = None
+        if row["closed_at"] and row["closed_by"] != "page":
+            changes["closed_at"] = changes["closed_by"] = None
             result = "reopened"
         if changes:
             c.execute(f"UPDATE jobs SET {', '.join(k + '=?' for k in changes)} WHERE id=?",
@@ -419,9 +440,9 @@ def update_posting(source: str, external_id: str, job: dict) -> str | None:
         return result
 
 
-def close_job(job_id: int) -> None:
+def close_job(job_id: int, by: str = "page") -> None:
     with db() as c:
-        c.execute("UPDATE jobs SET closed_at=? WHERE id=? AND closed_at IS NULL", (now(), job_id))
+        c.execute("UPDATE jobs SET closed_at=?, closed_by=? WHERE id=? AND closed_at IS NULL", (now(), by, job_id))
 
 
 def close_unseen(source: str, seen_ids: set) -> int:
@@ -430,7 +451,7 @@ def close_unseen(source: str, seen_ids: set) -> int:
         rows = c.execute("SELECT id FROM jobs WHERE source=? AND closed_at IS NULL", (source,)).fetchall()
         gone = [r["id"] for r in rows if r["id"] not in seen_ids]
         for i in gone:
-            c.execute("UPDATE jobs SET closed_at=? WHERE id=?", (now(), i))
+            c.execute("UPDATE jobs SET closed_at=?, closed_by='feed' WHERE id=?", (now(), i))
     return len(gone)
 
 
@@ -447,8 +468,8 @@ def find_duplicate(job: dict) -> int | None:
 
 def reopen(job_id: int) -> bool:
     with db() as c:
-        return c.execute("UPDATE jobs SET closed_at=NULL WHERE id=? AND closed_at IS NOT NULL",
-                         (job_id,)).rowcount > 0
+        return c.execute("UPDATE jobs SET closed_at=NULL, closed_by=NULL WHERE id=? AND closed_at IS NOT NULL"
+                         " AND COALESCE(closed_by, '') != 'page'", (job_id,)).rowcount > 0
 
 
 def clear_scored_marks(interest_too: bool = False) -> None:

@@ -19,6 +19,15 @@ DEFAULT = [
     "Infosys", "Tata Consultancy Services", "Wipro", "Western Digital", "Seagate", "Arm", "Marvell",
     "Synopsys", "Cadence", "Akamai", "Cloudflare", "Datadog", "Twilio", "Okta", "Palo Alto Networks",
     "CrowdStrike", "Fortinet", "Bloomberg", "Thomson Reuters", "Garmin", "Motorola Solutions",
+    # Startups, AI labs and fast-growing tech (whole first words that don't name unrelated companies)
+    "Figma", "Ramp", "Notion", "Vercel", "Plaid", "Brex", "Rippling", "Scale AI", "Retool", "Airtable",
+    "Canva", "Discord", "Duolingo", "Robinhood", "Coinbase", "Affirm", "Chime", "Asana", "HubSpot",
+    "MongoDB", "Confluent", "GitLab", "Samsara", "Verkada", "Anduril", "Waymo", "Zoox", "Nuro",
+    "Perplexity", "Cohere", "Hugging Face", "xAI", "Anysphere", "Cursor", "Replit", "Supabase",
+    "Benchling", "Faire", "Gusto", "Grammarly", "Etsy", "Wayfair", "Mistral AI", "Glean",
+    # Trading firms
+    "Hudson River Trading", "Jump Trading", "IMC", "IMC Trading", "Optiver", "Susquehanna",
+    "Tower Research Capital", "DRW", "Five Rings", "Citadel Securities",
     # Finance
     "JPMorgan", "JPMorgan Chase", "J.P. Morgan", "Goldman Sachs", "Morgan Stanley", "Bank of America",
     "Citi", "Citigroup", "Citibank", "Wells Fargo", "Capital One", "American Express", "Visa", "Mastercard",

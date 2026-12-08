@@ -210,3 +210,98 @@ def test_pasted_job_whose_page_says_closed_is_closed(tmp_db):
     counts = run({}, page_fetcher=page)
     assert tmp_db.get_job(jid(tmp_db, "p1", "pasted"))["closed_at"]
     assert counts["closed"] == 1
+
+
+# --- Closed postings that Update postings used to leave open ---
+
+def simplify(ext, url, title="Software Intern"):
+    return job(ext, title=title, source="simplify_intern", url=url)
+
+
+def closed_page(url, c):
+    from app.sources.base import PostingClosedError
+    raise PostingClosedError(f"{url}: the page says it's no longer accepting applications")
+
+
+def test_job_closed_by_its_page_is_not_reopened_by_a_feed(tmp_db):
+    """Simplify (or the run itself) can still list a job whose page already said it's closed."""
+    url = "https://example.com/jobs/1"
+    tmp_db.upsert_job(simplify("s1", url))
+    tmp_db.close_job(jid(tmp_db, "s1", "simplify_intern"))  # e.g. Prepare saw "no longer accepting"
+    rep = run({"simplify_intern": [simplify("s1", url)]}, page_fetcher=lambda u, c: None)
+    assert tmp_db.get_job(jid(tmp_db, "s1", "simplify_intern"))["closed_at"] and rep["reopened"] == 0
+
+
+def test_listed_job_whose_page_says_closed_is_closed(tmp_db):
+    """A feed listing a job isn't proof it's open: its page is read too."""
+    url = "https://example.com/jobs/1"
+    tmp_db.upsert_job(simplify("s1", url))
+    rep = run({"simplify_intern": [simplify("s1", url)]}, page_fetcher=closed_page)
+    assert tmp_db.get_job(jid(tmp_db, "s1", "simplify_intern"))["closed_at"] and rep["closed"] == 1
+    rep = run({"simplify_intern": [simplify("s1", url)]}, page_fetcher=lambda u, c: None)
+    assert tmp_db.get_job(jid(tmp_db, "s1", "simplify_intern"))["closed_at"] and rep["reopened"] == 0
+
+
+def test_job_from_a_partial_feed_whose_page_is_gone_is_closed(tmp_db):
+    tmp_db.upsert_job(job("r1", source="remotive", url="https://remotive.com/jobs/r1"))
+    tmp_db.upsert_job(job("r2", title="Data Intern", source="remotive", url="https://remotive.com/jobs/r2"))
+
+    def page(url, c):
+        if url.endswith("r1"):
+            raise SourceError("remotive.com: HTTP 404")
+        return None
+    run({"remotive": [job("r2", title="Data Intern", source="remotive", url="https://remotive.com/jobs/r2")]},
+        page_fetcher=page)
+    assert tmp_db.get_job(jid(tmp_db, "r1", "remotive"))["closed_at"]
+    assert not tmp_db.get_job(jid(tmp_db, "r2", "remotive"))["closed_at"]
+
+
+def test_job_listed_by_its_ats_board_is_not_read_again(tmp_db):
+    tmp_db.upsert_job(job("1"))
+    run({"acme": [job("1")]}, page_fetcher=lambda u, c: (_ for _ in ()).throw(AssertionError("page read")))
+    assert not tmp_db.get_job(jid(tmp_db, "1"))["closed_at"]
+
+
+def test_listed_job_on_an_ats_board_that_dropped_it_is_closed(tmp_db, monkeypatch):
+    """Simplify still lists two Greenhouse jobs; the company's board (read once) only has one."""
+    from app.sources import ats
+    tmp_db.upsert_job(simplify("s1", "https://job-boards.greenhouse.io/beta/jobs/111"))
+    tmp_db.upsert_job(simplify("s2", "https://job-boards.greenhouse.io/beta/jobs/222", title="Data Intern"))
+    calls = []
+
+    def board(a, token, c):
+        calls.append((a, token))
+        return [job("111", source="greenhouse:beta", url="https://beta.com/careers?gh_jid=111")]
+    monkeypatch.setattr(ats, "fetch", board)
+    feed = [simplify("s1", "https://job-boards.greenhouse.io/beta/jobs/111"),
+            simplify("s2", "https://job-boards.greenhouse.io/beta/jobs/222", title="Data Intern")]
+    run({"simplify_intern": feed}, page_fetcher=lambda u, c: (_ for _ in ()).throw(AssertionError("page read")))
+    assert calls == [("greenhouse", "beta")]
+    assert tmp_db.get_job(jid(tmp_db, "s2", "simplify_intern"))["closed_at"]
+    assert not tmp_db.get_job(jid(tmp_db, "s1", "simplify_intern"))["closed_at"]
+
+
+def test_pages_not_read_this_run_are_read_first_next_run(tmp_db, monkeypatch):
+    monkeypatch.setattr(finder, "UNCOVERED_LIMIT", 1)
+    tmp_db.upsert_job(job("r1", source="remotive", url="https://remotive.com/jobs/r1"))
+    tmp_db.upsert_job(job("r2", title="Data Intern", source="remotive", url="https://remotive.com/jobs/r2"))
+    read = []
+    run({}, page_fetcher=lambda u, c: read.append(u))
+    run({}, page_fetcher=lambda u, c: read.append(u))
+    assert sorted(read) == ["https://remotive.com/jobs/r1", "https://remotive.com/jobs/r2"]
+
+
+def test_applied_jobs_are_not_read(tmp_db):
+    tmp_db.upsert_job(job("r1", source="remotive", url="https://remotive.com/jobs/r1"))
+    tmp_db.update_job(jid(tmp_db, "r1", "remotive"), status="applied")
+    run({}, page_fetcher=lambda u, c: (_ for _ in ()).throw(AssertionError("page read")))
+
+
+def test_smartrecruiters_job_missing_from_its_paged_feed_has_its_page_read(tmp_db, monkeypatch):
+    from app.sources import ats
+    monkeypatch.setattr(ats, "fetch", lambda a, t, c: [job("other", source="smartrecruiters:acme",
+                                                           url="https://jobs.smartrecruiters.com/acme/other")])
+    url = "https://jobs.smartrecruiters.com/acme/1"
+    tmp_db.upsert_job(job("1", source="smartrecruiters:acme", url=url))
+    run({}, page_fetcher=closed_page)
+    assert tmp_db.get_job(jid(tmp_db, "1", "smartrecruiters:acme"))["closed_at"]
