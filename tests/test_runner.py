@@ -362,3 +362,34 @@ def test_worker_survives_queue_error(tmp_db):
     runner.close()
     run = runner.start_run(1, boom, no_ai, profile=lambda: {}, resume_path=lambda: None, session=lambda: FakeSession())
     wait_for(lambda: run.snapshot()["notice"] and run.snapshot()["active"] is False)
+
+
+class ClosedSession(FakeSession):
+    """The job's tab loads but shows no form; `closed` says whether its text says the posting is closed."""
+
+    def __init__(self, closed):
+        super().__init__()
+        self.closed = closed
+
+    def open_job(self, job):
+        self.opened.append(job["external_id"])
+        return []
+
+    def posting_closed(self, job_id):
+        return self.closed
+
+
+def test_tab_saying_posting_closed_marks_job_closed_and_moves_on(tmp_db):
+    ids = seed(tmp_db, 1)
+    run = make_run(tmp_db, ids, 1, ClosedSession(closed=True))
+    wait_for(lambda: states(run).get(ids[0]) == "error")
+    assert run.slot(ids[0]).error == runner.POSTING_CLOSED
+    assert tmp_db.get_job(ids[0])["closed_at"]
+
+
+def test_tab_with_no_form_and_open_posting_still_asks_for_the_form(tmp_db):
+    ids = seed(tmp_db, 1)
+    run = make_run(tmp_db, ids, 1, ClosedSession(closed=False))
+    wait_for(lambda: states(run).get(ids[0]) == "error")
+    assert run.slot(ids[0]).error == runner.NO_FORM
+    assert not tmp_db.get_job(ids[0])["closed_at"]

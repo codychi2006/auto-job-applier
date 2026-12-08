@@ -23,6 +23,27 @@ class BlockedDomainError(SourceError):
     pass
 
 
+class PostingClosedError(SourceError):
+    """The job's page loaded, but says it no longer takes applications."""
+
+
+_NOUN = r"(?:job|position|role|posting|opening|requisition|vacancy|listing)"
+_CLOSED_RE = re.compile(
+    r"no longer (?:accepting|taking|receiving) applications"
+    rf"|{_NOUN}(?: posting| listing| opening)? (?:is|has been) no longer (?:available|open|active)"
+    rf"|{_NOUN}(?: posting| listing| opening)? (?:you are|you're) (?:trying to apply for|looking for) "
+    r"(?:has been filled|is no longer available|has (?:expired|closed))"
+    rf"|{_NOUN}(?: posting| listing| opening)? (?:has|have) (?:been filled|expired|closed|been closed|been removed)"
+    rf"|{_NOUN}(?: posting| listing| opening)? is (?:closed|expired|filled)\b"
+    r"|applications (?:are|have) (?:now )?closed",
+    re.I)
+
+
+def says_closed(text: str | None) -> bool:
+    """Page text that says the posting no longer takes applications."""
+    return bool(text) and bool(_CLOSED_RE.search(re.sub(r"\s+", " ", text)))
+
+
 _STOP = {"inc", "llc", "corp", "corporation", "ltd", "the", "co"}
 
 

@@ -116,7 +116,7 @@ def run_update(client=None, scorer=None, list_fetcher=lists.fetch_all, company_f
                page_fetcher=careers_page.fetch_one) -> dict:
     """Refresh stored jobs from their sources, close ones no longer listed, then add new ones like Find."""
     from .sources import ats
-    from .sources.base import is_blocked, url_key
+    from .sources.base import PostingClosedError, is_blocked, url_key
     client = client or PoliteClient()
     results = _collect(client, list_fetcher, company_fetcher)
     counts = {"updated": 0, "closed": 0, "reopened": 0}
@@ -146,7 +146,7 @@ def run_update(client=None, scorer=None, list_fetcher=lists.fetch_all, company_f
         try:
             found = page_fetcher(row["url"], client)
         except Exception as e:
-            if any(f"HTTP {code}" in str(e) for code in (404, 410)):
+            if isinstance(e, PostingClosedError) or any(f"HTTP {code}" in str(e) for code in (404, 410)):
                 db.close_job(row["id"])
                 counts["closed"] += 1
             continue

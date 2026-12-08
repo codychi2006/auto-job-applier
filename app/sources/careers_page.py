@@ -6,7 +6,7 @@ from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 
 from . import ats
-from .base import PoliteClient, html_to_text, is_blocked, make_job
+from .base import PoliteClient, PostingClosedError, html_to_text, is_blocked, make_job, says_closed
 from .base import url_key as _key
 
 
@@ -92,5 +92,8 @@ def fetch_one(url: str, client: PoliteClient) -> dict | None:
         for j in ats.fetch(*hit, client):
             if j["url"].rstrip("/") == url.rstrip("/") or (j.get("external_id") and j["external_id"] in url):
                 return j
-    jobs = _from_jsonld(client.get_text(url), url)
+    html = client.get_text(url)
+    if says_closed(html_to_text(html)):
+        raise PostingClosedError(f"{url}: the page says it's no longer accepting applications")
+    jobs = _from_jsonld(html, url)
     return jobs[0] if jobs else None

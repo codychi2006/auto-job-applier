@@ -65,3 +65,32 @@ def test_polite_delay_same_host(monkeypatch):
     c.get_json("https://x.test/a")
     c.get_json("https://x.test/b")
     assert len(sleeps) == 1 and abs(sleeps[0] - 0.8) < 1e-6
+
+
+import pytest
+
+from app.sources.base import says_closed
+
+
+@pytest.mark.parametrize("text", [
+    "Sorry, this company is no longer accepting applications for this role.",
+    "This job is no longer available.",
+    "The position has been filled. Thank you for your interest.",
+    "This job posting has expired.",
+    "The job you are trying to apply for has been filled.",
+    "This posting is closed and no longer accepting applications",
+    "This position is no longer open.",
+    "Applications are now closed for this role.",
+])
+def test_says_closed_on_closed_wording(text):
+    assert says_closed(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Software Engineer Intern. Apply now! We are accepting applications on a rolling basis.",
+    "About the role: build closed-loop control systems. Benefits: 401k.",
+    "",
+    None,
+])
+def test_says_closed_false_on_open_pages(text):
+    assert not says_closed(text)

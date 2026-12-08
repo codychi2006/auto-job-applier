@@ -199,3 +199,14 @@ def test_uncovered_ats_board_fetched_once_and_closes_missing(tmp_db, monkeypatch
     assert calls == [("greenhouse", "beta")]
     assert tmp_db.get_job(jid(tmp_db, "2", "greenhouse:beta"))["closed_at"]
     assert not tmp_db.get_job(jid(tmp_db, "1", "greenhouse:beta"))["closed_at"]
+
+
+def test_pasted_job_whose_page_says_closed_is_closed(tmp_db):
+    from app.sources.base import PostingClosedError
+    tmp_db.upsert_job(job("p1", source="pasted", url="https://example.com/jobs/1"))
+
+    def page(url, c):
+        raise PostingClosedError("example.com: posting says it's no longer accepting applications")
+    counts = run({}, page_fetcher=page)
+    assert tmp_db.get_job(jid(tmp_db, "p1", "pasted"))["closed_at"]
+    assert counts["closed"] == 1

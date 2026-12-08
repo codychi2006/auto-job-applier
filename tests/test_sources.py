@@ -130,3 +130,14 @@ def test_fetch_one_jsonld():
     c = client_for({"wayne.example": "careers_jsonld.html"})
     j = careers_page.fetch_one("https://wayne.example/careers/sa-1", c)
     assert j["title"] == "Security Analyst"
+
+
+def test_fetch_one_raises_when_page_says_closed():
+    from app.sources.base import PostingClosedError
+
+    def handler(req):
+        return httpx.Response(200, text="<html><body><h1>Data Intern</h1><p>This job is no longer accepting "
+                                         "applications.</p></body></html>", headers={"content-type": "text/html"})
+    c = PoliteClient(transport=httpx.MockTransport(handler), delay=0)
+    with pytest.raises(PostingClosedError):
+        careers_page.fetch_one("https://wayne.example/careers/old-1", c)
