@@ -773,13 +773,17 @@ def scan_form(page, root: str | None = None) -> list[Field]:
 
 
 def scan_form_anywhere(page) -> list[Field]:
-    """Scan the page; if the form lives in an iframe (common for Greenhouse embeds), open the iframe's URL."""
+    """Scan the page; if the form lives in an iframe (common for Greenhouse embeds), open the iframe's URL.
+
+    The page's own boxes win only when they are an application (or a sign-in): a careers page with a job search or
+    newsletter box still has its form in a frame (Pinterest). Frames not loaded yet (lazy, below the fold) are
+    followed by their address from reach_form (see HIDDEN_APPLY_JS)."""
     fields = scan_form(page)
-    if fields:
+    if looks_like_application(fields) or needs_sign_in(fields):
         return fields
     for frame in page.frames[1:]:
         try:
-            if frame.url.startswith(("http", "file")) and frame.evaluate(SCAN_JS):
+            if frame.url.startswith(("http", "file")) and _is_application(frame.evaluate(SCAN_JS)):
                 _trace("goto.iframe", url=_trace_url(frame.url), page=_page_url(page))
                 page.goto(frame.url, wait_until="domcontentloaded")
                 page.wait_for_timeout(500)
@@ -787,6 +791,23 @@ def scan_form_anywhere(page) -> list[Field]:
         except Exception:
             continue
     return fields
+
+
+def _is_application(raw: list) -> bool:
+    fields = [Field(**f) for f in raw or []]
+    return bool(fields) and (looks_like_application(fields) or needs_sign_in(fields) or len(fields) >= 3)
+
+
+# Job sites whose links lead to an application (an apply link can hide in a frame, data attribute or onclick).
+JOB_SITE = re.compile(
+    r"(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|myworkdayjobs\.com|myworkdaysite\.com|workday\.com|"
+    r"smartrecruiters\.com|workable\.com|icims\.com|jobvite\.com|bamboohr\.com|recruitee\.com|breezy\.hr|"
+    r"applytojob\.com|taleo\.net|successfactors\.(com|eu)|dover\.com|rippling\.com|rippling-ats\.com|"
+    r"teamtailor\.com|personio\.(de|com)|pinpointhq\.com|eightfold\.ai|oraclecloud\.com)$", re.I)
+
+
+def job_site_url(url: str) -> bool:
+    return bool(JOB_SITE.search(site_host(url or "")))
 
 
 APPLY_JS = r"""
@@ -835,21 +856,75 @@ def needs_sign_in(fields: list[Field]) -> bool:
     return any(f.field_type == "password" for f in fields)
 
 
+HIDDEN_APPLY_JS = r"""
+() => {
+  // Links to the application that aren't a labelled Apply button: a frame/embed's address, a data-* attribute, an
+  // onclick handler, or a link with no text (an image). Pinterest's "picture of the application" is one of these.
+  const out = [], seen = new Set();
+  const add = (u, kind) => {
+    try { u = new URL(u, location.href).href; } catch (e) { return; }
+    if (!/^https?:/.test(u) || seen.has(u) || u.split('#')[0] === location.href.split('#')[0]) return;
+    seen.add(u); out.push({href: u, kind});
+  };
+  const urls = s => (s || '').match(/https?:\/\/[^\s'"<>)\\]+|\/\/[a-z0-9.-]+\.[a-z]{2,}\/[^\s'"<>)\\]*/gi) || [];
+  for (const el of document.querySelectorAll('iframe, frame, embed, object')) {
+    const u = el.getAttribute('src') || el.getAttribute('data-src') || el.getAttribute('data');
+    if (u) add(u, 'frame');
+  }
+  for (const el of document.querySelectorAll('body *')) {
+    for (const a of el.attributes) {
+      if (a.name.startsWith('data-') || a.name === 'onclick') urls(a.value).forEach(u => add(u, 'attr'));
+    }
+    if (el.tagName === 'A' && el.href && !(el.innerText || '').trim() && !el.getAttribute('aria-label')) add(el.href, 'attr');
+  }
+  // Greenhouse's embed script draws the frame from ?gh_jid=: build its address before it's drawn.
+  const jid = new URLSearchParams(location.search).get('gh_jid');
+  const script = [...document.querySelectorAll('script[src]')].map(s => s.src).find(s => /greenhouse\.io\/embed\/job_board/.test(s));
+  if (jid && script) {
+    const board = new URL(script).searchParams.get('for');
+    if (board) add('https://boards.greenhouse.io/embed/job_app?for=' + encodeURIComponent(board) + '&token=' + encodeURIComponent(jid), 'frame');
+  }
+  return out;
+}
+"""
+
+
+def _hidden_candidates(page) -> list[dict]:
+    """Job-site links hidden in frames, data attributes, onclick handlers and textless links."""
+    try:
+        found = page.evaluate(HIDDEN_APPLY_JS)
+    except Exception:
+        return []
+    found = [c for c in found if job_site_url(c["href"])]
+    if len([c for c in found if c["kind"] == "attr"]) > 2:  # a list of other jobs, not this job's application
+        found = [c for c in found if c["kind"] == "frame"]
+    return [{"text": c["href"], "href": c["href"], "hidden": c["kind"], "dialog": False} for c in found]
+
+
 def _apply_candidates(page, tried: set, prefer_autofill: bool = False) -> list[dict]:
     """Untried Apply links/buttons, best first: "Autofill with Resume" when there is a resume (else never), then
-    "Apply Manually" (Workday), then ones in a dialog, then the rest."""
+    job-site frames the page embeds, then "Apply Manually" (Workday), then ones in a dialog, then the rest, then
+    job-site links hidden in data attributes, onclick handlers or image links (last: they may be other jobs)."""
     try:
         cands = page.evaluate(APPLY_JS)
     except Exception:
-        return []
+        cands = []
     for i, c in enumerate(cands):
         c["i"] = i
     cands = [c for c in cands if c["text"].lower() not in tried
              and (prefer_autofill or not c["text"].lower().startswith("autofill"))]  # no resume: never autofill
 
+    have = {c.get("href") for c in cands if c.get("href")}
+    for c in _hidden_candidates(page):
+        if c["href"] not in have and c["text"].lower() not in tried:
+            c["i"] = 1000 + len(cands)  # after every on-page control; followed by href, never clicked
+            cands.append(c)
+
     def rank(c):
         t = c["text"].lower()
-        return 0 if t.startswith("autofill") else 1 if "manual" in t else 2
+        if c.get("hidden"):
+            return 1 if c["hidden"] == "frame" else 4
+        return 0 if t.startswith("autofill") else 2 if "manual" in t else 3
     return sorted(cands, key=lambda c: (rank(c), 0 if c.get("dialog") else 1, c["i"]))
 
 
@@ -860,7 +935,8 @@ def _click_apply(page, cands: list[dict], tried: set):
         href = c.get("href") or ""
         try:
             if href.startswith(("http", "file")) and href.split("#")[0] != page.url.split("#")[0]:
-                _trace("goto.apply_link", text=c["text"], url=_trace_url(href))
+                _trace("goto.hidden_link" if c.get("hidden") else "goto.apply_link",
+                       text="(link in %s)" % c["hidden"] if c.get("hidden") else c["text"], url=_trace_url(href))
                 page.goto(href, wait_until="domcontentloaded")  # same tab, even for target=_blank links
                 return page
             before = list(page.context.pages)
