@@ -120,7 +120,10 @@ class Unknown(FakeSession):
     def act_on_page(self, job_id, action, button=None, fills=(), on_create=None):
         self.done.append((action, button) if not fills and on_create is None else (action, button, list(fills),
                                                                                        on_create is not None))
-        return self.acts.pop(0) if self.acts else ("unknown", [])
+        got = self.acts.pop(0) if self.acts else ("unknown", [])
+        if got[0] != "stuck":  # the site moved on: the tab shows another page
+            self.snap = dict(self.snap, headings=["Next page " + "I" * len(self.done)])
+        return got
 
 
 def _go(tmp_db, fake):
@@ -210,9 +213,17 @@ def test_sign_in_without_saved_password_pauses(tmp_db, monkeypatch):
 def test_sign_in_with_saved_password_acts(tmp_db, monkeypatch):
     monkeypatch.setattr(filler, "known_passwords", lambda host: ["pw"])
     _claude(monkeypatch, PageVerdict(kind="sign_in", action="sign_in", note="Sign-in page"))
-    fake = Unknown()
+    fake = Unknown(snap=_snap(host="jobs.x.com", inputs=[["Email", "email"], ["Password", "password"]]))
     jid, run = _go(tmp_db, fake)
     assert states(run)[jid] == "done" and fake.done == [("sign_in", None)]
+
+
+def test_sign_in_on_a_page_without_a_password_box_pauses(tmp_db, monkeypatch):
+    monkeypatch.setattr(filler, "known_passwords", lambda host: ["pw"])
+    _claude(monkeypatch, PageVerdict(kind="sign_in", action="sign_in", note="Sign-in page"))
+    fake = Unknown()
+    jid, run = _go(tmp_db, fake)
+    assert states(run)[jid] == "error" and fake.done == []
 
 
 def test_at_most_three_assisted_steps(tmp_db, monkeypatch):
