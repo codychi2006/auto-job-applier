@@ -390,3 +390,38 @@ def test_auto_submit_switch(client, tmp_db):
     assert tmp_db.get_setting("auto_submit", "1") == "1"
     client.post("/profile", data={"first_name": "Sam"})  # a form without the switch leaves it alone
     assert tmp_db.get_setting("auto_submit", "1") == "1"
+
+
+def test_fix_a_rule_with_claude(client, tmp_db, monkeypatch):
+    from app import ai, ai_models, fieldfix
+    fieldfix.save_fix("jobs.x.com", "Skills", "text", {"fix": "type_enter", "pattern": "", "text": ""})
+    assert "Fix with Claude" in client.get("/profile").text
+    monkeypatch.setattr(ai, "fix_rule", lambda model, rule, note, context="": ai_models.FieldFix(fix="type_keys"))
+    row = fieldfix.field_fixes()[0]
+    r = client.post("/learned/fix", data={"kind": "fieldfix", "host": row["host"], "label_norm": row["label_norm"],
+                                          "field_type": row["field_type"], "note": "Enter skips every other skill"})
+    assert r.status_code == 200 and "now uses" in r.text
+    assert fieldfix.field_fixes()[0]["fix"]["fix"] == "type_keys"
+    assert "fixed by you" in r.text and "Enter skips every other skill" in r.text
+
+
+def test_fix_a_rule_refused_shows_why(client, tmp_db, monkeypatch):
+    from app import ai, ai_models
+    tmp_db.save_page_pattern("jobs.x.com", "fp1", "gate", "click", "Next", "Gate")
+    monkeypatch.setattr(ai, "fix_rule", lambda model, rule, note, context="": ai_models.PageSteps(
+        steps=[ai_models.PageStep(do="click", target="Submit")], note=""))
+    r = client.post("/learned/fix", data={"kind": "page", "host": "jobs.x.com", "fingerprint": "fp1", "note": "x"})
+    assert "only you submit" in r.text and tmp_db.page_pattern("jobs.x.com", "fp1")["action"] == "click"
+
+
+def test_fix_a_rule_when_claude_is_unavailable(client, tmp_db, monkeypatch):
+    from app import ai, fieldfix
+    fieldfix.save_fix("jobs.x.com", "Skills", "text", {"fix": "type_enter", "pattern": "", "text": ""})
+
+    def down(*a, **k):
+        raise ai.AIStop("Out of credit.")
+    monkeypatch.setattr(ai, "fix_rule", down)
+    row = fieldfix.field_fixes()[0]
+    r = client.post("/learned/fix", data={"kind": "fieldfix", "host": row["host"], "label_norm": row["label_norm"],
+                                          "field_type": row["field_type"], "note": "x"})
+    assert "Out of credit." in r.text and fieldfix.field_fixes()[0]["fix"]["fix"] == "type_enter"
