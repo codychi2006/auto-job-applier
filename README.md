@@ -2,7 +2,7 @@
 
 A dashboard that runs on your own computer. It finds jobs, tells you how to tailor your resume for each one, remembers your answers to application questions, and fills in applications for you to review and submit.
 
-**It never presses Submit.** You review every application and submit it yourself.
+**It only presses Submit on trusted jobs:** every page went on by itself and nothing was new this time. Everything else waits for you to review and submit. Turn this off under Profile > Submitting.
 
 ## What it does
 
@@ -38,11 +38,11 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
   - Postings a source no longer lists are marked **Closed** and hidden. Tick "Show closed" to see them. Jobs you applied to always stay visible.
   - New postings are added.
   - A source that fails to load never closes anything.
-- **Quick lane** keeps N applications in progress at once, starting with your best-scoring jobs.
+- **Queue best jobs** on the Jobs page queues every job at a minimum fit score or higher, best first, and keeps N applications in progress at once (**Queue selected** does the same for the jobs you tick).
   - Each form gets filled as far as the app can take it: your profile, answers it already knows, the previous version of each writing answer, and your resume.
   - On the **Review** page you go through one form at a time and answer only what's left. A new application starts each time you finish a review.
   - Answers you give on one form carry over to the other forms that ask the same question.
-  - Jobs that have to be filled by hand, or that failed to open, wait under **For later**, with a Try again button.
+  - Jobs that have to be filled by hand, or that stopped, wait under **For later**. **Continue** picks up from the tab as it is. **Try again with Claude** has Claude take a fresh look where the job stopped (forgetting Claude's own rule for that page, never yours); add a note, such as “click Start application”, and Claude does it there and saves it as a rule for the site.
   - **Parallel Claude lookups** on the Profile page (1–5, default 3) limits how many Claude requests run at once, so you stay within your plan's limits.
 
 **LinkedIn, Handshake, Indeed and Glassdoor** work through the app's own Chrome window, signed in as you:
@@ -120,7 +120,7 @@ Then open http://localhost:8000.
 4. **Companies:** paste the careers pages of companies you like.
 5. **Jobs:** click **Find jobs**.
 6. Open a job, then use **Resume feedback**, **Write cover letter** and **Fill application**.
-7. The browser window opens with the form filled in. Check it, press Submit there, then click **I submitted it** in the dashboard.
+7. The browser window opens with the form filled in. Check it, press Submit there, then click **I submitted it** in the dashboard. Trusted jobs are submitted and marked Applied by the app.
 
 Your data stays in `data/` on your computer. That folder is not committed to git.
 

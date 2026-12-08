@@ -199,6 +199,7 @@ class Slot:
     recheck_note: str | None = None                  # what "Check this page again" did, for Review
     missed_all: list = dfield(default_factory=list)  # the same, for every page of this application
     told: str | None = None                          # what Claude / a saved rule did on this page, for Review
+    submitted: bool = False                          # the app pressed Submit and the site confirmed it
     pending_tell: str = ""                           # Try again with Claude: C's note, used where the job stops
     fp: tuple | None = None                          # (host, layout fingerprint) of this page when it came up
     fp_page: int = 0                                 # which page fp belongs to
@@ -490,7 +491,8 @@ class Run:
     def snapshot(self) -> dict:
         with self._cond:
             slots = [{"job_id": s.job_id, "title": s.title, "company": s.company, "state": s.state,
-                      "error": s.error, "page": s.page, "auto_pages": list(s.auto_pages)} for s in self._slots]
+                      "error": s.error, "page": s.page, "auto_pages": list(s.auto_pages), "submitted": s.submitted}
+                     for s in self._slots]
             slots += [{"job_id": j["id"], "title": j["title"], "company": j["company"], "state": "queued",
                        "error": None, "page": 1} for j in self._extra]
         return {"slots": slots, "active": self.active, "notice": self.notice, "stopped": self.stopped,
@@ -758,7 +760,7 @@ class Run:
             return False
         with self._cond:
             if result == "submitted":
-                slot.note = SUBMITTED
+                slot.note, slot.submitted = SUBMITTED, True
             else:
                 slot.note = SUBMIT_UNCONFIRMED
             slot.state = "done"
