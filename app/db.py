@@ -331,11 +331,17 @@ def season_clause(terms) -> tuple[str, list]:
 
 
 KEEP_VISIBLE = ("applied", "interviewing", "offer")  # never hidden, even when the posting closed
+APPLIED_STATUSES = ("applied", "interviewing", "offer", "rejected")  # hidden from the Jobs list by default
 
 
 def list_jobs(status=None, q=None, min_score=None, limit=500, terms=None, categories=None, sort="fit",
-              show_closed=False):
+              show_closed=False, big_only=False, hide_applied=False):
     sql, args = "SELECT * FROM jobs WHERE 1=1", []
+    if hide_applied:
+        sql += f" AND status NOT IN ({', '.join('?' for _ in APPLIED_STATUSES)})"
+        args += list(APPLIED_STATUSES)
+    if big_only:
+        sql += " AND is_big(company)"
     if not show_closed:
         sql += f" AND (closed_at IS NULL OR status IN ({', '.join('?' for _ in KEEP_VISIBLE)}))"
         args += list(KEEP_VISIBLE)
@@ -360,6 +366,10 @@ def list_jobs(status=None, q=None, min_score=None, limit=500, terms=None, catego
     sql += f" ORDER BY {order} LIMIT ?"
     args.append(limit)
     with db() as c:
+        if big_only:
+            from . import bigco
+            normed = bigco.normed_names()
+            c.create_function("is_big", 1, lambda name: bigco.matches(name or "", normed), deterministic=True)
         return c.execute(sql, args).fetchall()
 
 

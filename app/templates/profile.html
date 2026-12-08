@@ -6,6 +6,8 @@
 {% for k, label in fields %}<label>{{ label }}<input name="{{k}}" value="{{ profile.get(k,'') }}"></label>{% endfor %}
 <h3>Job search filters</h3><span></span>
 {% for k, label in filters %}<label>{{ label }}<input name="{{k}}" value="{{ profile.get(k,'') }}"></label>{% endfor %}
+<label>Big companies (one per line; used by the Jobs page's "Big companies only" box)<textarea name="big_companies" rows="6">{{ big_companies }}</textarea></label>
+<small>"Google" also matches "Google LLC" and "Google Cloud". Clear the box and save to get the built-in list back.</small>
 <h3>Job site accounts (Workday and similar)</h3><span></span>
 <label>Email for job site accounts (blank = your profile email)<input name="site_login_email" type="email" value="{{ site_login_email }}" autocomplete="off"></label>
 <label>Password of accounts you already have (optional{% if site_login_saved %}; saved, leave blank to keep{% endif %})<input name="site_login_password" type="password" autocomplete="new-password"></label>
@@ -25,7 +27,7 @@
 <span></span>
 <label>Model for scoring<select name="score_model">{% for m in models %}<option {{'selected' if m==score_model}}>{{m}}</option>{% endfor %}</select></label>
 <label>Model for feedback, cover letters and answers<select name="writing_model">{% for m in models %}<option {{'selected' if m==writing_model}}>{{m}}</option>{% endfor %}</select></label>
-<label>Most jobs Claude scores per filter (per resume; Score and Find stop there)<input name="score_cap" value="{{ score_cap }}"></label>
+<label>Most jobs Claude scores per filter (per resume; Score and Update postings stop there)<input name="score_cap" value="{{ score_cap }}"></label>
 <label>What I want to do (used for the interest score)<textarea name="interest" rows="4" placeholder="Roles, domains, kinds of problems, things you want to avoid">{{ interest }}</textarea></label>
 <label>Parallel Claude lookups (1–5; lower uses your plan more gently)<input name="parallel_lookups" value="{{ parallel_lookups }}" size="3"></label>
 <div><button class="primary">Save</button></div></form>

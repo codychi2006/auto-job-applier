@@ -12,7 +12,7 @@ def client(tmp_db):
 
 def test_home_renders_empty(client):
     r = client.get("/")
-    assert r.status_code == 200 and "Find jobs" in r.text
+    assert r.status_code == 200 and "Update postings" in r.text
 
 
 def test_home_lists_jobs(client, tmp_db):
