@@ -163,6 +163,15 @@ def merge(plan, read, pm, links: dict, profile: dict, host: str, saved=()) -> Me
             continue  # a rule answers it
         if where == "q" and obj.lookup is not None and obj.lookup.answer:
             continue  # the rule's answer wins unless Claude says why (a disagree entry)
+        if it.do == "ask":  # optional, but yours to answer: shown on Review and the page waits
+            if where == "q":
+                obj.ask_you = True
+            elif where is None and not c.filled and c.kind != "file":
+                nq = filler.PlanQuestion(field_for(c), Lookup(None, "short", None, False), from_read=True, ask_you=True)
+                nq.ask = it.question if it.question != c.label else ""
+                plan.questions.append(nq)
+                out.new.append(nq)
+            continue
         if it.do == "skip":
             if where == "q":
                 obj.not_question = obj.no_memory = True

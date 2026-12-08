@@ -295,8 +295,8 @@ class PageMap:
 
 
 # Bumped when what Claude is told about a page changes, so pages read under the old instructions are read again
-# (2: optional questions are no longer skipped as "not a question").
-READ_VERSION = 2
+# (2: optional questions are no longer skipped as "not a question"; 3: Claude can ask you an optional one).
+READ_VERSION = 3
 
 
 def _sig(host: str, lines: list, controls: dict) -> str:

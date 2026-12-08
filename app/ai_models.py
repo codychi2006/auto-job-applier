@@ -168,7 +168,7 @@ class ReadItem(BaseModel):
     """One question on the page and what goes in its control(s)."""
     question: str
     controls: list[str]
-    do: Literal["type", "choose", "tick", "press", "skip"]
+    do: Literal["type", "choose", "tick", "press", "skip", "ask"]
     value: str | None = None
     profile_key: str | None = None
     source: Literal["rule", "profile", "saved", "resume", "guess", "essay"]

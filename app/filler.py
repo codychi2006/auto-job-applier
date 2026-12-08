@@ -279,6 +279,7 @@ class PlanQuestion:
     ask: str = ""            # the plain question Claude made of an odd label (shown on Review, saved under)
     fitted_from: str | None = None  # the saved answer, when it was fitted onto one of this form's choices
     not_question: bool = False  # Claude: placeholder/helper text, nothing to answer (left off Review)
+    ask_you: bool = False  # Claude: an optional question you'd want to answer and it can't (Desired Pay): page waits
     answer_type: str = ""    # Claude: yes_no | choice | search | date | number | text | writing ("" unknown)
     from_profile: bool = False  # the answer is a Profile value fitted onto this form's choices: filled, never saved
     refs: list = dfield(default_factory=list)  # readpage.RuleRef: the rules behind this answer

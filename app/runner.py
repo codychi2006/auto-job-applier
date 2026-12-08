@@ -711,6 +711,7 @@ class Run:
                 return outcome, new
             flagged += [(f.label, "the site still refused it after a fix") for _, f, _ in pending]
         said = "; ".join(f"{label}: {err}" for label, err in flagged) or "; ".join(alerts)
+        trace.log("next.refused", job=slot.job_id, flagged=said[:1000])  # what the site said, for the log
         return NEXT_STUCK + (f" The site flagged: {said}." if said else "")
 
     def _resolve(self, job_id, outcome, fields):
@@ -1688,7 +1689,8 @@ class Run:
         plan = slot.plan
         if plan is None or plan.manual or slot.problems or slot.missed or slot.read_cut:
             return False  # an Education / Work Experience entry that didn't fill is in slot.problems
-        if any(q.guess_note or q.claude_note or q.changed_rule or q.draft for q in plan.questions if not q.not_question):
+        if any(q.guess_note or q.claude_note or q.changed_rule or q.draft or (q.ask_you and not (q.lookup and q.lookup.answer))
+               for q in plan.questions if not q.not_question):
             return False  # Claude guessed, drafted, doubts your answer, or changed a rule: you look first
         return all(not q.no_memory and q.lookup is not None and q.lookup.auto and q.lookup.answer
                    for q in plan.questions if q.field.required and not q.not_question)
