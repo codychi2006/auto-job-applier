@@ -1,7 +1,6 @@
 {% extends "base.html" %}{% block body %}
 <div class="row">
- <form method="post" action="/find"><button class="primary">Find jobs</button></form>
- <form method="post" action="/update"><button title="Re-reads every source: updates changed postings, marks removed ones Closed, adds new ones">Update postings</button></form>
+ <form method="post" action="/update"><button class="primary" title="Re-reads every source: adds new jobs, updates changed postings, marks removed ones Closed">Update postings</button></form>
  <form method="post" action="/score-all">{% for t in flt.terms %}<input type="hidden" name="term" value="{{t}}">{% endfor %}{% for c in flt.categories %}<input type="hidden" name="role" value="{{c}}">{% endfor %}
   <button title="Only jobs matching the filter below. Already-scored jobs (with your current resume) aren't scored again." {{ 'disabled' if remaining == 0 }}>Score jobs in this filter (up to {{ remaining }} more)</button></form>
  <form method="post" action="/score-more">{% for t in flt.terms %}<input type="hidden" name="term" value="{{t}}">{% endfor %}{% for c in flt.categories %}<input type="hidden" name="role" value="{{c}}">{% endfor %}
@@ -20,6 +19,8 @@
   <small>Internships and co-ops that don't name a season are included.</small></details>
  <details class="pick"><summary>Role{% if flt.categories %} ({{ flt.categories|join(', ') }}){% endif %}</summary>
   {% for c in categories %}<label><input type="checkbox" name="role" value="{{c}}" {{'checked' if c in flt.categories}}> {{c}}</label>{% endfor %}</details>
+ <label title="Edit the list on the Profile page"><input type="checkbox" name="big" value="1" {{'checked' if flt.big}}> Big companies only</label>
+ <label title="Applied, interviewing, offer and rejected jobs are hidden unless this is ticked"><input type="checkbox" name="show_applied" value="1" {{'checked' if show_applied}}> Show applied</label>
  <label><input type="checkbox" name="show_closed" value="1" {{'checked' if show_closed}}> Show closed</label>
  <select name="sort"><option value="fit" {{'selected' if sort=='fit'}}>Sort by fit</option><option value="interest" {{'selected' if sort=='interest'}}>Sort by interest</option></select>
  <button>Filter</button>
@@ -49,7 +50,7 @@
 <td class="score">{{ j.interest_score if j.interest_score is not none else '–' }}</td>
 <td><a href="/jobs/{{j.id}}">{{ j.title }}</a>{% if j.closed_at %} <span class="badge">Closed</span>{% endif %}<br><small class="meta">{{ j.term or 'No season' }} · {{ j.category or 'Other' }} · {{ j.job_type or '' }}</small></td><td>{{ j.company }}</td><td>{{ j.location }}{% if j.remote %} · remote{% endif %}</td>
 <td><small>{{ j.source }}</small></td><td>{{ j.status }}</td></tr>
-{% else %}<tr><td colspan="8">No jobs yet. Set your filters on the Profile page, then click Find jobs.</td></tr>{% endfor %}
+{% else %}<tr><td colspan="8">No jobs yet. Set your filters on the Profile page, then click Update postings.</td></tr>{% endfor %}
 </table>
 <script>
 (()=>{ const boxes=[...document.querySelectorAll('input.pick')], all=document.getElementById('pick-all');

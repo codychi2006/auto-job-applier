@@ -14,12 +14,14 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
 - **Filters by season and role.** Every job gets a season (for example Winter 2027), a role (Software, AI/ML/Data, Hardware, Product, Quant, Other) and a type (Internship, Co-op, Full-time).
   - Simplify jobs use Simplify's own tags. Other jobs are read from the title.
   - When you filter by a season, internships and co-ops that don't name a season are included.
+  - **Big companies only** keeps jobs at well-known large employers. The list is on the Profile page; edit it to add or drop companies ("Google" also matches "Google LLC").
+  - Jobs you've applied to (applied, interviewing, offer, rejected) are hidden. Tick **Show applied**, or pick one of those statuses, to see them.
 - **Scores fit and interest** (0–100).
   - Fit is judged against your default resume. Interest is judged against "What I want to do" on the Profile page, and comes in the same request.
   - A free skill-match estimate (shown as ~NN) ranks every job first.
   - **Score jobs in this filter** scores only jobs matching your current filter, best estimate first. It never scores more than the cap (default 50) in total for that filter: if 20 already have scores, it scores at most 30 more.
   - Jobs already scored with your current resume aren't scored again. Replacing or switching your resume, or editing "What I want to do", makes them scoreable again.
-  - Find jobs auto-scores new jobs in your last-used filter the same way.
+  - Update postings auto-scores new jobs in your last-used filter the same way.
 - **Resume feedback** for each job:
   - what to cut
   - what to replace, and with what
@@ -52,7 +54,7 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
   - **Add this job**: saves the job you're looking at and tells you if the app already had it. The Jobs page counts how many were new, so you can tell whether these sites find jobs the app misses.
   - **Save page**: saves the page's HTML under `data/page-samples/`, for fixing the filler when a form isn't filled well.
 - When you click Next, Review or Submit on a step the app filled, it remembers your answers with the usual rules.
-- The app only acts when you press one of its buttons. It never browses, searches, clicks Next or submits on these sites, and **Find jobs** and **Update postings** never read them.
+- The app only acts when you press one of its buttons. It never browses, searches, clicks Next or submits on these sites, and **Update postings** never reads them.
 - **Warning:** LinkedIn's and Handshake's terms prohibit automated tools, even for signed-in users, and can lead to account restrictions. Keeping the app to button presses lowers that risk but doesn't remove it.
 - You can still paste one of their jobs, and paste the company's own apply link if there is one so the normal filler handles it.
 
@@ -118,7 +120,7 @@ Then open http://localhost:8000.
 2. **Resumes:** upload your resume (PDF, DOCX or TXT). Claude drafts experience-library entries from it.
 3. **Experience library:** review those drafts, then add anything that isn't on your resume (projects, clubs, coursework).
 4. **Companies:** paste the careers pages of companies you like.
-5. **Jobs:** click **Find jobs**.
+5. **Jobs:** click **Update postings**. It finds new jobs and refreshes the ones you already have.
 6. Open a job, then use **Resume feedback**, **Write cover letter** and **Fill application**.
 7. The browser window opens with the form filled in. Check it, press Submit there, then click **I submitted it** in the dashboard. Trusted jobs are submitted and marked Applied by the app.
 

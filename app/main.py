@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, answers, classify, db, fieldfix, filler, finder, onsite, prescore, rulefix, rules, runner, trace
+from . import ai, answers, bigco, classify, db, fieldfix, filler, finder, onsite, prescore, rulefix, rules, runner, trace
 from .resume import ResumeError, extract_text
 from .sources import ats, careers_page
 from .sources.base import PoliteClient, is_blocked, make_job
@@ -101,24 +101,27 @@ def _last_filter() -> dict:
         f = json.loads(db.get_setting("last_filter", "{}") or "{}")
     except ValueError:
         f = {}
-    return {"terms": list(f.get("terms") or []), "categories": list(f.get("categories") or [])}
+    return {"terms": list(f.get("terms") or []), "categories": list(f.get("categories") or []),
+            "big": bool(f.get("big"))}
 
 
 @app.get("/", response_class=HTMLResponse)
 def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = "", sort: str = "fit",
-              show_closed: str = ""):
+              show_closed: str = "", show_applied: str = ""):
     ms = int(min_score) if min_score.isdigit() else None
     params = request.query_params
     if not params:  # plain visit: reuse the last filter
         flt = _last_filter()
     else:
         flt = {"terms": [t for t in params.getlist("term") if t],
-               "categories": [r for r in params.getlist("role") if r in classify.CATEGORIES]}
+               "categories": [r for r in params.getlist("role") if r in classify.CATEGORIES],
+               "big": bool(params.get("big"))}
         db.set_setting("last_filter", json.dumps(flt))
     sort = sort if sort in ("fit", "interest") else "fit"
     jobs = db.list_jobs(status or None, q or None, ms, terms=flt["terms"] or None,
-                        categories=flt["categories"] or None, sort=sort, show_closed=bool(show_closed))
-    return page(request, "jobs.html", jobs=jobs, counts=db.status_counts(),
+                        categories=flt["categories"] or None, sort=sort, show_closed=bool(show_closed),
+                        big_only=flt["big"], hide_applied=not (show_applied or status in db.APPLIED_STATUSES))
+    return page(request, "jobs.html", jobs=jobs, show_applied=bool(show_applied), counts=db.status_counts(),
                 statuses=db.STATUSES, status=status, q=q, min_score=min_score, sources=db.list_source_status(),
                 has_resume=db.get_resume() is not None, term_options=db.term_options(),
                 categories=classify.CATEGORIES, flt=flt, sort=sort, show_closed=bool(show_closed),
@@ -126,21 +129,6 @@ def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = 
                 onsite=onsite.seen_counts(), site_names=SITE_NAMES, queue_batch=queue_batch(),
                 best_min=best_min(), best_count=len(best_queue(best_min())),
                 manual_ids={j["id"] for j in jobs if filler.is_manual(j)})
-
-
-def _do_find():
-    notes = []
-
-    def scorer(ids):
-        flt = _last_filter()
-        try:
-            notes.append(ai.score_filtered(flt["terms"], flt["categories"], ids=ids))
-        except Exception as e:
-            notes.append(f"Scoring problem: {e}")
-    rep = finder.run_find(scorer=scorer)
-    failed = [k for k, v in rep["per_source"].items() if isinstance(v, str)]
-    msg = f"{rep['new']} new jobs."
-    return " ".join([msg, *notes] + ([f"Failed: {', '.join(failed)}."] if failed else []))
 
 
 SITE_NAMES = {"linkedin": "LinkedIn", "handshake": "Handshake", "indeed": "Indeed", "glassdoor": "Glassdoor"}
@@ -157,12 +145,6 @@ def browser_open(request: Request, site: str = ""):
         filler.session().open_site(url)
     except Exception as e:
         return _error(request, f"Couldn't open the browser: {e}", 502)
-    return back("/")
-
-
-@app.post("/find")
-def find():
-    run_bg("find", _do_find)
     return back("/")
 
 
@@ -576,7 +558,7 @@ def profile_page(request: Request):
 
 def _profile(request: Request, **extra):
     return page(request, "profile.html", **extra, profile=db.get_profile(), fields=db.PROFILE_FIELDS,
-                filters=db.FILTER_FIELDS, score_cap=db.get_setting("score_cap", "50"), interest=db.get_setting("interest", ""),
+                filters=db.FILTER_FIELDS, score_cap=db.get_setting("score_cap", "50"), big_companies="\n".join(bigco.names()), interest=db.get_setting("interest", ""),
                 parallel_lookups=ai.parallel_limit(),
                 connection=db.get_setting("claude_connection", "auto"), connections=ai.CONNECTIONS,
                 models=ai.ALLOWED_MODELS, score_model=ai.score_model(), writing_model=ai.writing_model(),
@@ -695,6 +677,9 @@ async def profile_save(request: Request):
         if not cap.isdigit() or not (0 <= int(cap) <= 1000):
             return _error(request, "Scoring cap must be a whole number from 0 to 1000.")
         db.set_setting("score_cap", cap)
+    if "big_companies" in form:
+        lines = [l.strip() for l in str(form.pop("big_companies")).splitlines() if l.strip()]
+        db.set_setting("big_companies", "" if lines == bigco.DEFAULT else "\n".join(lines))
     if "interest" in form:
         new = str(form.pop("interest")).strip()
         if new != (db.get_setting("interest", "") or ""):

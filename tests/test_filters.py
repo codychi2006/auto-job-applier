@@ -54,4 +54,4 @@ def test_job_list_page_filters_and_saves_last(client, tmp_db):
     r = client.get("/", params=[("term", "Winter 2027"), ("role", "Software")])
     assert "Software Intern - Winter 2027" in r.text
     assert "Hardware Intern - Winter 2027" not in r.text and "Software Intern - Summer 2027" not in r.text
-    assert json.loads(tmp_db.get_setting("last_filter", "{}")) == {"terms": ["Winter 2027"], "categories": ["Software"]}
+    assert json.loads(tmp_db.get_setting("last_filter", "{}")) == {"terms": ["Winter 2027"], "categories": ["Software"], "big": False}

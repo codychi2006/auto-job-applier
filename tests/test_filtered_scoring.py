@@ -124,7 +124,7 @@ def test_score_button_posts_filter(tmp_db, monkeypatch):
     assert seen == [(["Winter 2027"], ["Software"])]
 
 
-def test_find_scores_only_new_jobs_in_last_filter(tmp_db, resume, monkeypatch):
+def test_update_scores_only_new_jobs_in_last_filter(tmp_db, resume, monkeypatch):
     import json
     from app import main
     tmp_db.set_setting("last_filter", json.dumps({"terms": ["Winter 2027"], "categories": []}))
@@ -132,8 +132,9 @@ def test_find_scores_only_new_jobs_in_last_filter(tmp_db, resume, monkeypatch):
     s = add(tmp_db, "s", "Software Intern Summer 2027")
     seen = []
     monkeypatch.setattr(ai, "score_filtered", lambda terms, cats, ids=None, **kw: seen.append((terms, ids)) or "ok")
-    monkeypatch.setattr(main.finder, "run_find", lambda scorer: (scorer([w, s]), {"new": 2, "per_source": {}})[1])
-    main._do_find()
+    monkeypatch.setattr(main.finder, "run_update", lambda scorer: (scorer([w, s]), {
+        "new": 2, "updated": 0, "closed": 0, "reopened": 0, "per_source": {}})[1])
+    main._do_update()
     assert seen == [(["Winter 2027"], [w, s])]
 
 
