@@ -338,3 +338,82 @@ def test_learn_kept_exception_answer_stays(tmp_db):
     st = onsite.StepState(1, plan, {"#p": "they/them"}, host="www.linkedin.com")
     onsite.learn_step(st, {"#p": "they/them"})
     assert rules.exception_for("www.linkedin.com", "Pronouns") is not None
+
+
+# ---- Claude's read: known pages and follow-up rounds (no browser) ----
+class _Sess:
+    def call(self, fn, timeout=None):
+        return fn(None)
+
+
+def _maps(monkeypatch, size):
+    """page_map returns a map with size["n"] controls (a test grows it when the app fills something)."""
+    from app import pagemap
+    from app.pagemap import CTRL, MapControl, PageMap
+
+    def pm(page):
+        n = size["n"]
+        cs = {f"c{i}": MapControl(id=f"c{i}", kind="text", label=f"Q{i}") for i in range(1, n + 1)}
+        return PageMap(lines=[CTRL + k for k in cs], controls=cs, sig=f"sig{n}")
+    monkeypatch.setattr(pagemap, "page_map", pm)
+    monkeypatch.setattr(pagemap, "link_fields", lambda page, fields: {})
+
+
+def test_known_page_is_not_read(tmp_db, monkeypatch):
+    from app import onsite, rules
+    from app.ai_models import PageRead
+    _maps(monkeypatch, {"n": 1})
+    calls = []
+    a = onsite.OnsiteAssistant(lambda: _Sess(), reader=lambda *x, **k: calls.append(1) or PageRead(items=[], disagree=[]))
+    plan = _plan([], {})
+    a._read(None, plan, None, "www.linkedin.com")
+    assert calls == [1] and rules.read_page_known("www.linkedin.com", "sig1")
+    a._read(None, plan, None, "www.linkedin.com")
+    assert calls == [1]  # already read in full, nothing unanswered: no second read
+
+
+def test_followups_stop_after_three_rounds(tmp_db, monkeypatch):
+    from app import onsite
+    from app.ai_models import PageRead, ReadItem
+    size = {"n": 1}
+    _maps(monkeypatch, size)
+    reads = []
+
+    def reader(outline, *a, **k):
+        reads.append(outline)
+        cid = outline.splitlines()[-1].split("]")[0][1:]
+        return PageRead(items=[ReadItem(question="Q", controls=[cid], do="type", value="x", source="guess")], disagree=[])
+    a = onsite.OnsiteAssistant(lambda: _Sess(), reader=reader)
+
+    def put(page, plan, prev, only):
+        size["n"] += 1  # every fill reveals another question
+        return {s: "x" for s in only}
+    monkeypatch.setattr(a, "_put", put)
+    plan = _plan([], {})
+    _, pm = a._read(None, plan, None, "")
+    size["n"] += 1  # the first fill revealed one
+    typed, cut = a._followups(None, plan, None, "", pm)
+    assert cut and len(reads) == 1 + 3 and len(typed) == 3
+    assert "(new)" in reads[1]
+
+
+def test_read_out_of_usage_turns_reads_off(tmp_db, monkeypatch):
+    from app import ai, onsite
+    _maps(monkeypatch, {"n": 1})
+    calls = []
+
+    def reader(*a, **k):
+        calls.append(1)
+        raise ai.AIStop("out")
+    a = onsite.OnsiteAssistant(lambda: _Sess(), reader=reader)
+    assert a._read(None, _plan([], {}), None, "")[0] is None
+    assert a._read(None, _plan([], {}), None, "") == (None, None) and calls == [1]
+
+
+def test_fill_message():
+    from app import onsite
+    plan = _plan([F("#g", "Gender", "text"), F("#y", "Plain", "text")], {})
+    plan.questions[0].guess_note = "x"
+    assert onsite.fill_message(3, plan) == ("Filled 3. 1 is Claude's guess (orange): check them. 1 needs you (yellow)."
+                                            " Click Next yourself; your answers are remembered.")
+    assert "kept appearing" in onsite.fill_message(0, _plan([], {}), cut=True)
