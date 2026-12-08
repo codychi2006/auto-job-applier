@@ -259,6 +259,13 @@ class PlanQuestion:
     not_question: bool = False  # Claude: placeholder/helper text, nothing to answer (left off Review)
     answer_type: str = ""    # Claude: yes_no | choice | search | date | number | text | writing ("" unknown)
     from_profile: bool = False  # the answer is a Profile value fitted onto this form's choices: filled, never saved
+    refs: list = dfield(default_factory=list)  # readpage.RuleRef: the rules behind this answer
+    from_read: bool = False  # found by Claude's page read (the scan missed it)
+    guess_note: str = ""     # Claude's guess: what it assumed (shown on Review, page waits)
+    claude_note: str = ""    # Claude disagrees with your answer: "Claude thinks: ..." (page waits)
+    claude_better: str = ""  # the answer Claude would give instead (Review's "Use Claude's answer")
+    changed_rule: str = ""   # Claude changed a rule it made for this question: why
+    draft: bool = False      # an essay question: the run drafts it with Claude
 
     @property
     def text(self) -> str:
