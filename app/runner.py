@@ -213,6 +213,10 @@ class Slot:
     host: str = ""                                   # this page's site, for rule exceptions and read pages
     read: object = None                              # readpage.Merge of Claude's last read of this page
     read_pm: object = None                           # the page map that read was made from
+    base_pm: object = None                           # the page map before anything was typed (two-stage fill)
+    stage1: dict = dfield(default_factory=dict)      # what the first, rules-only prefill typed
+    waiting: int = 0                                 # two-stage fill: steps still running (lookups, prefill)
+    read_force: bool = False                         # two-stage fill: Claude reads the page even if known
     read_cut: bool = False                           # Claude couldn't read the whole page (or follow-ups kept coming)
 
     def __post_init__(self):
@@ -1019,15 +1023,24 @@ class Run:
         slot.plan, slot.fields = plan, list(fields)
         reads = self._reads_page()
         slot.host = self._page_host(slot.job_id) if (reads or rules.exceptions()) else ""
-        slot.read, slot.read_pm, slot.read_cut = None, None, False
+        slot.read, slot.read_pm, slot.read_cut, slot.base_pm = None, None, False, None
         self._known_exceptions(slot, plan)
         pending = [q for q in plan.questions if not q.no_memory]
+        staged = reads and hasattr(self._session(), "fill_more")
+        if staged:  # type what the rules know now; Claude's lookups and page read fill in after
+            slot.base_pm = self._base_map(slot)
+            pending = [q for q in pending if force or not self._answer_by_rules(slot, q)]
         with self._cond:
             slot.state = "looking up"
             slot.missed = []
+            slot.waiting, slot.stage1, slot.read_force = (2 if staged else 0), {}, force
+        if staged:
+            self._queue_prefill(slot)
 
         def finish():
-            if reads:
+            if staged:
+                self._stage_done(slot)
+            elif reads:
                 self._pool.submit(self._read_then_prefill, slot, force)
             else:
                 self._queue_prefill(slot)
@@ -1063,6 +1076,69 @@ class Run:
 
         for q in pending:
             self._pool.submit(run_one, q)
+
+    # ---- two-stage fill: the rules' answers are typed at once, Claude's work after ----
+    def _base_map(self, slot):
+        try:
+            pm, _ = self._session().page_map(slot.job_id, [])
+            return pm
+        except Exception:
+            return None
+
+    def _answer_by_rules(self, slot, q) -> bool:
+        """Answer q from remembered readings, site exceptions, saved answers and saved choice matches only (no
+        Claude). True when that settles it; otherwise q is left for the Claude lookups."""
+        try:
+            r = answers.read_field(q.field.label if q.field.labelled else "", q.field.field_type, q.field.options,
+                                   q.field.context)  # a remembered reading, or the label itself
+            if not r.is_question:
+                q.not_question = q.no_memory = True
+                q.lookup = answers.Lookup(None, "short", None, False)
+                return True
+            q.ask = r.question if r.question and r.question != q.field.label else ""
+            q.answer_type = r.answer_type
+            if self._use_exception(slot, q):
+                return True
+            q.lookup = no_ai_lookup(q.text, q.field.field_type)
+            self._guard_essay(slot, q)
+            filler.fit_lookup(q, rules.saved_pick)
+            if q.lookup is not None and q.lookup.answer:
+                return True
+        except Exception:
+            pass
+        q.ask, q.answer_type, q.lookup = "", "", None
+        return False
+
+    def _stage_done(self, slot) -> None:
+        """One of the two stages (Claude's lookups, the first prefill) finished; after both, finish the page."""
+        with self._cond:
+            slot.waiting -= 1
+            last = slot.waiting == 0
+        if last:
+            self._pool.submit(self._finish_page, slot)
+
+    def _finish_page(self, slot) -> None:
+        """After the first prefill and the lookups: Claude reads the page, what it and the lookups added is typed,
+        follow-ups are handled, and the page is ready."""
+        if self.slot(slot.job_id) is not slot or slot.state != "prefilling":
+            return  # dropped, or the first prefill failed
+        session, job_id = self._session(), slot.job_id
+        self._ctx.slot = slot
+        try:
+            self._read_page(slot, slot.read_force)
+            self._refresh(slot.plan)
+            now = filler.prefill_values(slot.plan)
+            extra = {k: v for k, v in now.items() if slot.stage1.get(k) != v}
+            if extra:
+                slot.problems += list(session.fill_more(job_id, dataclasses.replace(slot.plan, known={}), extra) or [])
+                slot.prefilled.update(extra)
+            trace.log("prefill.more", job=job_id, added=len(extra))
+            if self._has_followups(slot):
+                slot.problems += self._followups(slot)
+        except Exception as e:
+            trace.log("prefill.failed", job=job_id, error=str(e))
+            return self._fail(slot, str(e))
+        self._prefill_done(slot, slot.stage1)
 
     def _reads_page(self) -> bool:
         """Claude reads the whole page after the rules (needs Claude and a session that can map the page)."""
@@ -1166,8 +1242,9 @@ class Run:
                     q.refs = readpage.refs_for(q)
                 except Exception:
                     q.refs = []
-        if not force and new_only is None and _covered(plan.questions) and rules.read_page_known(slot.host, pm.sig):
-            slot.read_pm = pm
+        base = slot.base_pm if (new_only is None and slot.base_pm is not None) else pm
+        if not force and new_only is None and _covered(plan.questions) and rules.read_page_known(slot.host, base.sig):
+            slot.read_pm = base  # follow-ups the first prefill revealed are found against it
             trace.log("page.read", job=job_id, skipped="known page")
             return None
         notes = readpage.notes_for(plan, links)
@@ -1206,6 +1283,8 @@ class Run:
             slot.read_cut = slot.read_cut or pm.cut
         if not (merge.refused or pm.cut) and slot.host:  # guesses and notes show on Review; what C keeps is saved
             rules.mark_read(slot.host, pm.sig)
+            if base.sig != pm.sig:  # the page as it came up, before the first prefill revealed follow-ups
+                rules.mark_read(slot.host, base.sig)
         trace.log("page.read", job=job_id, controls=len(pm.controls),
                   labels=[f"{c.kind}: {c.label}"[:80] for c in pm.controls.values()][:60], new=[q.text for q in merge.new][:10],
                   guesses=merge.guesses, notes=merge.notes, changes=len(merge.changes), refused=merge.refused[:10],
@@ -1465,6 +1544,10 @@ class Run:
         except Exception as e:
             trace.log("prefill.failed", job=job_id, error=str(e))
             return self._fail(slot, str(e))
+        if slot.waiting > 0:  # two-stage: the rules' answers are in; Claude's work fills in after
+            slot.stage1 = values
+            trace.log("prefill.first", job=job_id, typed=len(values))
+            return self._stage_done(slot)
         if self._has_followups(slot):  # Claude reads again off the browser worker, so other jobs keep moving
             self._pool.submit(self._followups_then_ready, slot, values)
             return

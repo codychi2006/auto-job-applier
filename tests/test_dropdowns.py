@@ -206,3 +206,16 @@ def test_workday_prompt_searches_on_enter_then_picks(session):
     pg = lambda: session._pages[5]
     session.call(lambda ctx: filler._choose(pg(), filler.Field("#fs", "Field of Study", "combobox"), "Computer Science"))
     assert session.call(lambda ctx: pg().inner_text("#chips")) == "Computer Science"
+
+
+def test_huge_search_list_not_read_through(session):
+    # Greenhouse's School box has thousands of schools: reading them all took minutes before anything was typed.
+    # A search box whose list is that long is left as a search box (typing finds the school when filling).
+    import time
+    job = {"id": 6, "url": (FORMS / "school_long.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
+    t = time.time()
+    school = {f.label: f for f in session.open_job(job)}["School"]
+    assert time.time() - t < 20 and school.field_type == "combobox" and school.options == []
+    page = lambda: session._pages[6]
+    session.call(lambda ctx: filler._choose(page(), school, "Stony Brook University"))
+    assert session.call(lambda ctx: page().input_value("#sc")) == "Stony Brook University"
