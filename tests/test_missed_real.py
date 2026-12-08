@@ -1,0 +1,64 @@
+"""Questions missed on real sites (ECM Tek on BambooHR, OCLC on Workday)."""
+import shutil
+from pathlib import Path
+
+import pytest
+
+from app import fieldfix, filler
+from app.filler import Field
+
+FORMS = Path(__file__).parent / "fixtures" / "forms"
+EXE = shutil.which("google-chrome") or shutil.which("chromium")
+
+
+@pytest.fixture
+def session(tmp_path, monkeypatch):
+    monkeypatch.setattr(filler, "account_email", lambda: "")
+
+    def launch(p, profile_dir):
+        kw = {"executable_path": EXE} if EXE else {}
+        return p.chromium.launch_persistent_context(str(tmp_path / "prof"), headless=True, **kw)
+    s = filler.BrowserSession(launcher=launch)
+    yield s
+    s.close()
+    s._thread.join(timeout=15)
+
+
+def _open(session):
+    session.open_job({"id": 1, "url": (FORMS / "human5.html").as_uri(), "apply_url": None, "apply_mode": "auto"})
+
+
+def test_dash_select_dropdown_is_empty_not_answered(session):
+    _open(session)
+    fields = session.rescan(1)
+    state = next(f for f in fields if f.label.startswith("State"))
+    assert state.value == ""
+    pm, _ = session.page_map(1, fields)
+    st = next(c for c in pm.controls.values() if c.label.startswith("State"))
+    assert not st.filled and st.state == ""
+
+
+def test_radio_reads_its_label_for_text(session):
+    _open(session)
+    fields = session.rescan(1)
+    prev = next(f for f in fields if f.field_type == "radio")
+    session.call(lambda ctx: filler._set(session._page(1), prev, "No"))
+    got = session.call(lambda ctx: filler.read_current(session._page(1), [prev]))
+    assert got[prev.selector] == "No"
+
+
+def test_radio_is_checked_after_filling():  # stuck() answers "did the field take it?"
+    assert fieldfix.stuck("radio", "No", "") is False
+    assert fieldfix.stuck("radio", "No", "No") is True
+
+
+def test_lone_file_box_without_a_resume_label_gets_the_resume():
+    f = Field("input >> nth=8", "file-input", "file", required=True)
+    plan = filler.plan_fill([f], {}, lambda label, ftype: None)
+    assert plan.resume_selector == "input >> nth=8"
+
+
+def test_cover_letter_box_is_never_the_resume():
+    f = Field("#c", "Cover letter", "file")
+    plan = filler.plan_fill([f], {}, lambda label, ftype: None)
+    assert plan.resume_selector is None and plan.cover_selector == "#c"

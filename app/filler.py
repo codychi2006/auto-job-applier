@@ -115,7 +115,7 @@ SCAN_JS = r"""
     return false;
   };
   const sec = el => (el.closest('[data-aja-section]') || {dataset: {}}).dataset.ajaSection || '';  // inside Education / Work Experience
-  const blank = /^(select( one)?|choose( one)?|please select|--.*|)$/i;  // a dropdown showing no choice yet
+  const blank = {test: t => /^(select( an?)?( one| option)?|choose( one)?|please (select|choose)( one)?|)$/i.test(String(t || '').replace(/[^a-z ]/gi, ' ').replace(/\s+/g, ' ').trim())};  // no choice yet ("Select...", "–Select–", "-- Choose --")
   const out = []; const seenRadio = new Set(); const grouped = new Set(); const seenDate = new Set();
   // Checkbox groups: one question (the legend) whose answers are its ticked boxes. A fieldset / group holding only
   // checkboxes, 2 or more (Workday's "-CheckboxGroup" draws its options in a virtual list, so 1 drawn is enough).
@@ -1713,6 +1713,7 @@ def _profile_choice(f, profile: dict) -> str | None:
 def plan_fill(fields: list[Field], profile: dict, lookup, skip_filled: bool = True) -> FillPlan:
     """Pure: decide what is known from the profile and what must be asked. lookup(label, field_type) -> Lookup."""
     plan = FillPlan()
+    unnamed = []  # file boxes that don't say what they're for ("file-input")
     for f in fields:
         if f.section:  # Education / Work Experience entry: filled from the library, not asked
             continue
@@ -1720,10 +1721,13 @@ def plan_fill(fields: list[Field], profile: dict, lookup, skip_filled: bool = Tr
             plan.already.append(f)
             continue
         if f.field_type == "file":
-            if _COVER.search(f.label) and not plan.cover_selector:
+            words = f"{f.label} {f.context}"
+            if _COVER.search(words) and not plan.cover_selector:
                 plan.cover_selector = f.selector
-            elif _RESUME.search(f.label) and not plan.resume_selector:
+            elif _RESUME.search(words) and not plan.resume_selector:
                 plan.resume_selector = f.selector
+            elif not _COVER.search(words):
+                unnamed.append(f)
             continue
         if f.field_type != "checkbox":
             v = _profile_choice(f, profile) if f.field_type in CHOICE_TYPES else _profile_value(f.label, profile)
@@ -1737,6 +1741,8 @@ def plan_fill(fields: list[Field], profile: dict, lookup, skip_filled: bool = Tr
                                                no_memory=True))
             continue
         plan.questions.append(PlanQuestion(f, lookup(f.label, f.field_type)))
+    if not plan.resume_selector and unnamed:  # an application's only unnamed file box takes the resume
+        plan.resume_selector = next((f.selector for f in unnamed if f.required), unnamed[0].selector)
     return plan
 
 
@@ -1915,7 +1921,8 @@ READ_JS = r"""
     if (f.type === 'radio') {
       if (!document.querySelector(f.selector)) return null;
       const c = document.querySelector(f.selector + ':checked');
-      return c ? clean((c.closest('label') || {}).innerText || c.value) : '';
+      const l = c && ((c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || c.closest('label'));
+      return c ? clean((l || {}).innerText || c.value) : '';
     }
     const el = document.querySelector(f.selector);
     if (!el) return null;

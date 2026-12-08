@@ -75,7 +75,7 @@ MAP_JS = r"""
   const chip = el => { const box = el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id^="formField"]');
     const items = box ? [...box.querySelectorAll('[data-automation-id=selectedItem]')] : [];
     return items.map(x => clean(x.innerText)).filter(Boolean).join('; '); };
-  const blank = /^(select( one)?|choose( one)?|please select|select\.\.\.|--.*|)$/i;
+  const blank = {test: t => /^(select( an?)?( one| option)?|choose( one)?|please (select|choose)( one)?|)$/i.test(String(t || '').replace(/[^a-z ]/gi, ' ').replace(/\s+/g, ' ').trim())};  // no choice yet ("Select...", "–Select–", "-- Choose --")
   const common = els => { let a = els[0].parentElement; while (a && !els.every(e => a.contains(e))) a = a.parentElement; return a; };
 
   const controls = []; const owner = new Map();  // element -> control id: its subtree is the control's
