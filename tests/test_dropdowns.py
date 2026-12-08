@@ -232,3 +232,17 @@ def test_list_that_keeps_its_rows_is_read_from_the_page_not_screen_by_screen(ses
     opts = session.call(lambda ctx: filler._read_choices(page(), filler.Field("#ct", "Country", "listbox")))
     assert len(opts) == 247 and opts[-2:] == ["United States of America", "Zimbabwe"]
     assert time.time() - t < 10
+
+
+def test_long_list_read_once_then_remembered(session, tmp_db):
+    # Workday's Country and phone-code lists are the same on every page and site: read them once, then reuse.
+    import time
+    job = {"id": 8, "url": (FORMS / "country_long.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
+    session.open_job(job)
+    page = lambda: session._pages[8]
+    f = filler.Field("#ct", "Country", "listbox")
+    first = session.call(lambda ctx: filler._read_choices(page(), f))
+    t = time.time()
+    again = session.call(lambda ctx: filler._read_choices(page(), f))
+    assert again == first and len(again) == 247
+    assert time.time() - t < 3

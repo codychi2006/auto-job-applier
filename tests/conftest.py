@@ -1,6 +1,12 @@
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _own_data_dir(tmp_path, monkeypatch):
+    """Every test keeps its data (database, remembered lists, page log) in its own folder, never the app's."""
+    monkeypatch.setenv("JOBAPP_DATA_DIR", str(tmp_path / "data"))
+
+
 @pytest.fixture
 def tmp_db(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBAPP_DATA_DIR", str(tmp_path))

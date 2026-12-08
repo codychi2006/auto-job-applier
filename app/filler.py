@@ -4,6 +4,7 @@ Opens the application in a visible browser, fills what it knows, uploads files, 
 writing answers, and stops. It never clicks a submit/apply button: C reviews and submits.
 """
 import queue
+import json
 import re
 import shutil
 import threading
@@ -504,11 +505,17 @@ class ChoiceNotFound(ValueError):
 def _read_choices(page, f: Field, max_groups: int = 20) -> list[str]:
     """All choices of a dropdown; a choice that opens a sub-menu becomes "Group > Choice" for each of its choices.
     A search box (combobox) with more than SEARCH_LIST_MAX choices gets none: it is filled by typing."""
+    first = _open_dropdown(page, f)
+    key = _list_key(page, f, first)
+    known = _remembered_list(key)
+    if known is not None:  # the same list as before (Country, phone codes, ...): no scrolling through it again
+        _close_dropdown(page)
+        return known
     try:
-        top = _all_option_texts(page, _open_dropdown(page, f),
-                                limit=SEARCH_LIST_MAX if f.field_type == "combobox" else None)
+        top = _all_option_texts(page, first, limit=SEARCH_LIST_MAX if f.field_type == "combobox" else None)
     except TooManyChoices:
         _close_dropdown(page)
+        _remember_list(key, [])
         return []
     out, groups = [], []
     for o in top:
@@ -532,7 +539,45 @@ def _read_choices(page, f: Field, max_groups: int = 20) -> list[str]:
             out.append(g)
         finally:
             _close_dropdown(page)
+    if len(top) >= 20 or groups:  # short flat lists are quick to read: not worth remembering
+        _remember_list(key, out)
     return out
+
+
+def _list_key(page, f: Field, first: list[dict]) -> str | None:
+    """What identifies an open list: its kind, label and first choices as drawn. A list with sub-menus is set up
+    per site, so its site counts too."""
+    import hashlib
+    if not first:
+        return None
+    nested = any(o.get("parent") for o in first)
+    parts = [f.field_type, re.sub(r"\s+", " ", (f.label or "").strip().lower()), site_host(page.url) if nested else ""]
+    parts += [o["text"] for o in first]
+    return hashlib.sha1("\n".join(parts).encode()).hexdigest()
+
+
+def _remembered_list(key) -> list | None:
+    if key is None:
+        return None
+    try:
+        from . import db
+        with db.db() as c:
+            row = c.execute("SELECT options FROM choice_lists WHERE key=?", (key,)).fetchone()
+        return json.loads(row["options"]) if row else None
+    except Exception:
+        return None
+
+
+def _remember_list(key, options: list) -> None:
+    if key is None:
+        return
+    try:
+        from . import db
+        with db.db() as c:
+            c.execute("INSERT OR REPLACE INTO choice_lists (key, options, created_at) VALUES (?,?,?)",
+                      (key, json.dumps(options), db.now()))
+    except Exception:
+        pass
 
 
 def enrich_options(page, fields: list) -> list:
@@ -1245,12 +1290,13 @@ def next_page(page, wait_ms: int = 20000, hops: int = 3):
         return ("none" if _still_the_form(page) else "unknown"), page, []
     for _ in range(hops):
         before = _page_sig(page, scan_form_anywhere(page))
+        errors_before = _shown_errors(page)
         pages_before = list(page.context.pages)
         try:
             page.click('[data-aja-next="1"]', force=True, timeout=5000)  # force: Workday's click_filter overlay
         except Exception:
             return "stuck", page, []
-        outcome, page, fields = _after_click(page, before, pages_before, wait_ms)
+        outcome, page, fields = _after_click(page, before, pages_before, wait_ms, errors_before)
         if outcome != "changed":
             return outcome, page, fields
         # a page with nothing to fill (e.g. instructions): move past it, or stop at the submit page
@@ -1260,9 +1306,32 @@ def next_page(page, wait_ms: int = 20000, hops: int = 3):
     return "stuck", page, []
 
 
-def _after_click(page, before, pages_before, wait_ms):
+ERRORS_SHOWN_JS = r"""
+() => {
+  // What the page shows as wrong: alert texts and how many boxes are marked invalid.
+  const shown = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+  const alerts = [...document.querySelectorAll('[role=alert], [aria-live=assertive], [data-automation-id=errorMessage]')]
+    .filter(shown).map(e => (e.innerText || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const invalid = [...document.querySelectorAll('[aria-invalid=true]')].filter(shown).length;
+  return [alerts.join(' | '), invalid];
+}
+"""
+ERRORS_GRACE_MS = 2000  # a refused Next shows its errors at once; a page that is moving on gets this long first
+
+
+def _shown_errors(page) -> tuple:
+    """(alert texts, how many boxes are marked invalid)."""
+    try:
+        alerts, invalid = page.evaluate(ERRORS_SHOWN_JS)
+        return alerts or "", int(invalid or 0)
+    except Exception:
+        return "", 0
+
+
+def _after_click(page, before, pages_before, wait_ms, errors_before=None):
     """Wait for what a click brings. Returns (outcome, page, fields): "next" with the new page's fields, "final"
-    for the Submit-only page, "changed" for a different page with nothing to fill, "stuck" when nothing changed."""
+    for the Submit-only page, "changed" for a different page with nothing to fill, "stuck" when nothing changed.
+    A page that stays the same and shows new errors is stuck at once, without waiting out wait_ms."""
     waited, changed = 0, False
     while waited < wait_ms:
         page.wait_for_timeout(500)
@@ -1276,6 +1345,10 @@ def _after_click(page, before, pages_before, wait_ms):
         except Exception:  # navigating
             continue
         if _page_sig(page, fields) == before:
+            if errors_before is not None and waited >= ERRORS_GRACE_MS and not changed:
+                now = _shown_errors(page)
+                if now != errors_before and (now[0] or now[1]):
+                    return "stuck", page, []
             continue
         changed = True
         if fields:

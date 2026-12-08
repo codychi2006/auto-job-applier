@@ -227,3 +227,12 @@ def test_broken_saved_fix_forgotten_when_flagged(tmp_db, errpage):
     pending, flagged = fieldfix.fix_flagged(errpage, [(PHONE, "6315550100")], None)
     assert pending == [] and flagged == [("Phone", "Use the format (555) 555-5555")]
     assert fieldfix.field_fixes() == []
+
+
+def test_refused_next_is_noticed_without_waiting_out_the_timeout(tmp_db, errpage):
+    # The site showed its errors at once; the app used to wait the full 20 seconds before calling it stuck.
+    import time
+    errpage.fill("#ph", "6315550100")
+    t = time.time()
+    outcome, _, _ = filler.next_page(errpage)
+    assert outcome == "stuck" and time.time() - t < 8
