@@ -194,3 +194,29 @@ class PageRead(BaseModel):
     """Claude's reading of a whole application page."""
     items: list[ReadItem]
     disagree: list[Disagree]
+# ---- C had Claude fix a learned rule (rulefix) ----
+class QuestionRuleFix(BaseModel):
+    """A question the scan missed on a site, as C corrected it."""
+    question: str   # its wording, as the site shows it
+    required: bool
+    note: str = ""
+
+
+class ReadingFix(BaseModel):
+    """How the app reads an odd field label, as C corrected it."""
+    is_question: bool  # False: helper or placeholder text, nothing to answer
+    question: str = ""  # the plain question (is_question)
+    answer_type: Literal["yes_no", "choice", "search", "date", "number", "text", "writing"] = "text"
+    note: str = ""
+
+
+class QuestionMatchFix(BaseModel):
+    """Which saved question a new wording asks the same thing as, as C corrected it."""
+    question_id: int | None  # one of the listed ids; None: none of them
+    note: str = ""
+
+
+class ChoiceFix(BaseModel):
+    """Which of a form's choices an answer means, as C corrected it."""
+    choice: str | None  # exactly one of the listed choices; None: none fits (C picks)
+    note: str = ""
