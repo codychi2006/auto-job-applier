@@ -6,6 +6,7 @@ Other rules live beside what they serve: page_patterns and question_rules (db), 
 question_matches (answers).
 """
 import hashlib
+import json
 
 from . import db
 
@@ -51,15 +52,18 @@ def remembering(picker):
         got = got if got in opts else None
         with db.db() as c:
             c.execute("INSERT OR REPLACE INTO choice_matches (norm_answer, options_sig, strict, choice, question, uses, "
-                      "created_at) VALUES (?,?,?,?,?,0,?)",
-                      (_norm(answer), options_sig(opts), int(bool(strict)), got, question, db.now()))
+                      "created_at, options) VALUES (?,?,?,?,?,0,?,?)",
+                      (_norm(answer), options_sig(opts), int(bool(strict)), got, question, db.now(), json.dumps(opts)))
         return got
     return pick
 
 
 def choice_matches() -> list[dict]:
     with db.db() as c:
-        return [dict(r) for r in c.execute("SELECT * FROM choice_matches ORDER BY created_at DESC")]
+        rows = [dict(r) for r in c.execute("SELECT * FROM choice_matches ORDER BY created_at DESC")]
+    for r in rows:
+        r["options"] = json.loads(r.get("options") or "[]")
+    return rows
 
 
 def forget_choice_match(norm_answer: str, sig: str, strict) -> None:

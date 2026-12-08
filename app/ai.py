@@ -494,6 +494,22 @@ def fix_field(info: dict, client=None) -> FieldFix:
     return _call(FieldFix, FIX_INSTRUCTIONS, user, client=client, max_tokens=2000, model=score_model())
 
 
+RULE_FIX_INSTRUCTIONS = (
+    "The job application app learned a rule and applies it by itself. C (the applicant) says it is wrong. Rewrite "
+    "that one rule as C asks, as the same kind of rule, in the output format. Change only what C's note asks for; "
+    "keep the rest as it is. Use only choices, question ids, Profile details and fixes that are listed; never "
+    "invent one. When C's note means the rule shouldn't do anything (no fix, none of the choices, not a match), "
+    "give the 'none' answer the format allows. Never press Submit or anything that sends an application, and "
+    "never type into a password box. In note, say in one short line what the rule does now.")
+
+
+def fix_rule(output_format, rule_text: str, note: str, context: str = "", client=None):
+    """Claude's rewrite of one learned rule as C asked (see rulefix). rule_text: the rule as it is now;
+    context: what it may pick from (choices, saved questions, Profile details, safe fixes)."""
+    user = f"The rule now:\n{rule_text}\n\n" + (f"{context}\n\n" if context else "") + f"What C says is wrong:\n{note}"
+    return _call(output_format, RULE_FIX_INSTRUCTIONS, user, client=client, max_tokens=4000, model=score_model())
+
+
 def test_connection(client=None) -> str:
     out = _call(ConnectionCheck, "Reply with ok=true.", "Connection check.", client=client or get_client(),
                 max_tokens=1000, model=score_model())
