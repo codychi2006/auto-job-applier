@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, answers, classify, db, fieldfix, filler, finder, onsite, prescore, rules, runner, trace
+from . import ai, answers, classify, db, fieldfix, filler, finder, onsite, prescore, rulefix, rules, runner, trace
 from .resume import ResumeError, extract_text
 from .sources import ats, careers_page
 from .sources.base import PoliteClient, is_blocked, make_job
@@ -559,7 +559,11 @@ def draft(job_id: int, question: str = Form(...)):
 # ---- profile ----
 @app.get("/profile", response_class=HTMLResponse)
 def profile_page(request: Request):
-    return page(request, "profile.html", profile=db.get_profile(), fields=db.PROFILE_FIELDS,
+    return _profile(request)
+
+
+def _profile(request: Request, **extra):
+    return page(request, "profile.html", **extra, profile=db.get_profile(), fields=db.PROFILE_FIELDS,
                 filters=db.FILTER_FIELDS, score_cap=db.get_setting("score_cap", "50"), interest=db.get_setting("interest", ""),
                 parallel_lookups=ai.parallel_limit(),
                 connection=db.get_setting("claude_connection", "auto"), connections=ai.CONNECTIONS,
@@ -616,6 +620,21 @@ async def forget_checked(request: Request):
     form = await request.form()
     rules.forget_checked(str(form.get("host", "")))
     return back("/profile")
+
+
+@app.post("/learned/fix", response_class=HTMLResponse)
+async def fix_rule(request: Request):
+    """Fix with Claude: C says what's wrong with one learned rule; Claude rewrites it (see rulefix)."""
+    form = {k: str(v) for k, v in (await request.form()).items()}
+    kind = form.get("kind", "")
+    try:
+        msg = await run_in_threadpool(rulefix.fix_rule, kind, form, form.get("note", ""),
+                                      lambda model, rule, note, context="": ai.fix_rule(model, rule, note, context))
+        return _profile(request, rule_msg=msg)
+    except rulefix.CantFix as e:
+        return _profile(request, rule_error=str(e))
+    except Exception as e:  # Claude unavailable (no credit, network) or an unreadable answer
+        return _profile(request, rule_error=f"Claude couldn't fix it: {e} Nothing changed.")
 
 
 @app.post("/learned/forget-fix")

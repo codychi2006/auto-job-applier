@@ -127,7 +127,12 @@ MIGRATIONS = [("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jo
               ("experiences", "gpa", "TEXT DEFAULT ''"), ("experiences", "location", "TEXT DEFAULT ''"),
               ("question_aliases", "is_question", "INTEGER DEFAULT 1"), ("question_aliases", "answer_type", "TEXT"),
               ("page_patterns", "fills", "TEXT DEFAULT '[]'"), ("page_patterns", "source", "TEXT DEFAULT 'claude'"),
-              ("page_patterns", "steps", "TEXT DEFAULT '[]'")]
+              ("page_patterns", "steps", "TEXT DEFAULT '[]'"),
+              # a rule C had Claude fix: C's note (reset when the app learns the rule again)
+              ("page_patterns", "fixed", "TEXT DEFAULT ''"), ("question_rules", "fixed", "TEXT DEFAULT ''"),
+              ("question_aliases", "fixed", "TEXT DEFAULT ''"), ("question_matches", "fixed", "TEXT DEFAULT ''"),
+              ("choice_matches", "fixed", "TEXT DEFAULT ''"), ("field_fixes", "fixed", "TEXT DEFAULT ''"),
+              ("choice_matches", "options", "TEXT DEFAULT '[]'")]
 INDEXES = """
 CREATE INDEX IF NOT EXISTS jobs_fp ON jobs(fingerprint);
 CREATE INDEX IF NOT EXISTS jobs_urlkey ON jobs(url_key);
