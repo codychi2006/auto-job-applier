@@ -19,7 +19,8 @@ MAP_JS = r"""
   let root = [...document.querySelectorAll('[role=dialog], dialog[open]')].find(d => shown(d) && count(d)) || null;
   if (!root) {
     const forms = [...document.querySelectorAll('form')].filter(shown).sort((a, b) => count(b) - count(a));
-    root = forms.length && count(forms[0]) ? forms[0] : document.body;
+    // A <form> is the application only when it holds most of the page's controls (not a header search box).
+    root = forms.length && count(forms[0]) && count(forms[0]) * 2 >= count(document.body) ? forms[0] : document.body;
   }
   // Ids: an element keeps its id across maps; new ones continue the numbering.
   // The counter only goes up (kept on <html>), so a box the site re-drew never gets an old box's id.
@@ -53,10 +54,21 @@ MAP_JS = r"""
     if (el.getAttribute('aria-label')) return [clean(el.getAttribute('aria-label')), false];
     return ['', false];
   };
+  // The question's own text inside a group's box ("<p>Have you worked here?</p>" above its radios), not an option's.
+  const innerTitle = g => {
+    const skip = 'label, button, [role=radio], [role=option], [role=button], [role=checkbox], input, select, textarea, option';
+    for (const el of g.querySelectorAll('*')) {
+      if (el.matches(skip) || el.closest(skip) || !shown(el)) continue;
+      const own = clean([...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(' '));
+      if (own) return [own.slice(0, 300), star([...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(' '))];
+    }
+    return null;
+  };
   const groupLabel = g => {
     const lg = g.querySelector('legend'); if (lg && clean(lg.innerText)) return [clean(lg.innerText), reqMark(lg)];
     const lb = byIds(g.getAttribute('aria-labelledby')); if (lb) return [lb, false];
     if (g.getAttribute('aria-label')) return [clean(g.getAttribute('aria-label')), false];
+    const t = innerTitle(g); if (t) return t;
     return [near(g), false];
   };
   const optText = el => clean(((el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el.closest('label') || {}).innerText || el.getAttribute('aria-label') || el.value || el.innerText);

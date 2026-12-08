@@ -1161,7 +1161,8 @@ class Run:
             slot.read_cut = slot.read_cut or pm.cut
         if not (merge.guesses or merge.changes or merge.refused or merge.notes or pm.cut) and slot.host:
             rules.mark_read(slot.host, pm.sig)
-        trace.log("page.read", job=job_id, controls=len(pm.controls), new=[q.text for q in merge.new][:10],
+        trace.log("page.read", job=job_id, controls=len(pm.controls),
+                  labels=[f"{c.kind}: {c.label}"[:80] for c in pm.controls.values()][:60], new=[q.text for q in merge.new][:10],
                   guesses=merge.guesses, notes=merge.notes, changes=len(merge.changes), refused=merge.refused[:10],
                   cut=pm.cut)
         return merge

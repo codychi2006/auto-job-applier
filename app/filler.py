@@ -1269,7 +1269,8 @@ QUESTION_TEXT_JS = r"""
   let root = [...document.querySelectorAll('[role=dialog], dialog[open]')].find(d => visible(d) && count(d)) || null;
   if (!root) {
     const forms = [...document.querySelectorAll('form')].filter(visible).sort((a, b) => count(b) - count(a));
-    root = forms.length && count(forms[0]) ? forms[0] : document.body;
+    // A <form> is the application only when it holds most of the page's controls (not a header search box).
+    root = forms.length && count(forms[0]) && count(forms[0]) * 2 >= count(document.body) ? forms[0] : document.body;
   }
   return (root ? root.innerText : '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim().slice(0, max);
 }

@@ -143,3 +143,10 @@ def test_plain_choice_buttons_are_a_question(session):
     on = session.call(lambda ctx: session._page(1).evaluate(
         "() => [...document.querySelectorAll('button')].filter(b => b.dataset.on).map(b => b.innerText)"))
     assert on == ["No"]
+
+
+def test_small_search_form_is_not_mistaken_for_the_application(session):
+    _open(session, "human4.html")
+    pm, _ = session.page_map(1, [])
+    labels = {c.label for c in pm.controls.values()}
+    assert "Have you ever worked for us before?" in labels and "First name" in labels
