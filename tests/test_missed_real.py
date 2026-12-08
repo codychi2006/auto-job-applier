@@ -86,3 +86,15 @@ def test_a_failed_pick_says_why_and_saves_the_page(session, tmp_path, monkeypatc
     assert len(problems) == 1 and "Degree" in problems[0]
     assert "TimeoutError" in problems[0] and "saved to" in problems[0]
     assert list((tmp_path / "debug").glob("dropdown-degree-*.html"))
+
+
+def test_menu_left_open_by_reading_its_choices_still_takes_a_pick(session):
+    # ECM Tek: reading State's choices left its menu open (Escape doesn't close it), so the pick's click on the
+    # button closed it again and no choice was found
+    session.open_job({"id": 1, "url": (FORMS / "toggle_menu.html").as_uri(), "apply_url": None, "apply_mode": "auto"})
+    state = Field("#st", "State", "listbox")
+    page = lambda: session._page(1)
+    names = session.call(lambda ctx: filler._read_choices(page(), state))
+    assert "New York" in names
+    session.call(lambda ctx: filler._set(page(), state, "New York"))
+    assert session.call(lambda ctx: page().inner_text("#st")) == "New York"
