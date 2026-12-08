@@ -217,3 +217,47 @@ def test_check_again_forces_read(tmp_db, monkeypatch):
     jid, run = _run(tmp_db, Mapped(fields=[COLOR]))
     run.check_missed(jid)
     assert len(calls) == 2
+
+
+# ---- Task 6: follow-up questions that appear after filling ----
+def _c(i):
+    return MapControl(id=f"c{i}", kind="text", label=f"Follow-up {i}", required=False)
+
+
+def _fill(i):
+    return PageRead(items=[ReadItem(question=f"Follow-up {i}", controls=[f"c{i}"], do="type", value=f"v{i}",
+                                    source="profile")], disagree=[])
+
+
+def test_followup_question_filled(tmp_db, monkeypatch):
+    calls = _claude(monkeypatch, [PageRead(items=[sponsor()], disagree=[]), _fill(3)])
+    fake = Mapped(fields=[COLOR], grow=[_c(3)])
+    jid, run = _run(tmp_db, fake)
+    wait_for(lambda: fake.more)
+    assert fake.more[0] == {'[data-aja-id="c3"]': "v3"}
+    assert len(calls) == 2 and '"Follow-up 3" empty (new)' in calls[1]
+
+
+def test_followups_stop_after_three_rounds(tmp_db, monkeypatch):
+    calls = _claude(monkeypatch, [PageRead(items=[sponsor()], disagree=[]), _fill(3), _fill(4), _fill(5)])
+    fake = Mapped(fields=[COLOR], grow=[_c(3), _c(4), _c(5), _c(6)])
+    jid, run = _run(tmp_db, fake)
+    wait_for(lambda: states(run)[jid] == "ready" and run.slot(jid).read_cut)
+    assert len(calls) == 4 and len(fake.more) == 3
+    assert not runner.Run._can_continue(run.slot(jid))
+
+
+def test_no_followup_when_map_unchanged(tmp_db, monkeypatch):
+    calls = _claude(monkeypatch, [PageRead(items=[sponsor()], disagree=[])])
+    fake = Mapped(fields=[COLOR])
+    jid, run = _run(tmp_db, fake)
+    assert len(calls) == 1 and fake.more == []
+
+
+def test_followup_values_count_as_prefilled(tmp_db, monkeypatch):
+    _claude(monkeypatch, [PageRead(items=[sponsor()], disagree=[]), _fill(3)])
+    fake = Mapped(fields=[COLOR], grow=[_c(3)])
+    jid, run = _run(tmp_db, fake)
+    wait_for(lambda: states(run)[jid] == "ready")
+    assert run.slot(jid).prefilled.get('[data-aja-id="c3"]') == "v3"
+    assert run.slot(jid).prefilled.get('[data-aja-id="c2"]') == "No"
