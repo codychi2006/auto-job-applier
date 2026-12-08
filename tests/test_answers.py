@@ -21,25 +21,19 @@ def test_unknown_question(tmp_db):
     assert r.question_id is None and r.answer is None and r.auto is False and r.kind == "short"
 
 
-def test_three_confirms_make_auto(tmp_db):
+def test_answer_given_once_is_trusted(tmp_db):
     answers.record(Q, "select", "Yes", "new", job_id=1)
-    for i in range(2):
-        r = look(Q)
-        assert r.answer == "Yes" and r.auto is False
-        answers.record(Q, "select", "Yes", "confirmed", job_id=2 + i, question_id=r.question_id)
-    assert look(Q).auto is False
-    answers.record(Q, "select", "Yes", "confirmed", job_id=9, question_id=look(Q).question_id)
-    assert look(Q).auto is True
+    r = look(Q)
+    assert r.answer == "Yes" and r.auto is True  # C chose "Trust after 1 answer"
 
 
-def test_change_resets(tmp_db):
+def test_change_is_trusted_and_resets_count(tmp_db):
     answers.record(Q, "select", "Yes", "new", job_id=1)
     qid = look(Q).question_id
-    for _ in range(3):
-        answers.record(Q, "select", "Yes", "confirmed", job_id=1, question_id=qid)
+    answers.record(Q, "select", "Yes", "confirmed", job_id=1, question_id=qid)
     answers.record(Q, "select", "No", "changed", job_id=2, question_id=qid)
     r = look(Q)
-    assert r.answer == "No" and r.auto is False and answers.get(qid)["confirm_streak"] == 0
+    assert r.answer == "No" and r.auto is True and answers.get(qid)["confirm_streak"] == 0
 
 
 def test_confirm_with_different_answer_counts_as_change(tmp_db):
@@ -50,14 +44,14 @@ def test_confirm_with_different_answer_counts_as_change(tmp_db):
     assert answers.get(qid)["confirm_streak"] == 0 and answers.get(qid)["answer"] == "No"
 
 
-def test_cancel_resets_but_keeps_answer(tmp_db):
+def test_skip_stops_trusting_until_confirmed(tmp_db):
     answers.record(Q, "select", "Yes", "new", job_id=1)
     qid = look(Q).question_id
-    for _ in range(3):
-        answers.record(Q, "select", "Yes", "confirmed", job_id=1, question_id=qid)
     answers.record(Q, "select", "Yes", "cancelled", job_id=2, question_id=qid)
     r = look(Q)
     assert r.answer == "Yes" and r.auto is False
+    answers.record(Q, "select", "Yes", "confirmed", job_id=3, question_id=qid)
+    assert look(Q).auto is True
 
 
 def test_saved_writing_is_reused(tmp_db):

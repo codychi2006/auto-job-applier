@@ -27,7 +27,7 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
   - things you could go do to close real gaps
 - **Cover letters** you can edit.
 - **Answer memory:**
-  - short answers fill themselves after you confirm them 3 times in a row; changing or skipping one resets the count
+  - short answers fill themselves once you've given them; skipping one makes it wait for you again until you confirm it
   - writing answers you saved are reused as is (except one that names the company it was written for), and every version is kept
   - pages with Education / Work Experience entries go on by themselves unless an entry couldn't be filled
   - Claude's decisions (choice matches, question matches, odd labels, unknown pages) are saved as rules: see Profile > What the app has learned

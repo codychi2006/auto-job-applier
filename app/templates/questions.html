@@ -1,9 +1,9 @@
 {% extends "base.html" %}{% block body %}
 <h2>Saved answers</h2>
-<h3>Short answers</h3><p><small>Fills automatically after {{ auto_after }} confirmations in a row.</small></p>
+<h3>Short answers</h3><p><small>Fills automatically once you've given it, unless you skipped it since (then it fills again once you confirm it).</small></p>
 <table><tr><th>Question</th><th>Answer</th><th>Confirmations</th><th></th></tr>
 {% for q in short %}<tr><td>{{ q.text }}</td><td><form method="post" action="/questions/{{q.id}}" class="row"><input name="answer" value="{{ q.answer }}"><button class="link">Save</button></form></td>
-<td>{{ 'automatic' if q.auto else q.confirm_streak ~ ' of ' ~ auto_after }}</td><td><form method="post" action="/questions/{{q.id}}/delete"><button class="link">Forget</button></form></td></tr>
+<td>{{ 'automatic' if q.auto else 'waits for you (skipped)' }}</td><td><form method="post" action="/questions/{{q.id}}/delete"><button class="link">Forget</button></form></td></tr>
 {% else %}<tr><td colspan="4">None yet.</td></tr>{% endfor %}</table>
 <h3>Writing answers</h3>
 {% for w in writing %}<div class="card"><b>{{ w.question }}</b>

@@ -1127,7 +1127,7 @@ class Run:
     @staticmethod
     def _can_continue(slot) -> bool:
         """Move on without a Review stop only when every required question has a trusted answer (profile, a saved
-        answer confirmed 3 times, or C's saved essay) and nothing failed to fill."""
+        answer C gave and didn't skip since, or C's saved essay) and nothing failed to fill."""
         plan = slot.plan
         if plan is None or plan.manual or slot.problems or slot.missed:
             return False  # an Education / Work Experience entry that didn't fill is in slot.problems

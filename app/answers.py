@@ -1,7 +1,7 @@
 """Answer memory for application questions.
 
-Short answers: saved, then pre-filled for confirmation; 3 confirmations in a row -> auto-fill.
-A change or cancel resets the streak. A saved writing answer is reused as is (not when it names another company);
+Short answers: saved and filled by themselves from then on (AUTO_AFTER); a change C types is trusted too; a skip
+(cancel) stops the trust until C confirms the answer again. A saved writing answer is reused as is (not when it names another company);
 every answer is logged.
 """
 import re
@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from . import db
 
-AUTO_AFTER = 3
+AUTO_AFTER = 1  # C chose "Trust after 1 answer": an answer C typed fills itself from then on
 
 
 @dataclass
@@ -83,7 +83,7 @@ def lookup(text: str, field_type: str, matcher=_default_matcher, classifier=_def
 
 
 def _trusted(row) -> bool:
-    """Short answers once confirmed AUTO_AFTER times; a saved essay as soon as C wrote it (C chose to reuse past
+    """Short answers C gave (see AUTO_AFTER) and didn't skip since; a saved essay as soon as C wrote it (C chose to reuse past
     essays; see essay_written_for for the guard against another company's essay)."""
     if row["kind"] == "writing":
         return bool((row["answer"] or "").strip())
@@ -165,7 +165,8 @@ def record(question_text: str, field_type: str, answer: str, action: str, job_id
         if row is None:
             k = kind or rule_kind(question_text, field_type)
             cur = c.execute("INSERT INTO questions(norm_text, text, kind, answer, confirm_streak, auto, updated_at) "
-                            "VALUES(?,?,?,?,0,0,?)", (normalize(question_text), question_text, k, answer, db.now()))
+                            "VALUES(?,?,?,?,0,?,?)", (normalize(question_text), question_text, k, answer,
+                                                      int(k == "short" and AUTO_AFTER <= 1), db.now()))
             qid, action = cur.lastrowid, "new"
         else:
             qid = row["id"]
@@ -177,8 +178,8 @@ def record(question_text: str, field_type: str, answer: str, action: str, job_id
                 c.execute("UPDATE questions SET confirm_streak=?, auto=?, updated_at=? WHERE id=?",
                           (streak, auto, db.now(), qid))
             elif action == "changed":
-                c.execute("UPDATE questions SET answer=?, confirm_streak=0, auto=0, updated_at=? WHERE id=?",
-                          (answer, db.now(), qid))
+                c.execute("UPDATE questions SET answer=?, confirm_streak=0, auto=?, updated_at=? WHERE id=?",
+                          (answer, int(row["kind"] == "short" and AUTO_AFTER <= 1), db.now(), qid))
             elif action == "cancelled":
                 c.execute("UPDATE questions SET confirm_streak=0, auto=0, updated_at=? WHERE id=?", (db.now(), qid))
         c.execute("INSERT INTO question_log(question_id, job_id, answer, action, at) VALUES(?,?,?,?,?)",
