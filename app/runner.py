@@ -120,6 +120,7 @@ def check_steps(steps, snap: dict, questions: dict, profile: dict, has_resume: b
 
 NO_FORM = ("Couldn't find the application form on the job page. Its tab is still open in the app's browser: "
            "get to the form there (or fill it in by hand), then press Continue.")
+POSTING_CLOSED = "This posting is no longer accepting applications, so the app marked it closed."
 SIGN_IN = ("This site needs an account before the application. Add your email on the Profile page and press "
            "Continue: the app signs in, or creates the account and shows you its password.")
 SIGN_IN_FAILED = ("Couldn't get past this site's sign-in. If it asked you to verify your email, do that, then press "
@@ -558,12 +559,25 @@ class Run:
             db.update_job(slot.job_id, apply_mode="manual")
             return
         if not fields:
+            if self._posting_closed(slot.job_id):
+                db.close_job(slot.job_id)
+                return self._fail(slot, POSTING_CLOSED)
             return self._pause(slot, NO_FORM, "open")
         if filler.needs_sign_in(fields):
             return self._pause(slot, SIGN_IN_FAILED if filler.account_email() else SIGN_IN, "open")
         if filler.is_gate(fields):  # e.g. a sign-in choice page with a privacy box: not questions
             return self._after(slot, *self._resolve(slot.job_id, "unknown", []), resume="open", new_page=False)
         self._plan(slot, fields)
+
+    def _posting_closed(self, job_id) -> bool:
+        """Does the job's tab say the posting no longer takes applications?"""
+        check = getattr(self._session(), "posting_closed", None)
+        try:
+            closed = bool(check and check(job_id))
+        except Exception:  # e.g. the tab closed: treat it like any page without a form
+            closed = False
+        trace.log("posting_closed", job=job_id, closed=closed)
+        return closed
 
     def _next(self, job_id):
         """After a page was filled: move to the application's next page and prepare it, or finish."""

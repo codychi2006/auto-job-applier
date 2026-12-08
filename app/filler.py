@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import fieldfix
 from .config import data_dir
-from .sources.base import is_blocked
+from .sources.base import is_blocked, says_closed
 
 
 PROFILE_MAP: dict[str, list[str]] = {
@@ -2196,6 +2196,11 @@ class BrowserSession:
         """After C handled a page in the tab: what is there now. Returns (outcome, fields) like next_page:
         "next" with questions to prepare, "final" for the Submit-only page, else "unknown"."""
         return self.call(lambda ctx: self._read_now(self._page(job_id)), timeout=120)
+
+    def posting_closed(self, job_id: int) -> bool:
+        """The job's tab says the posting no longer takes applications."""
+        return self.call(lambda ctx: says_closed(self._page(job_id).evaluate(
+            "() => document.body ? document.body.innerText : ''")))
 
     def captcha_shown(self, job_id: int) -> bool:
         return self.call(lambda ctx: has_captcha(self._page(job_id)))
