@@ -24,9 +24,18 @@ MAP_JS = r"""
   }
   // Ids: an element keeps its id across maps; new ones continue the numbering.
   // The counter only goes up (kept on <html>), so a box the site re-drew never gets an old box's id.
+  // A site can clear that counter (Workday's single-page app does between pages): numbering then continues after the
+  // highest id on the page, and a box carrying an id another element also carries gets a new one (a selector by id
+  // finds the first of them).
   const docEl = document.documentElement;
-  let next = +(docEl.dataset.ajaNext || 0);
-  const tag = el => { if (!el.hasAttribute('data-aja-id')) { el.setAttribute('data-aja-id', 'c' + (next++)); docEl.dataset.ajaNext = String(next); } return el.getAttribute('data-aja-id'); };
+  let next = Math.max(+(docEl.dataset.ajaNext || 0), ...[...document.querySelectorAll('[data-aja-id]')]
+    .map(e => +(e.getAttribute('data-aja-id').slice(1)) + 1).filter(n => n > 0));
+  const used = new Set();
+  const tag = el => {
+    const had = el.getAttribute('data-aja-id');
+    if (!had || used.has(had) || document.querySelectorAll(`[data-aja-id="${had}"]`).length > 1) { el.setAttribute('data-aja-id', 'c' + (next++)); docEl.dataset.ajaNext = String(next); }
+    used.add(el.getAttribute('data-aja-id'));
+    return el.getAttribute('data-aja-id'); };
   const byIds = ids => clean((ids || '').split(' ').map(id => document.getElementById(id)).filter(Boolean).map(x => x.innerText).join(' '));
   const star = t => /\*/.test(t || '');
   const reqMark = l => !!l && (star(l.innerText) || ['::after', '::before'].some(p => /\*/.test(getComputedStyle(l, p).content || '')));
@@ -70,6 +79,15 @@ MAP_JS = r"""
     if (g.getAttribute('aria-label')) return [clean(g.getAttribute('aria-label')), false];
     const t = innerTitle(g); if (t) return t;
     return [near(g), false];
+  };
+  const twinLabel = el => {
+    for (let n = el.parentElement, d = 0; n && d < 5; n = n.parentElement, d++) {
+      if (n.querySelectorAll('button[aria-haspopup=listbox], [role=combobox]:not(input)').length > 1) return null;
+      const s = n.querySelector('select[id]');
+      const l = s && document.querySelector(`label[for="${CSS.escape(s.id)}"]`);
+      if (l && clean(l.innerText)) return l;
+    }
+    return null;
   };
   const optText = el => clean(((el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el.closest('label') || {}).innerText || el.getAttribute('aria-label') || el.value || el.innerText);
   const chip = el => { const box = el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id^="formField"]');
@@ -150,6 +168,12 @@ MAP_JS = r"""
     if (!isInput && el.querySelector('input, textarea, [contenteditable=true]')) continue;  // its inner box is the control
     if (el.isContentEditable && el.parentElement && el.parentElement.isContentEditable) continue;
     let [label, rq] = ownLabel(el);
+    if (el.tagName === 'BUTTON' && !(el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`))) {
+      const tw = twinLabel(el);  // BambooHR: the label belongs to a hidden <select> beside the button
+      if (tw) [label, rq] = [clean(tw.innerText), reqMark(tw)];
+      else { const t = clean(el.innerText);  // an aria-label ending with the current choice ("State –Select–")
+        if (t && label.length > t.length && label.endsWith(t)) label = clean(label.slice(0, -t.length)); }
+    }
     if (!label) label = clean(el.placeholder) || near(el);
     const required = rq || el.required || el.getAttribute('aria-required') === 'true';
     let c;
@@ -270,6 +294,11 @@ class PageMap:
         return "\n".join(out)
 
 
+# Bumped when what Claude is told about a page changes, so pages read under the old instructions are read again
+# (2: optional questions are no longer skipped as "not a question").
+READ_VERSION = 2
+
+
 def _sig(host: str, lines: list, controls: dict) -> str:
     """The page's questions (host, then each control's kind, label, choices and required flag, in page order).
     Other text (the job title, help text, an uploaded file's name) is left out, so the same form for another job
@@ -280,6 +309,8 @@ def _sig(host: str, lines: list, controls: dict) -> str:
         if c:
             parts.append(f"{c.kind}|{c.label}|{'|'.join(c.options)}|{'req' if c.required else ''}")
     text = re.sub(r"\d+", "", "\n".join(parts).lower())
+    if READ_VERSION > 1:  # after the numbers are taken out of the page's text
+        text += f"\nread-v{READ_VERSION}"
     return hashlib.sha1(text.encode()).hexdigest()[:20]
 
 

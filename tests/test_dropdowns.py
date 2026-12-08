@@ -246,3 +246,12 @@ def test_long_list_read_once_then_remembered(session, tmp_db):
     again = session.call(lambda ctx: filler._read_choices(page(), f))
     assert again == first and len(again) == 247
     assert time.time() - t < 3
+
+
+def test_nested_choices_that_load_late_are_waited_for(session):
+    # OCLC: "OCLC Career Websites" opened, its "Corporate Website" showed a moment later, after the app had looked
+    f = _open(session)
+    page = lambda: session._pages[1]
+    session.call(lambda ctx: page().evaluate("() => { window.SLOW = true; }"))
+    session.call(lambda ctx: filler._set(page(), f["How Did You Hear About Us?"], "Job Board > Indeed"))
+    assert session.call(lambda ctx: page().evaluate("() => document.getElementById('src').innerText")) == "Job Board / Indeed"
