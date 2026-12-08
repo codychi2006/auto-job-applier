@@ -216,3 +216,33 @@ def test_no_learn_saves_nothing(tmp_db):
     answers.record("What is your GPA?", "text", "3.85", "new", job_id=1)
     answers.lookup(NEW, "select", matcher=lambda t, c: None, classifier=answers.rule_kind, learn=False)
     assert answers.question_matches() == []
+
+
+def test_stale_no_match_asks_only_about_newer_questions(tmp_db, monkeypatch):
+    from app import db
+    clock = iter(f"2026-12-08T08:{m:02d}:00+00:00" for m in range(10, 60))
+    monkeypatch.setattr(db, "now", lambda: next(clock))
+    answers.record("Old question one", "text", "a", "new", None)
+    seen, kinds = [], []
+
+    def match(text, cands):
+        seen.append([c["text"] for c in cands])
+        return None
+
+    def classify(t, f):
+        kinds.append(t)
+        return "short"
+    answers.lookup("Never answered", "text", matcher=match, classifier=classify)
+    answers.record("New question two", "text", "b", "new", None)  # the remembered "no match" is now stale
+    answers.lookup("Never answered", "text", matcher=match, classifier=classify)
+    assert seen == [["Old question one"], ["New question two"]]  # only what was saved since
+    assert len(kinds) == 1  # the kind was remembered: classified once
+    answers.lookup("Never answered", "text", matcher=match, classifier=classify)
+    assert len(seen) == 2  # fresh again: no more Claude
+
+
+def test_stale_no_match_finds_newer_question(tmp_db):
+    answers.lookup("Never answered", "text", matcher=lambda t, c: None, classifier=lambda t, f: "short")
+    qid = answers.record("Something else", "text", "yes", "new", None)
+    r = answers.lookup("Never answered", "text", matcher=lambda t, c: c[0]["id"], classifier=lambda t, f: "short")
+    assert r.question_id == qid and r.answer == "yes"

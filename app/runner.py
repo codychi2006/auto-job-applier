@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
 from . import ai, answers, db, fieldfix, filler, readpage, rules, trace
+from .pagemap import field_for
 from .ai_models import MissedQuestion
 from .sections import entries_for, skills_for, websites_for
 
@@ -229,6 +230,18 @@ def _call(fn, *args, sections=None):
 
 def _clamp(size) -> int:
     return max(1, min(int(size), 10))
+
+
+def _covered(questions) -> bool:
+    """The rules answer every question Claude would be needed for: each required or writing question has an answer.
+    An optional question C leaves empty doesn't bring Claude back to a page it has read."""
+    for q in questions:
+        if q.not_question or (q.lookup is not None and q.lookup.answer):
+            continue
+        writing = (q.lookup is not None and q.lookup.kind == "writing") or q.answer_type == "writing"
+        if q.field.required or writing:
+            return False
+    return True
 
 
 def no_ai_lookup(label, ftype):
@@ -1115,8 +1128,7 @@ class Run:
                     q.refs = readpage.refs_for(q)
                 except Exception:
                     q.refs = []
-        answered = all(q.not_question or (q.lookup is not None and q.lookup.answer) for q in plan.questions)
-        if not force and new_only is None and answered and rules.read_page_known(slot.host, pm.sig):
+        if not force and new_only is None and _covered(plan.questions) and rules.read_page_known(slot.host, pm.sig):
             slot.read_pm = pm
             trace.log("page.read", job=job_id, skipped="known page")
             return None
@@ -1150,7 +1162,7 @@ class Run:
             slot.missed_all.extend(m for m in refused if m.question not in {x.question for x in slot.missed_all})
             slot.read, slot.read_pm = merge, pm
             slot.read_cut = slot.read_cut or pm.cut
-        if not (merge.guesses or merge.changes or merge.refused or merge.notes or pm.cut) and slot.host:
+        if not (merge.refused or pm.cut) and slot.host:  # guesses and notes show on Review; what C keeps is saved
             rules.mark_read(slot.host, pm.sig)
         trace.log("page.read", job=job_id, controls=len(pm.controls), new=[q.text for q in merge.new][:10],
                   guesses=merge.guesses, notes=merge.notes, changes=len(merge.changes), refused=merge.refused[:10],
@@ -1180,6 +1192,17 @@ class Run:
                 trace.log("page.followup", job=slot.job_id, round=rnd, new=len(new), stopped=True)
                 return problems
             before = {q.field.selector for q in plan.questions} | set(plan.known)
+            if self._followups_by_rules(slot, pm, new):  # saved answers cover them: no Claude
+                seen |= set(pm.controls)
+                values = {k: v for k, v in filler.prefill_values(plan).items() if k not in before}
+                if values:
+                    try:
+                        problems += list(session.fill_more(slot.job_id, dataclasses.replace(plan, known={}), values) or [])
+                        slot.prefilled.update(values)
+                    except Exception as e:
+                        problems.append(f"Couldn't fill the questions that appeared after filling: {e}")
+                        return problems
+                continue
             merge = self._read_page(slot, force=True, new_only=new)
             seen |= set(pm.controls)
             trace.log("page.followup", job=slot.job_id, round=rnd, new=len(new))
@@ -1194,6 +1217,43 @@ class Run:
                     problems.append(f"Couldn't fill the questions that appeared after filling: {e}")
                     return problems
         return problems
+
+    def _followups_by_rules(self, slot, pm, new) -> bool:
+        """Plan the follow-ups in new (map control ids) from the rules alone: Profile, saved answers, saved choice
+        matches and site exceptions, never Claude. Adds them to the slot's plan and returns True when that is
+        enough: every one is answered, or Claude already read this page and the rules cover what it needs."""
+        try:
+            fields = [field_for(pm.controls[c]) for c in pm.controls if c in new]
+            sub = filler.plan_fill(fields, self._profile() or {}, no_ai_lookup)
+            for q in sub.questions:
+                r = answers.read_field(q.field.label if q.field.labelled else "", q.field.field_type, q.field.options,
+                                       q.field.context)  # a remembered reading only
+                if not r.is_question:
+                    q.not_question = q.no_memory = True
+                    q.lookup = answers.Lookup(None, "short", None, False)
+                    continue
+                q.ask = r.question if r.question and r.question != q.field.label else ""
+                q.answer_type = r.answer_type
+                if self._use_exception(slot, q):
+                    continue
+                if q.ask and not (q.lookup and q.lookup.answer):
+                    q.lookup = no_ai_lookup(q.text, q.field.field_type)
+                filler.fit_lookup(q, rules.saved_pick)
+                q.refs = readpage.refs_for(q)
+            every = all(q.not_question or (q.lookup is not None and q.lookup.answer) for q in sub.questions)
+            if not every and not (_covered(sub.questions) and slot.host and rules.read_page_known(slot.host, pm.sig)):
+                return False
+        except Exception:
+            return False
+        plan = slot.plan
+        plan.known.update(sub.known)
+        plan.known_fields.extend(sub.known_fields)
+        plan.questions.extend(sub.questions)
+        plan.already.extend(sub.already)
+        with self._cond:
+            slot.read_pm = pm
+        trace.log("page.followup", job=slot.job_id, new=len(new), by_rules=True)
+        return True
 
     def _draft_essays(self, slot, plan, job) -> None:
         r = None
