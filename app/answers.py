@@ -57,8 +57,10 @@ def _count(c, kind) -> int:
 def lookup(text: str, field_type: str, matcher=_default_matcher, classifier=_default_classifier,
            learn: bool = True) -> Lookup:
     """The saved question this one asks: same wording, else a remembered match (question_matches), else Claude's
-    match (matcher), remembered when learn. A remembered "none" holds until more questions of its kind are saved."""
+    match (matcher), remembered when learn. A remembered "none" holds until more questions of its kind are saved;
+    then only those newer questions are compared, under the kind it already has (no new classify call)."""
     norm = normalize(text)
+    stale = None  # a remembered "none": its kind, and when it was decided
     with db.db() as c:
         row = c.execute("SELECT * FROM questions WHERE norm_text=? ORDER BY id LIMIT 1", (norm,)).fetchone()
         link = None if row else c.execute("SELECT * FROM question_matches WHERE norm_text=?", (norm,)).fetchone()
@@ -67,16 +69,22 @@ def lookup(text: str, field_type: str, matcher=_default_matcher, classifier=_def
                 row = c.execute("SELECT * FROM questions WHERE id=?", (link["question_id"],)).fetchone()
             elif link["cands"] == _count(c, link["kind"]):
                 return Lookup(None, link["kind"], None, False)
+            elif link["kind"] and link["created_at"]:
+                stale = (link["kind"], link["created_at"])
     if row is None:
-        kind = classifier(text, field_type)
+        kind = stale[0] if stale else classifier(text, field_type)
         with db.db() as c:
-            cands = c.execute("SELECT id, text FROM questions WHERE kind=?", (kind,)).fetchall()
+            if stale:  # only the questions saved (or changed) since it last found no match
+                cands = c.execute("SELECT id, text FROM questions WHERE kind=? AND updated_at>=?", stale).fetchall()
+            else:
+                cands = c.execute("SELECT id, text FROM questions WHERE kind=?", (kind,)).fetchall()
+            total = _count(c, kind)
         qid = matcher(text, [dict(r) for r in cands]) if cands else None
         row = get(qid) if qid else None
         if learn:
             with db.db() as c:
                 c.execute("INSERT OR REPLACE INTO question_matches (norm_text, text, question_id, kind, cands, created_at) "
-                          "VALUES (?,?,?,?,?,?)", (norm, text, row["id"] if row else None, kind, len(cands), db.now()))
+                          "VALUES (?,?,?,?,?,?)", (norm, text, row["id"] if row else None, kind, total, db.now()))
         if row is None:
             return Lookup(None, kind, None, False)
     return Lookup(row["id"], row["kind"], row["answer"], _trusted(row))
