@@ -219,3 +219,16 @@ def test_huge_search_list_not_read_through(session):
     page = lambda: session._pages[6]
     session.call(lambda ctx: filler._choose(page(), school, "Stony Brook University"))
     assert session.call(lambda ctx: page().input_value("#sc")) == "Stony Brook University"
+
+
+def test_list_that_keeps_its_rows_is_read_from_the_page_not_screen_by_screen(session):
+    # Every loaded row is already in the page's HTML: read them all at once and jump to the end for the next batch,
+    # instead of scrolling one screen at a time (that took about 18 s for 247 countries).
+    import time
+    job = {"id": 7, "url": (FORMS / "country_full.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
+    session.open_job(job)
+    page = lambda: session._pages[7]
+    t = time.time()
+    opts = session.call(lambda ctx: filler._read_choices(page(), filler.Field("#ct", "Country", "listbox")))
+    assert len(opts) == 247 and opts[-2:] == ["United States of America", "Zimbabwe"]
+    assert time.time() - t < 10
