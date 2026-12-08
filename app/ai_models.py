@@ -141,11 +141,6 @@ class MissedQuestion(BaseModel):
     required: bool
 
 
-class MissedQuestions(BaseModel):
-    """Questions on an application page that the app's scan didn't find."""
-    questions: list[MissedQuestion]
-
-
 class PageStep(BaseModel):
     """One thing to do on an application page, as C asked."""
     do: Literal["click", "type", "tick", "choose", "upload_resume"]

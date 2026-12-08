@@ -124,6 +124,7 @@ def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = 
                 categories=classify.CATEGORIES, flt=flt, sort=sort, show_closed=bool(show_closed),
                 remaining=ai.allowance(flt["terms"], flt["categories"])[0], cap=ai.score_cap(),
                 onsite=onsite.seen_counts(), site_names=SITE_NAMES, queue_batch=queue_batch(),
+                best_min=best_min(), best_count=len(best_queue(best_min())),
                 manual_ids={j["id"] for j in jobs if filler.is_manual(j)})
 
 
@@ -437,19 +438,6 @@ def review_page(request: Request):
     return page(request, "review.html", run=run.snapshot() if run else None, later=_later_jobs())
 
 
-@app.post("/review/{job_id}/snapshot", response_class=HTMLResponse)
-def review_snapshot(request: Request, job_id: int):
-    """Save the job's tab as it is now (HTML plus the fields the app found), for reporting missed questions."""
-    try:
-        path = filler.session().debug_snapshot(job_id)
-    except Exception as e:
-        return _error(request, f"Couldn't save the page: {e}", 409)
-    if not path:
-        return _error(request, "Couldn't save the page.", 500)
-    return page(request, "error.html", message=f"Saved the page to {path} (and the questions the app found to "
-                                               f"{path[:-5]}.fields.json). Send both files to get missed questions fixed.")
-
-
 @app.post("/review/{job_id}/recheck")
 def review_recheck(request: Request, job_id: int):
     """Scan the form again and have Claude re-read every field; the new readings are saved for next time."""
@@ -509,13 +497,27 @@ def run_stop():
 
 
 @app.post("/later/{job_id}/retry", response_class=HTMLResponse)
-def later_retry(request: Request, job_id: int):
-    """Start this job over from its link (Continue picks up from the tab instead)."""
+async def later_retry(request: Request, job_id: int):
+    """Try again with Claude. With a note and the job's tab still stopped in this run: Claude does the note there.
+    Otherwise start over from the link: Claude's own rule for the page it stopped on is forgotten, Claude looks at a
+    page with no form, and the note (if any) is done where the job stops."""
     job = db.get_job(job_id)
     if not job:
         raise HTTPException(404)
+    text = str((await request.form()).get("text", "") or "").strip()
+    run = runner.current()
+    slot = run.slot(job_id) if run is not None else None
+    if text and slot is not None and slot.state == "error":
+        try:
+            await run_in_threadpool(run.tell, job_id, text)
+        except runner.NotReady as e:
+            return _error(request, str(e), 409)
+        return back(f"/review/{job_id}")
+    runner.forget_failed_page(job_id)
     db.update_job(job_id, prep_error=None)
-    err = _start_or_join(db.get_job(job_id))
+    again = dict(db.get_job(job_id))
+    again["_claude"], again["_tell"] = True, text
+    err = _start_or_join(again)
     if err:
         return _error(request, err, 409)
     return back(f"/review/{job_id}")
@@ -583,7 +585,7 @@ def _profile(request: Request, **extra):
                 page_patterns=db.page_patterns(), question_rules=db.question_rules(),
                 auto_submit=db.get_setting("auto_submit", "1") != "0",
                 readings=answers.readings(), question_matches=answers.question_matches(),
-                choice_matches=rules.choice_matches(), checked_pages=rules.checked_pages(), exceptions=rules.exceptions(),
+                choice_matches=rules.choice_matches(), read_pages=rules.read_pages(), exceptions=rules.exceptions(),
                 field_fixes=fieldfix.field_fixes())
 
 
@@ -633,10 +635,10 @@ async def forget_exception(request: Request):
     return back("/profile")
 
 
-@app.post("/learned/forget-checked")
-async def forget_checked(request: Request):
+@app.post("/learned/forget-read")
+async def forget_read(request: Request):
     form = await request.form()
-    rules.forget_checked(str(form.get("host", "")))
+    rules.forget_read(str(form.get("host", "")))
     return back("/profile")
 
 
@@ -931,8 +933,14 @@ def questions_delete(qid: int):
     return back("/questions")
 
 
-# ---- quick lane ----
-def quick_queue(min_score: int) -> list:
+# ---- queue best jobs (was the Quick lane) ----
+def best_min() -> int:
+    v = db.get_setting("quick_min_score", "70")
+    return int(v) if v.isdigit() else 70
+
+
+def best_queue(min_score: int) -> list:
+    """Jobs at min_score or higher, best first, that can be filled and aren't already in the run or For later."""
     jobs = db.list_jobs(min_score=min_score, limit=5000)
     run = runner.current()
     in_run = run.job_ids() if run else set()
@@ -940,22 +948,22 @@ def quick_queue(min_score: int) -> list:
             and not j["prep_error"] and j["id"] not in in_run]
 
 
-@app.get("/quick", response_class=HTMLResponse)
-def quick_page(request: Request, min_score: str = ""):
-    ms = int(min_score) if min_score.isdigit() else int(db.get_setting("quick_min_score", "70"))
-    batch = db.get_setting("quick_batch", "5")
-    return page(request, "quick.html", queue=quick_queue(ms), min_score=ms, batch=batch)
-
-
-@app.post("/quick/start", response_class=HTMLResponse)
-def quick_start(request: Request, min_score: str = Form("70"), batch: str = Form("5")):
+@app.post("/queue/best", response_class=HTMLResponse)
+def queue_best(request: Request, min_score: str = Form("70"), batch: str = Form("")):
+    """Queue every job at min_score or higher, best first, prepared `batch` at a time (joins a running run)."""
     ms = int(min_score) if min_score.isdigit() else 70
-    n = max(1, min(int(batch) if batch.isdigit() else 5, 10))
+    n = max(1, min(int(batch), 10)) if batch.isdigit() else queue_batch()
     db.set_setting("quick_min_score", str(ms))
-    db.set_setting("quick_batch", str(n))
+    db.set_setting("queue_batch", str(n))
+    run = runner.current()
+    if run is not None and run.active:
+        run.resize(n)
+        for job in best_queue(ms):
+            run.add_job(job)
+        return back("/review")
 
     def next_job(exclude):
-        return next((j for j in quick_queue(ms) if j["id"] not in exclude), None)
+        return next((j for j in best_queue(ms) if j["id"] not in exclude), None)
     try:
         runner.start_run(n, next_job, answers.lookup, profile=db.get_profile,
                          resume_path=lambda: (db.get_resume() or {"path": None})["path"],

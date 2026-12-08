@@ -1,7 +1,6 @@
 """Claude's decisions kept as rules, so the same question is never asked of Claude twice.
 
 choice_matches: an answer mapped onto a form's choices ("3.85" -> "3.75 - 4.00"), per exact choice list.
-checked_pages: pages Claude already read for missed questions (per site and found field list).
 Other rules live beside what they serve: page_patterns and question_rules (db), question_aliases and
 question_matches (answers).
 """
@@ -72,35 +71,6 @@ def forget_choice_match(norm_answer: str, sig: str, strict) -> None:
     with db.db() as c:
         c.execute("DELETE FROM choice_matches WHERE norm_answer=? AND options_sig=? AND strict=?",
                   (norm_answer, sig, int(strict)))
-
-
-# ---- pages Claude already read for missed questions ----
-def page_sig(host: str, found) -> str:
-    """found: (label, field type) of each field found on the page. Same site and same questions = same page."""
-    keys = sorted({_norm(label) for label, _ in found if (label or "").strip()})
-    return hashlib.sha1("\n".join([host or ""] + keys).encode()).hexdigest()[:16]
-
-
-def page_checked(host: str, sig: str) -> bool:
-    with db.db() as c:
-        return c.execute("SELECT 1 FROM checked_pages WHERE host=? AND sig=?", (host or "", sig)).fetchone() is not None
-
-
-def mark_checked(host: str, sig: str) -> None:
-    with db.db() as c:
-        c.execute("INSERT OR IGNORE INTO checked_pages (host, sig, created_at) VALUES (?,?,?)", (host or "", sig, db.now()))
-
-
-def checked_pages() -> list[dict]:
-    """Per site: how many page layouts Claude has already read for missed questions."""
-    with db.db() as c:
-        return [dict(r) for r in c.execute("SELECT host, COUNT(*) AS pages, MAX(created_at) AS last FROM checked_pages "
-                                           "GROUP BY host ORDER BY host")]
-
-
-def forget_checked(host: str) -> None:
-    with db.db() as c:
-        c.execute("DELETE FROM checked_pages WHERE host=?", (host or "",))
 
 
 # ---- rule exceptions: Claude's narrower rule for one question on one site ----
@@ -190,3 +160,16 @@ def read_page_known(host: str, sig: str) -> bool:
 def mark_read(host: str, sig: str) -> None:
     with db.db() as c:
         c.execute("INSERT OR IGNORE INTO read_pages (host, sig, created_at) VALUES (?,?,?)", (host or "", sig, db.now()))
+
+
+def read_pages() -> list[dict]:
+    """Per site: how many page layouts Claude has read and found nothing to flag (not read again)."""
+    with db.db() as c:
+        return [dict(r) for r in c.execute("SELECT host, COUNT(*) AS pages, MAX(created_at) AS last FROM read_pages "
+                                           "GROUP BY host ORDER BY host")]
+
+
+def forget_read(host: str) -> None:
+    """Claude reads this site's pages again the next time they come up."""
+    with db.db() as c:
+        c.execute("DELETE FROM read_pages WHERE host=?", (host or "",))

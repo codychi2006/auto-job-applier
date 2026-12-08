@@ -177,15 +177,17 @@ def test_refused_item_on_red_card(tmp_db, monkeypatch):
     assert [m.question for m in run.slot(jid).missed] == ["Ghost question"]
 
 
-def test_session_without_page_map_uses_old_check(tmp_db, monkeypatch):
+def test_session_without_page_map_reads_no_page_text(tmp_db, monkeypatch):
+    """The old missed-questions check is gone: a session without a page map gets no Claude page look at all."""
     calls = _claude(monkeypatch, exc=AssertionError("Claude called"))
-    monkeypatch.setattr(runner, "missed_questions", lambda text, found: __import__("app.ai_models", fromlist=["x"]).MissedQuestions(questions=[]))
+    read = []
 
     class Texty(FakeSession):
         def page_text(self, job_id):
+            read.append(job_id)
             return "text"
     jid, run = _run(tmp_db, Texty(fields=[COLOR]))
-    assert calls == [] and states(run)[jid] == "ready"
+    assert calls == [] and read == [] and states(run)[jid] == "ready"
 
 
 def test_exception_forgotten_when_you_change_it(tmp_db, monkeypatch):
@@ -213,14 +215,6 @@ def test_exception_forgotten_when_field_fails(tmp_db, monkeypatch):
             return ["Couldn't pick “green” for “Favorite color”. Choose it in the tab yourself."], None
     _run(tmp_db, Failing(fields=[COLOR]))
     assert rules.exception_for(HOST, "Favorite color") is None
-
-
-def test_check_again_forces_read(tmp_db, monkeypatch):
-    answers.record("Favorite color", "text", "blue", "new", None)
-    calls = _claude(monkeypatch, [PageRead(items=[sponsor()], disagree=[]), PageRead(items=[], disagree=[])])
-    jid, run = _run(tmp_db, Mapped(fields=[COLOR]))
-    run.check_missed(jid)
-    assert len(calls) == 2
 
 
 # ---- Task 6: follow-up questions that appear after filling ----

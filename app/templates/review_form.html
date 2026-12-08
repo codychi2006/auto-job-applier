@@ -15,7 +15,7 @@
 {{ tell(job) }}
 {% for p in slot.problems %}<div class="card bad">{{ p }}</div>{% endfor %}
 {% if slot.missed %}<div class="card bad">The app couldn't find these questions on this page. Answer them in the tab:
-<ul>{% for m in slot.missed %}<li>{{ m.question }}{% if m.required %} <b>(required)</b>{% endif %}{% if m.question in slot.learned %} <small>· the app will find this one on this site by itself next time</small>{% endif %}</li>{% endfor %}</ul></div>{% endif %}
+<ul>{% for m in slot.missed %}<li>{{ m.question }}{% if m.required %} <b>(required)</b>{% endif %}</li>{% endfor %}</ul></div>{% endif %}
 {% if plan.already %}<details class="card"><summary>Already filled on the site, left as is ({{ plan.already|length }})</summary>
 <ul>{% for f in plan.already %}<li>{{ f.label }}: <b>{{ f.value }}</b></li>{% endfor %}</ul>
 <small>Wrong? Change it in the tab yourself.</small></details>{% endif %}
@@ -38,13 +38,12 @@
 <button class="primary">Save and fill</button>
 <button formaction="/review/{{ job.id }}/drop" formnovalidate>Drop this form</button>
 {% if slot.recheck_note %}<p><small><b>Checked again:</b> {{ slot.recheck_note }}</small></p>{% endif %}
-<button formaction="/review/{{ job.id }}/recheck" formnovalidate title="First tries again the normal way: scans the page and reads it like a fresh one. If nothing changed, Claude re-reads every question (what it is, and what kind of answer), and the new reading is saved so this site's wording is read right next time without Claude.">Wrong or missing questions? Check this page again</button>
-<button formaction="/review/{{ job.id }}/snapshot" formnovalidate title="Saves this page and what the app found on it, so missed questions can be fixed">Questions missing? Save page for debugging</button> <small>(records nothing; frees the slot)</small>
-<p><small>Nothing is submitted. Check the tab in the browser window and press Submit yourself.</small></p>
+<button formaction="/review/{{ job.id }}/recheck" formnovalidate title="First scans the page again and plans it like a fresh one (new questions are found this way). If nothing changed, Claude reads the whole page again and re-reads every question, and the new readings are saved so this site is read right next time without Claude.">Wrong or missing questions? Check this page again</button>
+<p><small>Saving doesn't submit. You press Submit in the tab, unless every page of this job went on by itself and nothing was new: then the app submits it (switch this off on the <a href="/profile">Profile</a> page).</small></p>
 </form>
 {% elif slot.state == 'done' %}
-<div class="card">{% if slot.note %}<p><b>{{ slot.note }}</b></p>{% endif %}<p>Filled. Check the tab in the browser window (drafted writing answers have a yellow outline) and press Submit there.</p>
-<form method="post" action="/jobs/{{job.id}}/status"><input type="hidden" name="status" value="applied"><input type="hidden" name="next" value="/review"><button class="primary">I submitted it</button></form></div>
+<div class="card">{% if slot.note %}<p><b>{{ slot.note }}</b></p>{% endif %}{% if slot.submitted %}<p>Marked Applied on the Jobs list.</p>{% else %}<p>Filled. Check the tab in the browser window (drafted writing answers have a yellow outline) and press Submit there.</p>
+<form method="post" action="/jobs/{{job.id}}/status"><input type="hidden" name="status" value="applied"><input type="hidden" name="next" value="/review"><button class="primary">I submitted it</button></form>{% endif %}</div>
 {% elif slot.state in ('error', 'manual') %}
 <div class="card bad">{% if slot.state == 'manual' %}This one has to be filled by hand. It's in For later on the <a href="/review">Review page</a>.{% else %}{{ slot.error }}
 <form method="post" action="/jobs/{{ job.id }}/continue" class="row"><button class="primary">Continue</button><small>Fixed it in the browser tab? This picks up from the tab as it is now.</small></form>{% endif %}</div>

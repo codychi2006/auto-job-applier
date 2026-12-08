@@ -184,23 +184,11 @@ def test_review_save_goes_to_next_ready(client, tmp_db, monkeypatch):
         tmp_db.update_job(tmp_db.job_id_for("greenhouse:acme", e), fit_score=90)
     a, b = (tmp_db.job_id_for("greenhouse:acme", e) for e in ("a", "b"))
     monkeypatch.setattr(filler, "session", lambda: FakeSession(_plan()))
-    client.post("/quick/start", data={"min_score": "50", "batch": "2"})
+    client.post("/queue/best", data={"min_score": "50", "batch": "2"})
     wait_review(client, a)
     wait_review(client, b)
     r = client.post(f"/review/{a}", data={}, follow_redirects=False)
     assert r.headers["location"] == f"/review/{b}"
-
-
-def test_start_while_active_redirects_with_message(client, tmp_db, monkeypatch):
-    from app import filler
-    _no_ai(monkeypatch)
-    for e in ("a", "b"):
-        tmp_db.upsert_job(make_job(external_id=e))
-        tmp_db.update_job(tmp_db.job_id_for("greenhouse:acme", e), fit_score=90)
-    monkeypatch.setattr(filler, "session", lambda: FakeSession(_plan()))
-    client.post("/quick/start", data={"min_score": "50", "batch": "1"})
-    r = client.post("/quick/start", data={"min_score": "50", "batch": "1"})
-    assert "already going" in r.text
 
 
 def test_retry_clears_prep_error(client, tmp_db):
@@ -356,7 +344,7 @@ def test_profile_lists_everything_learned(client, tmp_db):
     answers.lookup("Do you have the right to work here?", "select", matcher=lambda t, c: qid,
                    classifier=answers.rule_kind)
     rules.remembering(lambda q, a, o: "3.75 - 4.00")("GPA", "3.85", ["Below 3.75", "3.75 - 4.00"])
-    rules.mark_checked("jobs.x.com", "abc")
+    rules.mark_read("jobs.x.com", "abc")
     text = client.get("/profile").text
     assert "What the app has learned" in text
     for want in ("What is your preferred name?", "Do you have the right to work here?", "3.75 - 4.00", "jobs.x.com"):
@@ -366,9 +354,10 @@ def test_profile_lists_everything_learned(client, tmp_db):
                                                  "strict": str(m["strict"])})
     client.post("/learned/forget-match", data={"norm_text": answers.question_matches()[0]["norm_text"]})
     client.post("/learned/forget-reading", data={"norm_raw": answers.readings()[0]["norm_raw"]})
-    client.post("/learned/forget-checked", data={"host": "jobs.x.com"})
+    assert "Pages Claude has read" in text and "Pages already checked" not in text
+    client.post("/learned/forget-read", data={"host": "jobs.x.com"})
     assert rules.choice_matches() == [] and answers.question_matches() == [] and answers.readings() == []
-    assert rules.checked_pages() == []
+    assert rules.read_pages() == [] and not rules.read_page_known("jobs.x.com", "abc")
 
 
 def test_profile_lists_field_fixes_with_forget(client, tmp_db):

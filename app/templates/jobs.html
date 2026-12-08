@@ -32,10 +32,16 @@
  <textarea name="description" placeholder="Job description" rows="5"></textarea>
  <input name="apply_url" placeholder="Company application link (optional)">
  <button>Add job</button></form></details>
+<form method="post" action="/queue/best" class="row card">
+ <b>{{ best_count }} jobs at {{ best_min }}+</b>
+ <label>Minimum fit score <input name="min_score" value="{{ best_min }}" size="4"></label>
+ <label>Applications at once <input name="batch" value="{{ queue_batch }}" size="3"></label>
+ <button class="primary" {{ 'disabled' if not best_count }} title="Queues every job at this fit score or higher, best first (not LinkedIn, Indeed, Handshake or Glassdoor jobs, which are filled by hand). They're prepared a few at a time and show up on the Review page.">Queue best jobs</button>
+</form>
 <form id="queue" method="post" action="/queue" class="row card">
  <b><span id="picked">0</span> selected</b>
  <label>Applications at once <input name="batch" value="{{ queue_batch }}" size="3"></label>
- <button class="primary" id="queue-go" disabled title="Fills the ticked jobs' forms a few at a time for you to review. Nothing is submitted: you press Submit in each tab yourself.">Queue selected to apply</button>
+ <button class="primary" id="queue-go" disabled title="Fills the ticked jobs' forms a few at a time for you to review. You press Submit in each tab, except trusted jobs the app submits by itself (Profile switch).">Queue selected to apply</button>
  <small>Tick jobs below. They're prepared in batches and show up on the Review page.</small>
 </form>
 <table><tr><th><input type="checkbox" id="pick-all" title="Select all jobs shown"></th><th>Fit</th><th>Interest</th><th>Title</th><th>Company</th><th>Location</th><th>Source</th><th>Status</th></tr>

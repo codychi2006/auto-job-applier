@@ -15,7 +15,6 @@ from .ai_models import MissedQuestion
 from .sections import entries_for, skills_for, websites_for
 
 classify_page = ai.classify_page  # module attribute so tests can stand in for Claude
-missed_questions = ai.missed_questions
 follow_instruction = ai.follow_instruction
 read_page = ai.read_page
 draft_answer = ai.draft_answer
@@ -28,6 +27,19 @@ CAPTCHA_TIMEOUT = ("The CAPTCHA in the browser window wasn't solved within 15 mi
                    "Continue.")
 MAX_ASSISTS = 3  # assisted steps (remembered or Claude's) on unrecognized pages, per Next
 _PAUSED: dict[int, dict] = {}  # job id -> summary of the unexpected page it paused on, to learn from C's Continue
+_FAILED_AT: dict[int, tuple] = {}  # job id -> (host, layout fingerprint) of the page it last stopped on
+
+
+def forget_failed_page(job_id: int) -> None:
+    """Try again with Claude: forget Claude's own rule for the page this job last stopped on, so Claude looks at it
+    fresh. What C told Claude or what the app learned from C is kept."""
+    at = _FAILED_AT.pop(job_id, None)
+    if not at:
+        return
+    rule = db.page_pattern(*at)
+    if rule and rule.get("source", "claude") == "claude":
+        db.forget_page_pattern(*at)
+        trace.log("retry.forgot_rule", job=job_id, fp=at[1])
 
 
 def learn_from(snap: dict, events: list[dict], profile: dict) -> dict | None:
@@ -187,8 +199,9 @@ class Slot:
     fields: list = dfield(default_factory=list)      # what the last scan of this page found
     recheck_note: str | None = None                  # what "Check this page again" did, for Review
     missed_all: list = dfield(default_factory=list)  # the same, for every page of this application
-    learned: list = dfield(default_factory=list)     # of this page's misses, those remembered for the site
     told: str | None = None                          # what Claude / a saved rule did on this page, for Review
+    submitted: bool = False                          # the app pressed Submit and the site confirmed it
+    pending_tell: str = ""                           # Try again with Claude: C's note, used where the job stops
     fp: tuple | None = None                          # (host, layout fingerprint) of this page when it came up
     fp_page: int = 0                                 # which page fp belongs to
     replayed: set = dfield(default_factory=set)      # (page, fingerprint) of rules already run, never twice
@@ -491,7 +504,8 @@ class Run:
     def snapshot(self) -> dict:
         with self._cond:
             slots = [{"job_id": s.job_id, "title": s.title, "company": s.company, "state": s.state,
-                      "error": s.error, "page": s.page, "auto_pages": list(s.auto_pages)} for s in self._slots]
+                      "error": s.error, "page": s.page, "auto_pages": list(s.auto_pages), "submitted": s.submitted}
+                     for s in self._slots]
             slots += [{"job_id": j["id"], "title": j["title"], "company": j["company"], "state": "queued",
                        "error": None, "page": 1} for j in self._extra]
         return {"slots": slots, "active": self.active, "notice": self.notice, "stopped": self.stopped,
@@ -559,17 +573,41 @@ class Run:
         if slot is None:
             return
         trace.log("fail", job=slot.job_id, msg=(msg or "")[:200])
+        self._remember_failed_page(slot.job_id)
         with self._cond:
             slot.state, slot.error = "error", msg
+            text, slot.pending_tell = slot.pending_tell, ""
             self._cond.notify_all()
         db.update_job(slot.job_id, prep_error=msg)
+        if text:  # Try again with Claude came with a note: Claude does it here, as if C typed it on Review
+            trace.log("retry.tell", job=slot.job_id)
+            try:
+                self.tell(slot.job_id, text)
+            except NotReady as e:
+                msg = f"{msg} Your note for Claude wasn't done: {e}"
+                with self._cond:
+                    slot.error = msg
+                    self._cond.notify_all()
+                db.update_job(slot.job_id, prep_error=msg)
+
+    def _remember_failed_page(self, job_id) -> None:
+        session = self._session()
+        if not hasattr(session, "snapshot_page"):
+            return
+        try:
+            snap = session.snapshot_page(job_id)
+        except Exception:  # e.g. the tab closed
+            return
+        _FAILED_AT[job_id] = (snap.get("host", ""), filler.page_fingerprint(snap))
 
     def _open(self, slot: Slot, job):
         if dict(job).get("_continue"):
             with self._cond:
                 self._captchas.pop(job["id"], None)
             self._learn(job["id"])
-        trace.log("open", job=slot.job_id, cont=bool(dict(job).get("_continue")))
+        slot.pending_tell = dict(job).get("_tell") or ""
+        claude = bool(dict(job).get("_claude"))
+        trace.log("open", job=slot.job_id, cont=bool(dict(job).get("_continue")), claude=claude)
         try:
             opener = self._session().open_job
             if self._resume_path() and _takes(opener, "prefer_autofill"):  # Workday: let the resume fill the form
@@ -591,6 +629,11 @@ class Run:
             if self._posting_closed(slot.job_id):
                 db.close_job(slot.job_id)
                 return self._fail(slot, POSTING_CLOSED)
+            if claude:  # Try again with Claude: Claude looks at the page (e.g. clicks Apply) before C does
+                outcome, fields, note = self._resolve(slot.job_id, "unknown", [])
+                if outcome != "unknown":
+                    return self._after(slot, outcome, fields, note, resume="open", new_page=False)
+                return self._pause(slot, NO_FORM + (f" Claude thinks this is: {note}" if note else ""), "open")
             return self._pause(slot, NO_FORM, "open")
         if filler.needs_sign_in(fields):
             return self._pause(slot, SIGN_IN_FAILED if filler.account_email() else SIGN_IN, "open")
@@ -732,7 +775,7 @@ class Run:
             return False
         with self._cond:
             if result == "submitted":
-                slot.note = SUBMITTED
+                slot.note, slot.submitted = SUBMITTED, True
             else:
                 slot.note = SUBMIT_UNCONFIRMED
             slot.state = "done"
@@ -974,7 +1017,6 @@ class Run:
         slot.read, slot.read_pm, slot.read_cut = None, None, False
         self._known_exceptions(slot, plan)
         pending = [q for q in plan.questions if not q.no_memory]
-        check = self._checks_missed() and not reads
         with self._cond:
             slot.state = "looking up"
             slot.missed = []
@@ -984,9 +1026,9 @@ class Run:
                 self._pool.submit(self._read_then_prefill, slot, force)
             else:
                 self._queue_prefill(slot)
-        if not pending and not check:
+        if not pending:
             return finish()
-        left = [len(pending) + (1 if check else 0)]
+        left = [len(pending)]
         lock = threading.Lock()
 
         def done_one():
@@ -1014,19 +1056,8 @@ class Run:
             finally:
                 done_one()
 
-        def run_check():
-            self._ctx.slot = slot
-            try:
-                self._check_missed(slot, fields, force)
-            finally:
-                done_one()
-        if check:
-            self._pool.submit(run_check)
         for q in pending:
             self._pool.submit(run_one, q)
-
-    def _checks_missed(self) -> bool:
-        return not self._no_ai and self._interpret is not None and hasattr(self._session(), "page_text")
 
     def _reads_page(self) -> bool:
         """Claude reads the whole page after the rules (needs Claude and a session that can map the page)."""
@@ -1279,62 +1310,6 @@ class Run:
         except Exception:
             return ""
 
-    def _check_missed(self, slot: Slot, fields, force: bool = False) -> list:
-        """Ask Claude which questions on the page the scan missed; any failure means no flags. A miss the app can
-        find on the page by its wording is remembered for the site, so the scan finds it there next time. A page
-        whose misses were all learned (or had none) is remembered too, and isn't read again unless force."""
-        session = self._session()
-        found = [(f.label, f.field_type) for f in fields]
-        found += [(q.ask, q.field.field_type) for q in slot.plan.questions if q.ask]
-        page_host = self._page_host(slot.job_id)
-        sig = rules.page_sig(page_host, found)
-        if not force and rules.page_checked(page_host, sig):
-            with self._cond:
-                slot.missed, slot.learned = [], []
-            return []
-        self._novel("read a page layout for missed questions", slot)
-        try:
-            text = session.page_text(slot.job_id)
-            got = missed_questions(text, found)
-        except ai.AIStop as e:
-            self._stop_ai(e)
-            return []
-        except Exception:
-            return []
-        known = {(label or "").strip().lower() for label, _ in found}
-        missed = [m for m in got.questions if m.question.strip().lower() not in known]
-        learned = []
-        for m in missed if hasattr(session, "locate_question") else []:
-            try:
-                host = session.locate_question(slot.job_id, m.question)
-            except Exception:
-                host = None
-            if host:
-                db.save_question_rule(host, m.question, m.required)
-                learned.append(m.question)
-        if len(learned) == len(missed):  # nothing left only Claude can spot: this page needn't be read again
-            rules.mark_checked(page_host, sig)
-            if learned:  # next time the scan finds the learned questions too
-                rules.mark_checked(page_host, rules.page_sig(page_host, found + [(q, "") for q in learned]))
-        with self._cond:
-            slot.missed = missed
-            slot.missed_all.extend(m for m in missed if m.question not in {x.question for x in slot.missed_all})
-            slot.learned = learned
-        return missed
-
-    def check_missed(self, job_id: int) -> list:
-        """Check the job's page for questions the scan missed again (e.g. from a Review button), now."""
-        slot = self.slot(job_id)
-        if slot is None or slot.plan is None:
-            return []
-        if self._reads_page():
-            self._read_page(slot, force=True)
-            return slot.missed
-        if not hasattr(self._session(), "page_text"):
-            return []
-        fields = [q.field for q in slot.plan.questions] + list(slot.plan.known_fields) + list(slot.plan.already)
-        return self._check_missed(slot, fields, force=True)
-
     def _stop_ai(self, e) -> None:
         self._no_ai = True
         filler.set_choice_picker(rules.saved_pick)  # what Claude already decided still counts
@@ -1504,6 +1479,7 @@ class Run:
                 self._to_next.append(job_id)
             else:
                 slot.state = "ready"
+                slot.pending_tell = ""  # got to a form for Review: the note was for a stop that didn't come
             self._cond.notify_all()
         if not resume_only and self._can_continue(slot):
             slot.auto_pages.append(slot.page)

@@ -30,7 +30,7 @@
 {% if rule_msg %}<p class="notice">{{ rule_msg }}</p>{% endif %}{% if rule_error %}<p class="error">{{ rule_error }}</p>{% endif %}
 <p><small>Stuck on a page? <a href="/trace.log">Download the page log</a> (what the app saw and decided on each page; never what you typed) and send it in.</small></p>
 <p><small>Everything Claude (or you) worked out once, kept as a rule the app now applies by itself without asking Claude. Forget a rule and it is worked out again the next time it comes up. If a rule is wrong, open “Fix with Claude”, say what is wrong, and Claude rewrites that rule. Your saved answers are on the Questions page.</small></p>
-{% if not (page_patterns or question_rules or readings or question_matches or choice_matches or checked_pages or field_fixes or exceptions) %}<p><small>Nothing yet.</small></p>{% endif %}
+{% if not (page_patterns or question_rules or readings or question_matches or choice_matches or read_pages or field_fixes or exceptions) %}<p><small>Nothing yet.</small></p>{% endif %}
 {% if page_patterns %}<h4>Pages</h4>
 <p><small>Pages it didn't recognize at first or where you told Claude what to do, and what it does on them now without asking Claude.</small></p>
 <table><tr><th>Site</th><th>What it is</th><th>What the app does</th><th>Used</th><th></th></tr>
@@ -66,9 +66,10 @@
 <table><tr><th>Site</th><th>Question</th><th>Instead</th><th>Why</th><th>Used</th><th></th></tr>
 {% for x in exceptions %}<tr><td>{{ x.host }}</td><td>{{ x.question or x.question_norm }}</td><td>{% if x.better_kind == 'skip' %}skips it (not a question){% elif x.better_kind == 'profile_key' %}your {{ x.better|replace('_', ' ') }}{% elif x.better_kind == 'reading' %}reads it as “{{ x.better }}”{% else %}“{{ x.better }}”{% endif %} <small>(overrides the {{ x.rule_kind|replace('_', ' ') }})</small></td><td>{{ x.reason }}</td><td>{{ x.uses }}</td>
 <td><form method="post" action="/learned/forget-exception"><input type="hidden" name="host" value="{{ x.host }}"><input type="hidden" name="question_norm" value="{{ x.question_norm }}"><input type="hidden" name="rule_kind" value="{{ x.rule_kind }}"><button>Forget</button></form></td></tr>{% endfor %}</table>{% endif %}
-{% if checked_pages %}<h4>Pages already checked for missed questions</h4>
+{% if read_pages %}<h4>Pages Claude has read</h4>
+<p><small>Page layouts Claude read after the rules and found nothing to flag, so they aren't read again. Forget a site and Claude reads its pages again the next time.</small></p>
 <table><tr><th>Site</th><th>Pages</th><th>Last</th><th></th></tr>
-{% for p in checked_pages %}<tr><td>{{ p.host or '(unknown site)' }}</td><td>{{ p.pages }}</td><td>{{ (p.last or '')[:10] }}</td>
-<td><form method="post" action="/learned/forget-checked"><input type="hidden" name="host" value="{{ p.host }}"><button>Forget</button></form></td></tr>{% endfor %}</table>{% endif %}
+{% for p in read_pages %}<tr><td>{{ p.host or '(unknown site)' }}</td><td>{{ p.pages }}</td><td>{{ (p.last or '')[:10] }}</td>
+<td><form method="post" action="/learned/forget-read"><input type="hidden" name="host" value="{{ p.host }}"><button>Forget</button></form></td></tr>{% endfor %}</table>{% endif %}
 <form method="post" action="/test-connection" class="row"><button>Test connection</button><small>Sends one tiny request through the connection above.</small></form>
 {% endblock %}

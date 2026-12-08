@@ -242,15 +242,15 @@ def test_add_job_joins_active_run(tmp_db):
     wait_for(lambda: states(run).get(ids[2]) == "ready")
 
 
-def test_quick_queue_excludes_run_and_prep_error(tmp_db):
-    from app.main import quick_queue
+def test_best_queue_excludes_run_and_prep_error(tmp_db):
+    from app.main import best_queue
     ids = seed(tmp_db, 3)
     for i in ids:
         tmp_db.update_job(i, fit_score=90)
     tmp_db.update_job(ids[1], prep_error="boom")
     run = make_run(tmp_db, ids[:1], 1, FakeSession())
     wait_for(lambda: states(run).get(ids[0]) == "ready")
-    assert [j["id"] for j in quick_queue(0)] == [ids[2]]
+    assert [j["id"] for j in best_queue(0)] == [ids[2]]
 
 
 # ---- final review fixes ----

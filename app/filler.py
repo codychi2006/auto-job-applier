@@ -2337,10 +2337,6 @@ class BrowserSession:
         """Fill values for questions found after the first fill (follow-ups). No uploads; never submits."""
         return self.call(lambda ctx: fill(self._page(job_id), plan, values), timeout=300)
 
-    def page_text(self, job_id: int) -> str:
-        """The visible text of the job's application form (see question_text)."""
-        return self.call(lambda ctx: question_text(self._page(job_id)))
-
     def act_on_page(self, job_id: int, action: str, button: str | None = None, fills=(), on_create=None):
         """Do what was decided for an unrecognized page. Returns (outcome, fields) like next_page.
         "click": type fills [(label, value)] (never into a password box), then press the control with that exact
@@ -2442,18 +2438,6 @@ class BrowserSession:
                 except Exception:
                     pass
             return self._recs.pop(job_id, [])
-        return self.call(go)
-
-    def debug_snapshot(self, job_id: int) -> str | None:
-        """Save the job's tab, plus what the app finds on it, for C to send in when questions are missed."""
-        def go(ctx):
-            import json
-            page = self._page(job_id)
-            path = snapshot(page, f"page-{job_id}")
-            if path:
-                found = [dict(f.__dict__) for f in scan_form_anywhere(page)]
-                Path(path).with_suffix(".fields.json").write_text(json.dumps(found, indent=1), encoding="utf-8")
-            return path
         return self.call(go)
 
     def rescan(self, job_id: int) -> list:

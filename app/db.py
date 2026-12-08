@@ -70,9 +70,6 @@ CREATE TABLE IF NOT EXISTS choice_matches (
 CREATE TABLE IF NOT EXISTS question_matches (
     norm_text TEXT PRIMARY KEY, text TEXT, question_id INTEGER, kind TEXT, cands INTEGER, created_at TEXT
 );
-CREATE TABLE IF NOT EXISTS checked_pages (
-    host TEXT NOT NULL, sig TEXT NOT NULL, created_at TEXT, PRIMARY KEY (host, sig)
-);
 CREATE TABLE IF NOT EXISTS rule_exceptions (
     host TEXT NOT NULL, question_norm TEXT NOT NULL, rule_kind TEXT NOT NULL, question TEXT, better TEXT,
     better_kind TEXT, reason TEXT, uses INTEGER DEFAULT 0, created_at TEXT,
