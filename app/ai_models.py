@@ -166,3 +166,31 @@ class FieldFix(BaseModel):
     pattern: str = ""  # format: e.g. "MM/YYYY" (tokens MMMM MMM MM M DD D YYYY YY); digits: e.g. "(XXX) XXX-XXXX"
     text: str = ""     # type_pick_first: a shorter word to search with ("" = the answer)
     note: str = ""
+
+
+class ReadItem(BaseModel):
+    """One question on the page and what goes in its control(s)."""
+    question: str
+    controls: list[str]
+    do: Literal["type", "choose", "tick", "press", "skip"]
+    value: str | None = None
+    profile_key: str | None = None
+    source: Literal["rule", "profile", "saved", "resume", "guess", "essay"]
+    required: bool = False
+    note: str = ""
+
+
+class Disagree(BaseModel):
+    """Claude thinks a rule's answer is wrong for this question."""
+    control: str
+    about: Literal["match", "value"]
+    better: str
+    better_kind: Literal["value", "profile_key", "skip", "reading"]
+    scope: Literal["this_question_on_site", "this_question_everywhere"]
+    reason: str
+
+
+class PageRead(BaseModel):
+    """Claude's reading of a whole application page."""
+    items: list[ReadItem]
+    disagree: list[Disagree]
