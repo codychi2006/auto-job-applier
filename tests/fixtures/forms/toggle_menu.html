@@ -1,0 +1,19 @@
+<!doctype html><html><body><form>
+<label for="fab-select69">State *</label>
+<button type="button" id="st" aria-haspopup="listbox" aria-label="State –Select–" data-menu-id="fab-menu48">–Select–</button>
+<select id="fab-select69" name="state.value" aria-hidden="true" style="position:absolute;width:0;height:0;opacity:0"><option value=""></option></select>
+</form>
+<div id="menu" style="display:none;position:absolute;top:60px;left:10px;max-height:120px;overflow-y:auto;background:#fff">
+  <input placeholder="Search..." role="combobox" aria-label="Search">
+  <div role="listbox" id="fab-menu48"></div>
+</div>
+<script>
+// BambooHR's Select: the button opens and closes the menu (a click on an open menu's button closes it), and
+// Escape inside the page doesn't close it.
+const states = ['Alabama', 'Alaska', 'Arizona', 'New Mexico', 'New York', 'Ohio'];
+const list = document.getElementById('fab-menu48'), menu = document.getElementById('menu'), btn = document.getElementById('st');
+for (const s of states) list.insertAdjacentHTML('beforeend', `<div role="option" aria-selected="false"><div>${s}</div></div>`);
+btn.addEventListener('click', () => { menu.style.display = menu.style.display === 'none' ? 'block' : 'none'; });
+list.addEventListener('click', e => { const o = e.target.closest('[role=option]'); if (!o) return;
+  btn.textContent = o.innerText; btn.setAttribute('aria-label', 'State ' + o.innerText); menu.style.display = 'none'; });
+</script></body></html>

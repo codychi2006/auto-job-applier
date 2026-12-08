@@ -342,7 +342,12 @@ SEP = " > "
 def _open_dropdown(page, f: Field) -> list[dict]:
     page.click(f.selector, timeout=3000)
     page.wait_for_timeout(500)
-    return page.evaluate(OPTIONS_JS)
+    opts = page.evaluate(OPTIONS_JS)
+    if not opts and f.field_type == "listbox":  # it was still open (Escape doesn't close BambooHR's): that click shut it
+        page.click(f.selector, timeout=3000)
+        page.wait_for_timeout(500)
+        opts = page.evaluate(OPTIONS_JS)
+    return opts
 
 
 def _close_dropdown(page) -> None:
