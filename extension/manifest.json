@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Job Applier: fill in my Chrome",
+  "description": "Shows the job applier's Fill box in your own Chrome. It acts only when you press its buttons.",
+  "version": "1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtyEOhmAAGa9IUEbwU3dReAE1RU+rfRjmo7suiRxBy9ESeczVZQIFKIwUXm6mqaAexV0AOx+sZTbvxMHegxHTw16zmivPh7EYzsb1Ohhg6p/ThMz4ZGRg02GxrjEOpnzwOde2EAPxjOkDw0zrTedbuJT1cpfB3UW8AzpSobK/2wKKOfz9qBkEfqkuoUSuhgmmacOiTwFtFLiX0k4nWnwr2Nh6gT5ZdFRcqL/ueWFvCtaL4lCb0tlm26P298lGFuaB9tuyZljdMlew1GBk5RS5/WrtjPolbQ7BXH5NwDIxhHVrbep1391pPGaY/PNJzGpaTaWz6SLCwyAKnD/KL6gFsQIDAQAB",
+  "minimum_chrome_version": "135",
+  "permissions": ["userScripts", "tabs", "storage", "webNavigation", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "background": {"service_worker": "background.js"},
+  "action": {"default_title": "Show the job applier's box on this page"}
+}

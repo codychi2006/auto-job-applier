@@ -5,7 +5,7 @@
 {% if job.fit_score is not none %} · fit <b>{{ job.fit_score }}</b>{% endif %}</p>
 {% if job.fit_summary %}<p class="card">{{ job.fit_summary }}</p>{% endif %}
 <div class="row">
- {% if manual %}<form method="post" action="/jobs/{{job.id}}/prepare"><button class="primary">Open application (fill by hand)</button></form>
+ {% if manual %}{% if own_chrome(job) %}<a class="button primary" href="/ext/open/{{ job.id }}" target="_blank" title="Opens the application in your own Chrome. Press Fill this step in the box there (needs the job applier's Chrome extension).">Open in my Chrome</a>{% endif %}<form method="post" action="/jobs/{{job.id}}/prepare"><button {{ '' if own_chrome(job) else 'class=primary' }}>Open application (fill by hand)</button></form>
  {% else %}<form method="post" action="/jobs/{{job.id}}/prepare"><button class="primary">Fill application</button></form>{% endif %}
  <form method="post" action="/jobs/{{job.id}}/score"><button {{ 'disabled' if not has_resume }}>Score fit</button></form>
  <form method="post" action="/jobs/{{job.id}}/feedback"><button {{ 'disabled' if not has_resume }}>Resume feedback</button></form>

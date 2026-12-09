@@ -9,12 +9,12 @@ from urllib.parse import urlencode
 
 import docx
 from starlette.concurrency import run_in_threadpool
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, answers, bigco, classify, db, fieldfix, filler, finder, onsite, prescore, rulefix, rules, runner, trace
+from . import ai, answers, bigco, classify, db, extbridge, fieldfix, filler, finder, onsite, prescore, rulefix, rules, runner, trace
 from .resume import ResumeError, extract_text
 from .sources import ats, careers_page
 from .sources.base import PoliteClient, is_blocked, make_job
@@ -57,6 +57,15 @@ def _iso_date(answer, month_only=False, parts=""):
 
 
 templates.env.filters["iso_date"] = _iso_date
+
+
+def _own_chrome(job) -> bool:
+    """An apply-yourself job (e.g. the site refused the app's browser) that the extension's box can fill in C's
+    own Chrome. LinkedIn and the like have their own box in the app's browser."""
+    return filler.is_manual(job) and not is_blocked(job["apply_url"] or job["url"])
+
+
+templates.env.globals["own_chrome"] = _own_chrome
 
 
 # ---- background work ----
@@ -167,6 +176,40 @@ def browser_open(request: Request, site: str = ""):
     except Exception as e:
         return _error(request, f"Couldn't open the browser: {e}", 502)
     return back("/")
+
+
+# ---- the Chrome extension: the app's box in C's own Chrome (see app/extbridge.py) ----
+_EXT_SHIMS = """window.ajaFill = () => chrome.runtime.sendMessage({type: 'fill'});
+window.ajaAdd = () => chrome.runtime.sendMessage({type: 'add'});
+window.ajaSave = () => chrome.runtime.sendMessage({type: 'save'});
+window.ajaNext = (values) => chrome.runtime.sendMessage({type: 'next', values});
+"""
+
+
+@app.websocket("/ext")
+async def ext_socket(websocket: WebSocket):
+    await extbridge.BRIDGE.serve(websocket)
+
+
+@app.get("/ext/status")
+def ext_status():
+    return JSONResponse({"connected": extbridge.BRIDGE.connected()})
+
+
+@app.get("/ext/toolbar.js")
+def ext_toolbar():
+    """The box's script. Holds nothing private (Chrome sends no Origin on the extension's GETs to check)."""
+    return PlainTextResponse(_EXT_SHIMS + filler.toolbar_script(None), media_type="text/javascript")
+
+
+@app.get("/ext/open/{job_id}")
+def ext_open(request: Request, job_id: int):
+    """Open in my Chrome: a plain link to the job's application. The extension notices the tab passing through
+    here, remembers which job it is, and shows the box there."""
+    job = db.get_job(job_id)
+    if not job or not (job["apply_url"] or job["url"]):
+        return _error(request, "No such job.", 404)
+    return RedirectResponse(job["apply_url"] or job["url"], status_code=303)
 
 
 def _do_update():
@@ -591,7 +634,7 @@ def _profile(request: Request, **extra):
                 auto_submit=db.get_setting("auto_submit", "1") != "0",
                 readings=answers.readings(), question_matches=answers.question_matches(),
                 choice_matches=rules.choice_matches(), read_pages=rules.read_pages(), exceptions=rules.exceptions(),
-                field_fixes=fieldfix.field_fixes())
+                field_fixes=fieldfix.field_fixes(), ext_connected=extbridge.BRIDGE.connected())
 
 
 @app.post("/page-patterns/forget")

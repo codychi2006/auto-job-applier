@@ -374,9 +374,13 @@ class OnsiteAssistant:
     """Handles the toolbar's buttons. Each handler is called on the browser thread, so it returns at once and
     does its work on a worker thread; page access goes back through session.call()."""
 
-    def __init__(self, session_getter, lookup=_default_lookup, profile=None, reader=_DEFAULT, drafter=_DEFAULT):
+    def __init__(self, session_getter, lookup=_default_lookup, profile=None, reader=_DEFAULT, drafter=_DEFAULT,
+                 resume_path=None):
         from . import ai
         self._session = session_getter
+        # () -> path of the resume to put in the resume box. None (LinkedIn's box): C picks the file, so LinkedIn
+        # doesn't collect copies; company sites in C's own Chrome get it like a run does.
+        self._resume_path = resume_path
         self._reader = ai.read_page if reader is _DEFAULT else reader     # None: Claude never reads the step
         self._drafter = ai.draft_answer if drafter is _DEFAULT else drafter
         self._no_ai = False
@@ -449,6 +453,7 @@ class OnsiteAssistant:
                 if not same & ({q.field.selector for q in plan.questions} | set(plan.known)):
                     prev = None  # a different step
             values = s.call(lambda ctx: self._put(page, plan, prev, None))
+            s.call(lambda ctx: self._upload(page, plan))
             more, cut = self._followups(page, plan, job_id, host, pm)
             values.update(more)
             if more:
@@ -479,6 +484,19 @@ class OnsiteAssistant:
         filler.fill(page, dataclasses.replace(plan, known={}), values)
         self._marks(page, plan)
         return values
+
+    def _upload(self, page, plan) -> bool:
+        """Put the resume in the step's resume box when this assistant has one and the box is still empty."""
+        path = self._resume_path() if self._resume_path else None
+        if not path or not plan.resume_selector:
+            return False
+        try:
+            if page.eval_on_selector(plan.resume_selector, "e => !!(e.files && e.files.length)"):
+                return False
+            page.set_input_files(plan.resume_selector, str(path))
+            return True
+        except Exception:
+            return False  # the box stays outlined yellow for C
 
     @staticmethod
     def _marks(page, plan):

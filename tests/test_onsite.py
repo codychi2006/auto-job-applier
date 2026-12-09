@@ -417,3 +417,40 @@ def test_fill_message():
     assert onsite.fill_message(3, plan) == ("Filled 3. 1 is Claude's guess (orange): check them. 1 needs you (yellow)."
                                             " Click Next yourself; your answers are remembered.")
     assert "kept appearing" in onsite.fill_message(0, _plan([], {}), cut=True)
+
+
+class _FilePage:
+    def __init__(self, has_file=False):
+        self.uploads = []
+        self.has_file = has_file
+
+    def eval_on_selector(self, sel, js, arg=None):
+        return self.has_file
+
+    def set_input_files(self, sel, path, timeout=None):
+        self.uploads.append((sel, str(path)))
+
+
+def test_resume_uploaded_when_assistant_has_one(tmp_path):
+    from app import onsite
+    from app.filler import FillPlan
+    r = tmp_path / "r.pdf"
+    r.write_bytes(b"%PDF")
+    a = onsite.OnsiteAssistant(lambda: None, resume_path=lambda: str(r), reader=None)
+    page = _FilePage()
+    assert a._upload(page, FillPlan(resume_selector="#resume")) is True
+    assert page.uploads == [("#resume", str(r))]
+
+
+def test_resume_not_uploaded_on_linkedin_box_or_when_already_chosen(tmp_path):
+    from app import onsite
+    from app.filler import FillPlan
+    r = tmp_path / "r.pdf"
+    r.write_bytes(b"%PDF")
+    page = _FilePage()
+    assert onsite.OnsiteAssistant(lambda: None, reader=None)._upload(page, FillPlan(resume_selector="#resume")) is False
+    chosen = _FilePage(has_file=True)
+    a = onsite.OnsiteAssistant(lambda: None, resume_path=lambda: str(r), reader=None)
+    assert a._upload(chosen, FillPlan(resume_selector="#resume")) is False
+    assert a._upload(page, FillPlan()) is False
+    assert page.uploads == [] and chosen.uploads == []

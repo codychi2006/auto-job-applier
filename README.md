@@ -59,6 +59,19 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
 - **Warning:** LinkedIn's and Handshake's terms prohibit automated tools, even for signed-in users, and can lead to account restrictions. Keeping the app to button presses lowers that risk but doesn't remove it.
 - You can still paste one of their jobs, and paste the company's own apply link if there is one so the normal filler handles it.
 
+**Sites that refuse the app's browser (Tesla and similar)** can be filled in your own Chrome:
+- Some big-company sites show the app's browser an "Access Denied" page. The app doesn't try to get around that. It moves the job to apply-yourself (For later on the Review page).
+- With the extension below installed, those jobs get **Open in my Chrome**. The application opens in your normal Chrome with the same box: **Fill this step** fills it the way the LinkedIn box does, and puts your default resume in the resume box. You click Next and Submit yourself, and the app remembers your answers when you click Next.
+- On any other page, click the extension's icon to show the box.
+- The extension acts only when you press one of the box's buttons. It never clicks Next or Submit, and does nothing to hide that an extension filled the form. Forms inside a frame on another page aren't filled yet.
+
+### Install the Chrome extension (once, optional)
+
+1. Open `chrome://extensions` and turn on **Developer mode** (top right).
+2. Click **Load unpacked** and pick the `extension` folder inside this app's folder.
+3. Click **Details** on "Job Applier: fill in my Chrome" and turn on **Allow User Scripts** (Chrome 138 or later; on older Chrome, Developer mode is enough). Without it the icon shows a "!".
+4. Keep the app running: the Profile page says "Chrome extension: connected" once Chrome has reached it.
+
 ## Setup (once)
 
 You need Python 3.11+ and Google Chrome.
