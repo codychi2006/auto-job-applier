@@ -159,6 +159,21 @@ UNEXPECTED_PAGE = ("Needs you: the app reached a page it doesn't recognize (for 
 SUBMITTED = "Submitted: every page went on by itself and nothing was new this time, so the app pressed Submit."
 SUBMIT_UNCONFIRMED = ("The app pressed Submit, but the site didn't show that it went through. Check the tab before "
                       "trying again; the app never presses Submit twice.")
+SUBMITTED_VERIFIED = ("Submitted: every page went on by itself and nothing was new this time, so the app pressed "
+                      "Submit, then verified your email with what the site sent you.")
+VERIFY_AFTER_SUBMIT = ("The app pressed Submit, and the site now asks you to verify your email (a code or a link it "
+                       "emailed you) before the application counts. Do that in the app's browser tab. Set up Email "
+                       "codes on the Profile page and the app does this by itself.")
+NO_EMAIL_CODE_AFTER_SUBMIT = ("The app pressed Submit and the site asked for a code it emailed you, but the app "
+                              "couldn't find it in your email within 2 minutes. Type it in the app's browser tab to "
+                              "finish the application.")
+NO_EMAIL_LINK_AFTER_SUBMIT = ("The app pressed Submit and the site asked you to confirm with a link it emailed you, "
+                              "but the app couldn't find that email within 2 minutes. Open the link yourself to finish "
+                              "the application.")
+VERIFY_EMAIL_TROUBLE = ("The app pressed Submit and the site asked you to verify your email, but the app couldn't "
+                        "read your email ({}). Do that step in the app's browser tab to finish the application.")
+VERIFY_UNCONFIRMED = ("The app pressed Submit and used the code or link the site emailed you, but the site didn't "
+                      "show that it went through. Check the tab; the app doesn't try again.")
 NOT_SUBMITTED = "Not submitted by the app because this was new this time: "
 FINAL_PAGE = ("That was the last page before Submit. Check every page in the tab and press the site's Submit "
               "button yourself.")
@@ -228,6 +243,7 @@ class Slot:
     read_cut: bool = False                           # Claude couldn't read the whole page (or follow-ups kept coming)
     seen_at: dict = dfield(default_factory=dict)     # page fingerprint -> when this job first reached it (email codes)
     mail_note: str | None = None                     # why reading the emailed code / link didn't work, for the pause
+    mail_trouble: str | None = None                  # Gmail's refusal when reading it failed (password masked)
 
     def __post_init__(self):
         self.extras = _EXTRAS.setdefault(self.job_id, self.extras)  # kept across Continue / Try again
@@ -809,22 +825,48 @@ class Run:
         session = self._session()
         if not hasattr(session, "submit") or not self._trusted(slot):
             return False
+        pressed_at = time.time()  # an emailed code or link from before this press is never used
         try:
             result = session.submit(slot.job_id)
         except Exception:
             result = "unconfirmed"
         if result == "no_button":
             return False
+        note = SUBMITTED if result == "submitted" else SUBMIT_UNCONFIRMED
+        if result in ("verify_code", "verify_link"):
+            result, note = self._verify_after_submit(slot, result, pressed_at)
         with self._cond:
+            slot.note = note
             if result == "submitted":
-                slot.note, slot.submitted = SUBMITTED, True
-            else:
-                slot.note = SUBMIT_UNCONFIRMED
+                slot.submitted = True
             slot.state = "done"
             self._cond.notify_all()
         if result == "submitted":
             db.update_job(slot.job_id, status="applied", applied_at=db.now())
         return True
+
+    def _verify_after_submit(self, slot, asked, since):
+        """Submit led to "verify your email": read the code or link from Gmail and finish with it.
+        Returns (result, note): result "submitted" when the site then showed that it went through."""
+        session = self._session()
+        want = "code" if asked == "verify_code" else "link"
+        use = getattr(session, "submit_code" if want == "code" else "confirm_link", None)
+        trace.log("submit.verify", job=slot.job_id, want=want, email_setup=mailcodes.configured())
+        if use is None or not mailcodes.configured():
+            return "verify", VERIFY_AFTER_SUBMIT
+        got = self._from_email(slot, self._page_host(slot.job_id), since, want)
+        slot.mail_note = None
+        if not got:
+            if slot.mail_trouble:
+                return "verify", VERIFY_EMAIL_TROUBLE.format(slot.mail_trouble)
+            return "verify", NO_EMAIL_CODE_AFTER_SUBMIT if want == "code" else NO_EMAIL_LINK_AFTER_SUBMIT
+        try:
+            result = use(slot.job_id, got)
+        except Exception as e:
+            trace.log("submit.verify_failed", job=slot.job_id, error=type(e).__name__)
+            result = "unconfirmed"
+        trace.log("submit.verified", job=slot.job_id, want=want, result=result)
+        return (result, SUBMITTED_VERIFIED) if result == "submitted" else (result, VERIFY_UNCONFIRMED)
 
     def _pause(self, slot, msg, resume, fail=True) -> bool:
         """About to stop for C. With a CAPTCHA in the tab: wait for C to solve it, then carry on
@@ -1083,6 +1125,8 @@ class Run:
         value = found and (found.code if want == "code" else found.link)
         trace.log("mail.fetch", job=slot.job_id if slot else None, want=want, found=bool(value),
                   sender=found.sender if found else None, trouble=trouble)
+        if slot is not None:
+            slot.mail_trouble = trouble
         if not value and slot is not None:
             slot.mail_note = EMAIL_TROUBLE.format(trouble) if trouble else (
                 NO_EMAIL_CODE if want == "code" else NO_EMAIL_LINK)

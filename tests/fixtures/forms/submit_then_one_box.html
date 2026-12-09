@@ -1,0 +1,12 @@
+<html><body>
+<div id="form"><h2>Review your application</h2>
+<button type="button" id="sub" onclick="window.presses=(window.presses||0)+1; setTimeout(() => { document.getElementById('form').hidden = true; document.getElementById('code').hidden = false; }, 300)">Submit</button>
+</div>
+<div id="code" hidden>
+  <h2>Check your email</h2><p>We sent a one-time code to you. Enter the code below.</p>
+  <label for="c">Code</label><input id="c" type="text" autocomplete="one-time-code">
+  <button type="button" onclick="window.verifies=(window.verifies||0)+1; window.entered=document.getElementById('c').value; if (window.entered === '482913') { document.getElementById('code').hidden = true; document.getElementById('ok').hidden = false; }">Verify</button>
+  <button type="button">Back</button>
+</div>
+<div id="ok" hidden><h2>Your application has been submitted.</h2></div>
+</body></html>

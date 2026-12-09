@@ -1411,9 +1411,72 @@ CONFIRMED = re.compile(r"thank you for (applying|your application|your interest)
                        r"application (is )?complete|you('ve| have) applied", re.I)
 
 
+# After Submit, some sites ask you to verify your email before the application counts: Greenhouse's "security code"
+# (8 one-letter boxes), "we sent you a code", or "confirm your email by clicking the link we sent you".
+VERIFY_CODE = re.compile(r"(verification|security|confirmation|one[- ]time|access|email) code|enter (the|your) code|"
+                         r"code (was |has been |we )?sent|sent (you )?an? (\w+ )?code|passcode", re.I)
+VERIFY_LINK = re.compile(r"(verify|confirm) your (email|e-mail|application)|(click|follow|use|open) (on )?the link "
+                         r"(in|we)|activate your (account|application)|(check|open) your (email|inbox) (to|and) "
+                         r"(verify|confirm|complete|finish|activate)", re.I)
+VERIFIED = re.compile(r"(email|e-mail|account|application|address)( address)? (has been |is |was )?(successfully )?"
+                      r"(verified|confirmed|activated)|thank(s| you) for (verifying|confirming)|"
+                      r"successfully (verified|confirmed)", re.I)
+CODE_BOXES_JS = r"""
+() => {
+  // Mark the visible boxes an emailed code goes in (data-aja-code=0..n-1). Returns their maxLengths.
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const words = /code|otp|one-time|verif|passcode|pin|digit|character/i;
+  document.querySelectorAll('[data-aja-code]').forEach(e => e.removeAttribute('data-aja-code'));
+  const boxes = [...document.querySelectorAll('input')].filter(el => visible(el) && !el.disabled && !el.readOnly
+      && ['text', 'number', 'tel', 'search', ''].includes((el.getAttribute('type') || '').toLowerCase()))
+    .filter(el => {
+      const lab = [...(el.labels || [])].map(l => l.innerText).join(' ');
+      const said = [el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.autocomplete, lab].join(' ');
+      return words.test(said) || (el.maxLength > 0 && el.maxLength <= 8);
+    });
+  boxes.forEach((el, i) => el.setAttribute('data-aja-code', String(i)));
+  return boxes.map(el => el.maxLength);
+}
+"""
+CODE_BUTTON_JS = r"""
+() => {
+  // Mark the one button that sends the typed code (data-aja-verify). Returns how many could.
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  document.querySelectorAll('[data-aja-verify]').forEach(e => e.removeAttribute('data-aja-verify'));
+  const text = el => clean(el.tagName === 'INPUT' ? el.value : (el.innerText || el.getAttribute('aria-label')));
+  const all = [...document.querySelectorAll('button, [role=button], input[type=submit], input[type=button]')]
+    .filter(el => visible(el) && !el.disabled && !/resend|send (a )?new|back|cancel|change|edit|didn/i.test(text(el)));
+  const pick = re => all.filter(el => re.test(text(el)));
+  for (const re of [/verify|confirm/i, /submit|apply|finish|complete/i, /continue|next|done|send|ok/i]) {
+    const hits = pick(re);
+    if (hits.length === 1) { hits[0].setAttribute('data-aja-verify', '1'); return 1; }
+    if (hits.length > 1) return hits.length;
+  }
+  return 0;
+}
+"""
+
+
+def _body_text(page) -> str:
+    try:
+        return page.evaluate("() => document.body ? document.body.innerText : ''") or ""
+    except Exception:
+        return ""
+
+
+def _code_boxes(page) -> list:
+    try:
+        return page.evaluate(CODE_BOXES_JS) or []
+    except Exception:
+        return []
+
+
 def submit_application(page, wait_ms: int = 20000) -> str:
     """Press the page's one final Submit button once and wait for the site to confirm.
-    Returns "submitted", "unconfirmed" (pressed, no confirmation) or "no_button" (none or several: not pressed)."""
+    Returns "submitted", "unconfirmed" (pressed, no confirmation), "no_button" (none or several: not pressed), or,
+    when the site asks to verify your email before the application counts, "verify_code" (a code box is showing) or
+    "verify_link" (it says to click the link it emailed)."""
     try:
         count = page.evaluate(SUBMIT_JS)
     except Exception:
@@ -1422,9 +1485,10 @@ def submit_application(page, wait_ms: int = 20000) -> str:
         return "no_button"
     body = "() => document.body ? document.body.innerText : ''"
     try:  # "Thank you for your interest" on the form itself must not count as a confirmation
-        seen = len(CONFIRMED.findall(page.evaluate(body) or ""))
+        before = page.evaluate(body) or ""
     except Exception:
-        seen = 0
+        before = ""
+    seen, code_seen, link_seen = (len(r.findall(before)) for r in (CONFIRMED, VERIFY_CODE, VERIFY_LINK))
     try:
         page.click('[data-aja-submit="1"]', timeout=5000)
     except Exception:
@@ -1437,9 +1501,58 @@ def submit_application(page, wait_ms: int = 20000) -> str:
             text = page.evaluate(body)
         except Exception:  # navigating to the confirmation page
             continue
-        if len(CONFIRMED.findall(text or "")) > seen:
+        text = text or ""
+        if len(VERIFY_CODE.findall(text)) > code_seen and _code_boxes(page):
+            return "verify_code"
+        if len(VERIFY_LINK.findall(text)) > link_seen:
+            return "verify_link"  # "Thank you for applying. Please confirm your email ..." isn't done yet
+        if len(CONFIRMED.findall(text)) > seen:
             return "submitted"
     return "unconfirmed"
+
+
+def enter_emailed_code(page, code: str, wait_ms: int = 20000) -> str:
+    """After Submit the site asked for the code it emailed: type it into the code box (one character per box when
+    it shows one box per character), press the one button that sends it, and wait for the site to confirm.
+    Returns "submitted" or "unconfirmed" (no box or button to use: nothing pressed; or no confirmation)."""
+    sizes = _code_boxes(page)
+    code = (code or "").strip()
+    if not sizes or not code:
+        return "unconfirmed"
+    seen = len(CONFIRMED.findall(_body_text(page)))
+    try:
+        if len(sizes) == 1 or sizes[0] <= 0 or sizes[0] >= len(code):
+            page.fill('[data-aja-code="0"]', code)
+        elif len(sizes) == len(code):
+            for i, ch in enumerate(code):
+                box = page.locator(f'[data-aja-code="{i}"]')
+                box.click()
+                box.fill(ch)
+        else:
+            return "unconfirmed"
+        if page.evaluate(CODE_BUTTON_JS) != 1:
+            return "unconfirmed"
+        page.click('[data-aja-verify="1"]', timeout=5000)
+    except Exception:
+        return "unconfirmed"
+    waited = 0
+    while waited < wait_ms:
+        page.wait_for_timeout(500)
+        waited += 500
+        if len(CONFIRMED.findall(_body_text(page))) > seen:
+            return "submitted"
+    return "unconfirmed"
+
+
+def link_confirmed(tab, url: str) -> bool:
+    """Open the verification link the site emailed in tab; True when the page it opens says it worked."""
+    tab.goto(url, wait_until="domcontentloaded", timeout=45000)
+    try:
+        tab.wait_for_load_state("networkidle", timeout=10000)
+    except Exception:
+        pass  # some pages keep polling: loaded is enough
+    text = _body_text(tab)
+    return bool(VERIFIED.search(text) or CONFIRMED.search(text))
 
 
 # ---- pages the app doesn't recognize: a short summary for Claude, and a layout fingerprint to remember ----
@@ -2496,6 +2609,26 @@ class BrowserSession:
     def submit(self, job_id: int) -> str:
         """Press the final Submit once (trusted jobs only; see submit_application)."""
         return self.call(lambda ctx: submit_application(self._page(job_id)), timeout=120)
+
+    def submit_code(self, job_id: int, code: str) -> str:
+        """After Submit the site asked for the emailed code: type it and send it (see enter_emailed_code)."""
+        return self.call(lambda ctx: enter_emailed_code(self._page(job_id), code), timeout=120)
+
+    def confirm_link(self, job_id: int, url: str) -> str:
+        """After Submit the site emailed a link to confirm the application: open it in a new tab of the same browser
+        and close the tab. "submitted" when the page it opened says it worked, else "unconfirmed". The job's tab is
+        left as it is (reloading the page that Submit led to could send the application again)."""
+        if urlsplit(url or "").scheme not in ("http", "https", "file"):
+            raise ValueError("Only web links are opened.")
+
+        def go(ctx):
+            self._page(job_id)
+            tab = ctx.new_page()
+            try:
+                return "submitted" if link_confirmed(tab, url) else "unconfirmed"
+            finally:
+                tab.close()
+        return self.call(go, timeout=120)
 
     def fix_site_errors(self, job_id: int, items, fixer=None):
         """Next was refused: fix what the site flagged where a safe fix exists (see fieldfix.fix_flagged)."""

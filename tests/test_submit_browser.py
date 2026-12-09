@@ -39,3 +39,46 @@ def test_two_submit_buttons_presses_nothing(page):
 def test_thank_you_already_on_the_form_is_not_a_confirmation(page):
     page.goto((FORMS / "submit_interest.html").as_uri())
     assert filler.submit_application(page, wait_ms=1500) == "unconfirmed"
+
+
+# ---- a site that asks to verify your email after Submit (Greenhouse's security code, "confirm your email") ----
+def test_code_asked_after_submit(page):
+    page.goto((FORMS / "submit_then_code.html").as_uri())
+    assert filler.submit_application(page, wait_ms=5000) == "verify_code"
+    assert page.evaluate("window.presses") == 1
+
+
+def test_link_asked_after_submit_wins_over_thank_you(page):
+    page.goto((FORMS / "submit_then_link.html").as_uri())
+    assert filler.submit_application(page, wait_ms=5000) == "verify_link"
+
+
+def test_emailed_code_typed_into_one_box_per_character(page):
+    page.goto((FORMS / "submit_then_code.html").as_uri())
+    filler.submit_application(page, wait_ms=5000)
+    assert filler.enter_emailed_code(page, "AB12CD34", wait_ms=3000) == "submitted"
+    assert page.evaluate("window.entered") == "AB12CD34" and page.evaluate("window.verifies") == 1
+
+
+def test_emailed_code_typed_into_one_box(page):
+    page.goto((FORMS / "submit_then_one_box.html").as_uri())
+    assert filler.submit_application(page, wait_ms=5000) == "verify_code"
+    assert filler.enter_emailed_code(page, "482913", wait_ms=3000) == "submitted"
+    assert page.evaluate("window.entered") == "482913" and page.evaluate("window.verifies") == 1
+
+
+def test_emailed_code_wrong_is_unconfirmed(page):
+    page.goto((FORMS / "submit_then_one_box.html").as_uri())
+    filler.submit_application(page, wait_ms=5000)
+    assert filler.enter_emailed_code(page, "000000", wait_ms=1500) == "unconfirmed"
+
+
+def test_no_code_box_presses_nothing(page):
+    page.goto((FORMS / "submit_page.html").as_uri())
+    assert filler.enter_emailed_code(page, "482913", wait_ms=500) == "unconfirmed"
+    assert page.evaluate("window.presses || 0") == 0
+
+
+def test_link_page_says_verified(page):
+    assert filler.link_confirmed(page, (FORMS / "email_confirmed.html").as_uri()) is True
+    assert filler.link_confirmed(page, (FORMS / "email_link_expired.html").as_uri()) is False
