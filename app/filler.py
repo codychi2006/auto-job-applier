@@ -1511,15 +1511,13 @@ def submit_application(page, wait_ms: int = 20000) -> str:
     return "unconfirmed"
 
 
-def enter_emailed_code(page, code: str, wait_ms: int = 20000) -> str:
-    """After Submit the site asked for the code it emailed: type it into the code box (one character per box when
-    it shows one box per character), press the one button that sends it, and wait for the site to confirm.
-    Returns "submitted" or "unconfirmed" (no box or button to use: nothing pressed; or no confirmation)."""
+def type_code(page, code: str) -> bool:
+    """Type an emailed code into the page's code box (one character per box when it shows one box per character)
+    and press the one button that sends it. False when there was no box or button to use."""
     sizes = _code_boxes(page)
     code = (code or "").strip()
     if not sizes or not code:
-        return "unconfirmed"
-    seen = len(CONFIRMED.findall(_body_text(page)))
+        return False
     try:
         if len(sizes) == 1 or sizes[0] <= 0 or sizes[0] >= len(code):
             page.fill('[data-aja-code="0"]', code)
@@ -1529,11 +1527,37 @@ def enter_emailed_code(page, code: str, wait_ms: int = 20000) -> str:
                 box.click()
                 box.fill(ch)
         else:
-            return "unconfirmed"
+            return False
         if page.evaluate(CODE_BUTTON_JS) != 1:
-            return "unconfirmed"
+            return False
         page.click('[data-aja-verify="1"]', timeout=5000)
     except Exception:
+        return False
+    return True
+
+
+# Before the form (often right after the app made an account): "verify your email" with a code box, or a link.
+ACCOUNT_VERIFY = re.compile(VERIFY_LINK.pattern + r"|verify your (account|email address)|"
+                            r"(verification|confirmation|activation) (email|link)|check your (email|inbox)|"
+                            r"we('ve| have)? (just )?(sent|emailed) you (an? )?(email|link|message)", re.I)
+
+
+def email_step(page) -> str | None:
+    """Does the page ask to verify your email? "code" (a code box is showing), "link" (it says to use the link it
+    emailed), else None."""
+    text = _body_text(page)
+    if VERIFY_CODE.search(text) and _code_boxes(page):
+        return "code"
+    if ACCOUNT_VERIFY.search(text):
+        return "link"
+    return None
+
+
+def enter_emailed_code(page, code: str, wait_ms: int = 20000) -> str:
+    """After Submit the site asked for the code it emailed: type it (see type_code) and wait for the site to
+    confirm. Returns "submitted" or "unconfirmed" (no box or button to use: nothing pressed; or no confirmation)."""
+    seen = len(CONFIRMED.findall(_body_text(page)))
+    if not type_code(page, code):
         return "unconfirmed"
     waited = 0
     while waited < wait_ms:
@@ -2613,6 +2637,38 @@ class BrowserSession:
     def submit_code(self, job_id: int, code: str) -> str:
         """After Submit the site asked for the emailed code: type it and send it (see enter_emailed_code)."""
         return self.call(lambda ctx: enter_emailed_code(self._page(job_id), code), timeout=120)
+
+    def email_step(self, job_id: int) -> str | None:
+        """Whether the job's tab asks to verify your email: "code", "link" or None (see email_step)."""
+        return self.call(lambda ctx: email_step(self._page(job_id)), timeout=30)
+
+    def finish_email_step(self, job, code: str | None = None, link: str | None = None):
+        """Before the form, the site asked to verify your email: type the emailed code (or open the emailed link in a
+        new tab of the same browser, then reload the job's tab), then go on to the form like open_job, signing in
+        again when asked. Returns the fields there (empty when no form showed)."""
+        if link is not None and urlsplit(link).scheme not in ("http", "https", "file"):
+            raise ValueError("Only web links are opened.")
+
+        def go(ctx):
+            page = self._page(job["id"])
+            if code is not None:
+                if not type_code(page, code):
+                    return []
+                page.wait_for_timeout(2500)
+            else:
+                tab = ctx.new_page()
+                try:
+                    link_confirmed(tab, link)
+                finally:
+                    tab.close()
+                page.reload(wait_until="domcontentloaded")
+                page.wait_for_timeout(1500)
+            page, fields = self._advance(page, job, wait_ms=5000)
+            if fields and not needs_sign_in(fields):
+                fields = self._remembered(page, fields)
+                enrich_options(page, fields)
+            return fields
+        return self.call(go, timeout=300)
 
     def confirm_link(self, job_id: int, url: str) -> str:
         """After Submit the site emailed a link to confirm the application: open it in a new tab of the same browser

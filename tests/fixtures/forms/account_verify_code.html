@@ -1,0 +1,9 @@
+<html><body>
+<div id="wait"><h1>Verify your email</h1><p>We sent a verification code to your email. Enter it below to activate your account.</p>
+<label for="c">Verification code</label><input id="c" type="text" maxlength="6">
+<button type="button" onclick="window.entered=document.getElementById('c').value; if (window.entered === '482913') { document.getElementById('wait').style.display = 'none'; document.getElementById('form').style.display = ''; }">Verify</button>
+<button type="button">Resend code</button></div>
+<form id="form" style="display:none"><h1>Application</h1>
+<label for="fn">First name</label><input id="fn" type="text">
+<button type="button">Next</button></form>
+</body></html>
