@@ -1,0 +1,21 @@
+<html><body>
+<div id="form"><h2>Review your application</h2>
+<button type="button" id="sub" onclick="window.presses=(window.presses||0)+1; setTimeout(() => { document.getElementById('form').hidden = true; document.getElementById('code').hidden = false; }, 300)">Submit Application</button>
+</div>
+<div id="code" hidden>
+  <p>A verification code was sent to your email. Enter the 8-character code to confirm you're a human.</p>
+  <div id="boxes"></div>
+  <button type="button" id="again" onclick="window.verifies=(window.verifies||0)+1; const v=[...document.querySelectorAll('#boxes input')].map(i => i.value).join(''); window.entered=v; if (v === 'AB12CD34') { document.getElementById('code').hidden = true; document.getElementById('ok').hidden = false; }">Submit application</button>
+  <button type="button">Resend code</button>
+</div>
+<div id="ok" hidden><h2>Thank you for applying!</h2><p>We have received your application.</p></div>
+<script>
+const boxes = document.getElementById('boxes');
+for (let i = 0; i < 8; i++) {
+  const b = document.createElement('input');
+  b.type = 'text'; b.maxLength = 1; b.setAttribute('aria-label', 'Security code character ' + (i + 1));
+  b.addEventListener('input', () => { if (b.value && b.nextElementSibling) b.nextElementSibling.focus(); });
+  boxes.appendChild(b);
+}
+</script>
+</body></html>
