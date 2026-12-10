@@ -159,6 +159,9 @@ UNEXPECTED_PAGE = ("Needs you: the app reached a page it doesn't recognize (for 
 SUBMITTED = "Submitted: every page went on by itself and nothing was new this time, so the app pressed Submit."
 SUBMIT_UNCONFIRMED = ("The app pressed Submit, but the site didn't show that it went through. Check the tab before "
                       "trying again; the app never presses Submit twice.")
+VERIFY_ACCOUNT = ("The site asked to verify your email (a code or a link it emailed you) before the application. "
+                  "Do that in the app's browser tab, then press Continue. Set up Email codes on the Profile page and "
+                  "the app does this by itself.")
 SUBMITTED_VERIFIED = ("Submitted: every page went on by itself and nothing was new this time, so the app pressed "
                       "Submit, then verified your email with what the site sent you.")
 VERIFY_AFTER_SUBMIT = ("The app pressed Submit, and the site now asks you to verify your email (a code or a link it "
@@ -643,6 +646,7 @@ class Run:
         slot.pending_tell = dict(job).get("_tell") or ""
         claude = bool(dict(job).get("_claude"))
         trace.log("open", job=slot.job_id, cont=bool(dict(job).get("_continue")), claude=claude)
+        opened_at = time.time()  # a code or link the site emails while the app opens it (making an account) is newer
         try:
             opener = self._session().open_job
             if self._resume_path() and _takes(opener, "prefer_autofill"):  # Workday: let the resume fill the form
@@ -660,6 +664,12 @@ class Run:
                 self._cond.notify_all()
             db.update_job(slot.job_id, apply_mode="manual")
             return
+        if not filler.looks_like_application(fields) and not filler.needs_sign_in(fields):
+            got = self._email_step(slot, job, opened_at)
+            if isinstance(got, str):
+                return self._pause(slot, got, "open")
+            if got is not None:
+                fields = got
         if not fields:
             if self._site_blocked(slot.job_id):
                 db.update_job(slot.job_id, apply_mode="manual")
@@ -681,6 +691,37 @@ class Run:
         if filler.is_gate(fields):  # e.g. a sign-in choice page with a privacy box: not questions
             return self._after(slot, *self._resolve(slot.job_id, "unknown", []), resume="open", new_page=False)
         self._plan(slot, fields)
+
+    def _email_step(self, slot, job, since):
+        """Before the form (often right after the app made an account) the site asks to verify your email: read the
+        code or link from Gmail and use it. Returns the fields that then show, None when the page asks nothing of
+        the kind, or the message for C when the app can't do it."""
+        session = self._session()
+        check, finish = getattr(session, "email_step", None), getattr(session, "finish_email_step", None)
+        if check is None or finish is None:
+            return None
+        try:
+            step = check(slot.job_id)
+        except Exception:
+            return None
+        host = self._page_host(slot.job_id)
+        # "check your email" alone is only trusted on a site where the app made an account; a code box is specific
+        if step not in ("code", "link") or (step == "link" and not (host and filler.has_account(host))):
+            return None
+        trace.log("open.email_step", job=slot.job_id, want=step, email_setup=mailcodes.configured())
+        if not mailcodes.configured():
+            return VERIFY_ACCOUNT
+        got = self._from_email(slot, host, since, step)
+        note, slot.mail_note = slot.mail_note, None
+        if not got:
+            return note or VERIFY_ACCOUNT
+        try:
+            fields = finish(job, code=got) if step == "code" else finish(job, link=got)
+        except Exception as e:
+            trace.log("open.email_step_failed", job=slot.job_id, error=type(e).__name__)
+            return VERIFY_ACCOUNT
+        trace.log("open.email_step_done", job=slot.job_id, want=step, fields=trace.fields(fields or []))
+        return fields if fields else VERIFY_ACCOUNT
 
     def _site_blocked(self, job_id) -> bool:
         """Did the site show the app's browser an "Access Denied" page instead of the job?"""
