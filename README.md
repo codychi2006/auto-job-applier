@@ -9,7 +9,7 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
 - **Finds jobs** from:
   - companies' own career pages (Greenhouse, Lever, Ashby, Workable and SmartRecruiters boards are detected automatically; other pages are read for posted jobs)
   - Simplify's internship and new-grad lists
-  - Remotive, Arbeitnow, The Muse and RemoteOK
+  - Remotive, Arbeitnow and RemoteOK (The Muse was dropped: it shut its public jobs API in November 2026)
   - any link you paste
 - **Filters by season and role.** Every job gets a season (for example Winter 2027), a role (Software, AI/ML/Data, Hardware, Product, Quant, Other) and a type (Internship, Co-op, Full-time).
   - Simplify jobs use Simplify's own tags. Other jobs are read from the title.

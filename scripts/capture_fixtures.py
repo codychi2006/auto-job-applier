@@ -15,7 +15,6 @@ SOURCES = {
     "smartrecruiters.json": ("https://api.smartrecruiters.com/v1/companies/Visa/postings", "content"),
     "remotive.json": ("https://remotive.com/api/remote-jobs?limit=2", "jobs"),
     "arbeitnow.json": ("https://www.arbeitnow.com/api/job-board-api", "data"),
-    "themuse.json": ("https://www.themuse.com/api/public/jobs?page=0", "results"),
 }
 
 

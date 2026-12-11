@@ -38,15 +38,6 @@ def _arbeitnow(c):
             for j in data.get("data", [])]
 
 
-def _themuse(c):
-    data = c.get_json("https://www.themuse.com/api/public/jobs?page=0")
-    return [make_job(source="themuse", external_id=j["id"], title=j["name"], company=(j.get("company") or {}).get("name", ""),
-                     location="; ".join(l["name"] for l in j.get("locations") or []),
-                     url=(j.get("refs") or {}).get("landing_page", ""), description=html_to_text(j.get("contents", "")),
-                     posted_at=(j.get("publication_date") or "")[:10])
-            for j in data.get("results", [])]
-
-
 def _remoteok(c):
     data = c.get_json("https://remoteok.com/api")
     return [make_job(source="remoteok", external_id=j["id"], title=j["position"], company=j.get("company", ""),
@@ -55,7 +46,9 @@ def _remoteok(c):
             for j in data if isinstance(j, dict) and "position" in j]
 
 
-FETCHERS = {"remotive": _remotive, "arbeitnow": _arbeitnow, "themuse": _themuse, "remoteok": _remoteok}
+# The Muse was dropped in Dec 2026: it shut its public jobs API on 2026-11-09 (the URL now answers an
+# HTML 404 page, or a Cloudflare 403), so every Update failed on it.
+FETCHERS = {"remotive": _remotive, "arbeitnow": _arbeitnow, "remoteok": _remoteok}
 
 
 def fetch_all(c: PoliteClient) -> dict:
