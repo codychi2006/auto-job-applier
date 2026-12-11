@@ -1,0 +1,38 @@
+<html><body><form>
+<!-- Boxes another element sits on top of, so a plain click lands on that element (trace6: Greenhouse dropdowns and
+     Workday date sections timed out on "Page.click"). Workday draws an aria-hidden "dateSectionMonth-display" box
+     with the same spot as its date input. -->
+<div class="field"><label for="src">How did you hear about us?*</label>
+  <div style="position:relative;width:300px;height:30px">
+    <input id="src" role="combobox" aria-autocomplete="list" aria-expanded="false" style="width:300px;height:30px">
+    <div class="cover" style="position:absolute;inset:0;z-index:2;background:transparent">Select...</div>
+  </div>
+  <div id="src-menu" role="listbox" style="display:none;position:relative;z-index:3"></div>
+  <div id="src-picked"></div>
+</div>
+<div class="field"><label for="ey">End date year</label><input type="number" id="ey"></div>
+<div data-automation-id="formField-startDate"><fieldset><legend><label>From*</label></legend>
+  <div data-automation-id="dateInputWrapper" role="group">
+    <div style="position:relative;display:inline-block;width:60px;height:30px">
+      <div aria-hidden="true" data-automation-id="dateSectionMonth-display" style="position:absolute;inset:0;z-index:1;background:white">MM</div>
+      <input role="spinbutton" aria-label="Month" data-automation-id="dateSectionMonth-input" id="sm" style="width:60px;height:30px">
+    </div>
+    <div style="position:relative;display:inline-block;width:80px;height:30px">
+      <div aria-hidden="true" data-automation-id="dateSectionYear-display" style="position:absolute;inset:0;z-index:1;background:white">YYYY</div>
+      <input role="spinbutton" aria-label="Year" data-automation-id="dateSectionYear-input" id="sy" style="width:80px;height:30px">
+    </div>
+  </div></fieldset></div>
+</form>
+<script>
+const src = document.getElementById('src'), menu = document.getElementById('src-menu');
+const open = () => {
+  menu.innerHTML = ['LinkedIn', 'Job Board', 'Other'].map(t => `<div role="option" style="height:24px">${t}</div>`).join('');
+  menu.style.display = 'block'; src.setAttribute('aria-expanded', 'true');
+  menu.querySelectorAll('[role=option]').forEach(o => o.addEventListener('click', () => {
+    document.getElementById('src-picked').textContent = o.textContent; menu.style.display = 'none'; menu.innerHTML = '';
+    src.setAttribute('aria-expanded', 'false');
+  }));
+};
+src.addEventListener('mousedown', open);
+src.addEventListener('keydown', e => { if (e.key === 'ArrowDown') open(); if (e.key === 'Escape') { menu.style.display = 'none'; menu.innerHTML = ''; } });
+</script></body></html>

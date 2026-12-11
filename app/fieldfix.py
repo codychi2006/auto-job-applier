@@ -39,6 +39,10 @@ def stuck(field_type: str, intended: str, current) -> bool | None:
     current = current or ""
     if field_type == "checkbox":
         return (current == "Yes") == ((intended or "").strip().lower() in YES)
+    if field_type == "number" and is_date_answer(intended):  # a number box holds only the date's year ("End date year")
+        from .filler import parse_date
+        year = parse_date(intended)[2]
+        return bool(year) and current.strip() == str(year)
     if field_type in DATES or (field_type in TEXTLIKE and is_date_answer(intended)):
         return _same_date(intended, current)
     if field_type == "tel":

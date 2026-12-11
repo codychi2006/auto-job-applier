@@ -355,12 +355,40 @@ OPTIONS_JS = r"""
 SEP = " > "
 
 
+_BLOCKED = re.compile(r"intercepts pointer events|not visible|not stable|not enabled|not editable|detached|"
+                      r"outside of the viewport", re.I)
+
+
+def _reason(e) -> str:
+    """What Playwright was waiting on when a click timed out ("<div ...> intercepts pointer events"), for the log."""
+    lines = [x.strip() for x in str(e).splitlines() if x.strip()]
+    hits = [x for x in lines if _BLOCKED.search(x)]
+    return (hits[-1] if hits else (lines[0] if lines else ""))[:300]
+
+
+def _press(page, selector: str, open_list: bool = False) -> None:
+    """Click a box the way a person does. When something else sits on top of it (Workday draws an aria-hidden
+    "dateSection...-display" box over each date section; a site's cover over its dropdown), Playwright waits for the
+    box to take the click and times out: the box is focused instead, and a dropdown is opened from the keyboard
+    (Down in a search box, Enter on a button). What was in the way is logged as click.blocked."""
+    try:
+        page.click(selector, timeout=3000)
+        return
+    except Exception as e:
+        if type(e).__name__ != "TimeoutError":
+            raise
+        _trace("click.blocked", selector=selector, why=_reason(e))
+    page.focus(selector, timeout=3000)
+    if open_list:
+        page.keyboard.press("ArrowDown" if page.eval_on_selector(selector, "e => e.tagName") == "INPUT" else "Enter")
+
+
 def _open_dropdown(page, f: Field) -> list[dict]:
-    page.click(f.selector, timeout=3000)
+    _press(page, f.selector, open_list=True)
     page.wait_for_timeout(500)
     opts = page.evaluate(OPTIONS_JS)
     if not opts and f.field_type == "listbox":  # it was still open (Escape doesn't close BambooHR's): that click shut it
-        page.click(f.selector, timeout=3000)
+        _press(page, f.selector, open_list=True)
         page.wait_for_timeout(500)
         opts = page.evaluate(OPTIONS_JS)
     return opts
@@ -827,7 +855,7 @@ def parse_date(text: str, order: str = "MDY") -> tuple[int | None, int | None, i
 
 def type_into(page, selector: str, text: str) -> None:
     """Type into a box the way a person does (Workday's date sections throw away pasted values); fill as a fallback."""
-    page.click(selector, timeout=3000)
+    _press(page, selector)
     page.keyboard.press("ControlOrMeta+A")
     page.keyboard.type(text, delay=30)
     if page.input_value(selector, timeout=2000).lstrip("0") != text.lstrip("0"):
@@ -2147,6 +2175,8 @@ def _set(page, f: Field, value: str) -> None:
             page.set_checked(f.selector, want, timeout=2000)
         except Exception:  # styled checkbox hidden behind its label
             page.eval_on_selector(f.selector, "(e, want) => { if (e.checked !== want) e.click(); }", want)
+    elif f.field_type == "number" and fieldfix.is_date_answer(value):  # "December 2027" in "End date year": its year
+        page.fill(f.selector, str(parse_date(value)[2]), timeout=5000)
     else:
         page.fill(f.selector, value, timeout=5000)  # a box that's gone fails in seconds, not half a minute
 
@@ -2264,7 +2294,7 @@ def clear_values(page, fields: list) -> None:
         if f.field_type == "date_parts":  # each section, by key (Workday throws away a pasted "")
             for i, _ in enumerate(page.evaluate(DATE_PARTS_JS, f.selector)):
                 try:
-                    page.click(f'[data-aja-dp="{i}"]', timeout=3000)
+                    _press(page, f'[data-aja-dp="{i}"]')
                     page.keyboard.press("ControlOrMeta+A")
                     page.keyboard.press("Backspace")
                 except Exception:
