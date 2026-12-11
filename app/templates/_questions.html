@@ -1,7 +1,13 @@
-{# One form's open items. Needs: jid, plan, prefilled, cover #}
+{# One form's open items. Needs: jid, plan, prefilled, cover, cover_drafting #}
 <p><small>Filled from your profile: {{ plan.known_fields|map(attribute='label')|join(', ') or 'nothing' }}.
 Resume upload: {{ 'yes' if plan.resume_selector else 'no file field found' }}.</small></p>
-{% if plan.cover_selector %}<label><input type="checkbox" name="cover_{{jid}}" {{ 'checked' if cover }}> Attach cover letter{% if not cover %} (write one first on the job page){% endif %}</label>{% endif %}
+{% if plan.cover_selector %}<div class="q writing"><label for="cover_text_{{jid}}"><b>Cover letter</b>{% if plan.cover_required %} <span class="req">*</span>{% endif %}
+ <small>The site has a cover letter upload. What's here is turned into a PDF and attached when you press Save and fill. Leave it empty to attach nothing.</small></label>
+ <textarea id="cover_text_{{jid}}" name="cover_text_{{jid}}" rows="14">{{ cover.text if cover else '' }}</textarea>
+ {% if not cover and cover_drafting %}<small id="cover_wait_{{jid}}">Claude is drafting your cover letter. It appears here when it's ready.</small>{% endif %}
+ <div class="row"><button type="button" onclick='draftCover("{{jid}}")'>Draft with Claude</button>
+ <button type="button" onclick='gradeIt("{{jid}}", "cover_text_{{jid}}", "Cover letter", "g_cover_{{jid}}")'>Grade it</button></div>
+ <div id="g_cover_{{jid}}"></div></div>{% endif %}
 {% macro question(q, i) %}{% set key = jid ~ '_' ~ i %}{% set lk = q.lookup %}
 <div class="q {{ lk.kind }}">
  <label><b>{{ q.text }}</b>{% if q.field.required %} <span class="req">*</span>{% endif %}
@@ -16,7 +22,9 @@ Resume upload: {{ 'yes' if plan.resume_selector else 'no file field found' }}.</
    {% if lk.answer %}<small>You wrote this before. Is it still good for this job?</small>{% endif %}
    <textarea id="a_{{key}}" name="a_{{key}}" rows="6">{{ lk.answer or '' }}</textarea>
    <input type="hidden" id="d_{{key}}" name="drafted_{{key}}" value="">
-   <button type="button" onclick='draftIt("{{jid}}", "{{key}}", {{ q.text|tojson }})'>Draft with Claude</button>
+   <div class="row"><button type="button" onclick='draftIt("{{jid}}", "{{key}}", {{ q.text|tojson }})'>Draft with Claude</button>
+   <button type="button" onclick='gradeIt("{{jid}}", "a_{{key}}", {{ q.text|tojson }}, "g_{{key}}")'>Grade it</button></div>
+   <div id="g_{{key}}"></div>
  {% elif q.field.field_type == 'checkbox_group' %}{% set picked = (lk.answer or '').split('; ') %}
    <small>Tick all that apply.</small>
    {% for o in q.field.options %}<label class="pick"><input type="checkbox" name="a_{{key}}" value="{{ o }}" {{ 'checked' if o in picked }}> {{ o }}</label>{% endfor %}
@@ -46,7 +54,14 @@ Resume upload: {{ 'yes' if plan.resume_selector else 'no file field found' }}.</
 {% if n_opt %}<details class="optional" {{ 'open' if not n_req }}><summary><b>Optional</b> ({{ n_opt }}): the site doesn't require these. Leave any blank and it stays empty.</summary>
 {% for i in range(plan.questions|length) %}{% if not plan.questions[i].field.required and not plan.questions[i].not_question %}{{ question(plan.questions[i], i) }}{% endif %}{% endfor %}</details>{% endif %}
 {% if skipped %}<p><small>Skipped, not questions: {% for q in skipped %}“{{ q.field.label if q.field.labelled else (q.field.context or q.field.label) }}”{{ ', ' if not loop.last }}{% endfor %}. If one of these does need an answer, fill it in the tab.</small></p>{% endif %}
+{% include "_grade.html" %}
 <script>
+async function draftCover(jid){ const r=await fetch(`/jobs/${jid}/cover-letter/draft`,{method:'POST'}); const j=await r.json();
+ if(j.text) document.getElementById('cover_text_'+jid).value=j.text; else alert(j.error||'Draft failed'); }
+{% if plan.cover_selector and not cover and cover_drafting %}(function waitCover(){ setTimeout(async()=>{ try{
+ const j=await (await fetch('/jobs/{{jid}}/cover-letter/text')).json(); const box=document.getElementById('cover_text_{{jid}}');
+ if(j.text){ if(!box.value.trim()) box.value=j.text; document.getElementById('cover_wait_{{jid}}').remove(); } else if(j.drafting) waitCover();
+ else document.getElementById('cover_wait_{{jid}}').textContent="Claude couldn't draft one. Press Draft with Claude or write your own."; }catch(e){ waitCover(); } }, 2000); })();{% endif %}
 function useClaude(key, v){ const els=document.getElementsByName('a_'+key);
  for (const e of els){ if (e.type==='radio' || e.type==='checkbox') e.checked = (e.value===v); else e.value=v; } }
 async function draftIt(jid, key, q){ const b=new FormData(); b.append('question', q);

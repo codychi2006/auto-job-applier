@@ -4,7 +4,7 @@ import threading
 
 from . import db, resumeskills
 from .ai_models import (PageRead, BatchScores, ConnectionCheck, ResumeSummary, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
-                        QuestionMatch, ResumeFeedback, AiTone, ChoicePick, FieldMeaning, PageVerdict, PageSteps,
+                        QuestionMatch, ResumeFeedback, AiTone, AnswerGrade, ChoicePick, FieldMeaning, PageVerdict, PageSteps,
                         FieldFix)
 from .config import MODEL
 
@@ -324,6 +324,24 @@ def ai_tone(resume_text: str, client=None) -> AiTone:
 
 
 # ---- experience library extraction ----
+# ---- grading a written answer or cover letter ----
+GRADE_INSTRUCTIONS = (
+    "Grade a candidate's written answer to a job-application question (or their cover letter) the way a busy "
+    "recruiter for this job would. grade: A (specific, answers the question, sounds like a person, ready to send), "
+    "B (good, one thing to fix), C (generic or partly off the question), D (vague, wrong length or tone), F (does "
+    "not answer it, or wrong company / role). works: one line on what already works. fixes: up to 3 specific changes, "
+    "most important first, each naming what to change (never just 'be more specific'). flags: lines that sound "
+    "generic or AI-written (buzzword stacks, vague claims, 'I am passionate about', repeated sentence shapes), "
+    "quoted exactly, with the tell and a rewrite that keeps the same facts; an empty list is fine. Detection of AI "
+    "writing is unreliable: judge tone, never claim certainty. " + HONESTY)
+
+
+def grade_answer(question: str, answer: str, job, client=None) -> AnswerGrade:
+    user = f"Question: {question}\n\nAnswer:\n{answer}\n\nJob:\n{_job_text(job)}"
+    out = _call(AnswerGrade, GRADE_INSTRUCTIONS, user, client=client)
+    return out.model_copy(update={"fixes": out.fixes[:3]})
+
+
 def extract_library(resume_text: str, client=None) -> ExtractedLibrary:
     instr = ("Split this resume into separate experience entries (each job, project, education entry, leadership role; "
              "group skills into one 'skill' entry). Copy bullets verbatim. For education entries also give degree "

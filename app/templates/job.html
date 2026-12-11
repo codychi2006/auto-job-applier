@@ -14,7 +14,9 @@
 </div>
 {% if feedback %}{% set fb = feedback %}{% include "_feedback.html" %}{% endif %}
 {% if cover %}<h3>Cover letter</h3><form method="post" action="/jobs/{{job.id}}/cover-letter/edit" class="stack">
-<textarea name="text" rows="14">{{ cover.text }}</textarea><button>Save edits</button></form>{% endif %}
+<textarea id="cover_text" name="text" rows="14">{{ cover.text }}</textarea>
+<div class="row"><button>Save edits</button><button type="button" onclick='gradeIt("{{job.id}}", "cover_text", "Cover letter", "g_cover")'>Grade it</button></div></form>
+<div id="g_cover"></div>{% include "_grade.html" %}{% endif %}
 <h3>Notes</h3><form method="post" action="/jobs/{{job.id}}/notes" class="stack"><textarea name="notes" rows="3">{{ job.notes or '' }}</textarea><button>Save</button></form>
 <h3>Description</h3><pre class="desc">{{ job.description }}</pre>
 {% endblock %}

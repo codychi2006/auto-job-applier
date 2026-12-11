@@ -127,3 +127,130 @@ def test_optional_cover_auto_continue_attaches_saved_letter(tmp_db):
     cover = fake.filled[0][2]
     assert cover is not None and cover.name == "Ada Lo Cover Letter.pdf"
     assert "I build things" in _text(cover)
+
+
+# ---- review form: the box, the draft endpoint, Save and fill ----
+from fastapi.testclient import TestClient
+
+from tests.conftest import make_job
+
+
+class WebSession(FakeSession):
+    def fill_job(self, job_id, plan, values, resume_path, cover=None, drafted=None):
+        self.filled.append((job_id, dict(values), cover))
+
+
+@pytest.fixture
+def web(tmp_db, monkeypatch):
+    from app import filler, main
+    monkeypatch.setattr(main, "_lookup", lambda l, t: answers.lookup(l, t, matcher=lambda a, b: None,
+                                                                     classifier=answers.rule_kind), raising=False)
+    tmp_db.upsert_job(make_job())
+    jid = tmp_db.list_jobs()[0]["id"]
+    tmp_db.save_profile({"first_name": "Ada", "last_name": "Lo"})
+    fake = WebSession(fields=[Field("#w", "Why do you want to work here?", "textarea", required=True), COVER])
+    monkeypatch.setattr(filler, "session", lambda: fake)
+    c = TestClient(main.app)
+    return c, jid, fake
+
+
+def _ready(c, jid):
+    import time
+    for _ in range(100):
+        r = c.get(f"/review/{jid}")
+        if "Save and fill" in r.text:
+            return r
+        time.sleep(0.03)
+    raise AssertionError(r.text[:400])
+
+
+def test_review_form_shows_cover_box_prefilled(web, tmp_db):
+    c, jid, fake = web
+    tmp_db.save_feedback("cover_letter", {"text": "Dear Acme team, hello."}, job_id=jid)
+    c.post(f"/jobs/{jid}/prepare")
+    r = _ready(c, jid)
+    assert f'name="cover_text_{jid}"' in r.text and "Dear Acme team, hello." in r.text
+
+
+def test_save_with_cover_text_saves_and_attaches_pdf(web, tmp_db):
+    c, jid, fake = web
+    c.post(f"/jobs/{jid}/prepare")
+    _ready(c, jid)
+    c.post(f"/review/{jid}", data={f"a_{jid}_0": "Rockets.", f"cover_text_{jid}": "Dear team, my own letter."})
+    assert tmp_db.latest_feedback("cover_letter", jid)["text"] == "Dear team, my own letter."
+    cover = fake.filled[-1][2]
+    assert cover is not None and cover.suffix == ".pdf" and "my own letter" in _text(cover)
+
+
+def test_save_with_empty_cover_attaches_nothing(web, tmp_db):
+    c, jid, fake = web
+    c.post(f"/jobs/{jid}/prepare")
+    _ready(c, jid)
+    c.post(f"/review/{jid}", data={f"a_{jid}_0": "Rockets.", f"cover_text_{jid}": "  "})
+    assert fake.filled[-1][2] is None
+
+
+def test_cover_draft_endpoint_returns_text(web, tmp_db, monkeypatch):
+    from app import ai
+    c, jid, _ = web
+    tmp_db.add_resume("r.txt", "r", "Built a Flask app.")
+    monkeypatch.setattr(ai, "cover_letter", lambda *a, **k: CoverLetter(text="Dear Acme, drafted."))
+    j = c.post(f"/jobs/{jid}/cover-letter/draft").json()
+    assert j["text"] == "Dear Acme, drafted."
+
+
+def test_cover_text_endpoint_reports_saved_letter(web, tmp_db):
+    c, jid, _ = web
+    assert c.get(f"/jobs/{jid}/cover-letter/text").json() == {"text": "", "drafting": False}
+    tmp_db.save_feedback("cover_letter", {"text": "Saved."}, job_id=jid)
+    assert c.get(f"/jobs/{jid}/cover-letter/text").json()["text"] == "Saved."
+
+
+# ---- grading written answers ----
+from app import ai
+from app.ai_models import AnswerGrade, ToneFlag
+from tests.fakeai import FakeClient
+
+
+def _grade(**kw):
+    base = dict(grade="B", works="Specific project.", fixes=["a", "b", "c", "d"],
+                flags=[ToneFlag(line="I am passionate.", tell="Generic claim", rewrite="I built X.")])
+    base.update(kw)
+    return AnswerGrade(**base)
+
+
+def test_grade_answer_sends_question_answer_and_honesty(tmp_db):
+    fake = FakeClient(default=_grade())
+    out = ai.grade_answer("Why us?", "I am passionate.", make_job(), client=fake)
+    assert out.grade == "B" and len(out.fixes) == 3
+    kw = fake.calls[0]
+    text = " ".join(b["text"] for b in kw["system"]) + str(kw["messages"])
+    assert "Why us?" in text and "I am passionate." in text and ai.HONESTY in text
+    assert kw["output_format"].__name__ == "AnswerGrade"
+
+
+def test_grade_endpoint_json(web, monkeypatch):
+    c, jid, _ = web
+    seen = {}
+
+    def fake(q, a, job, client=None):
+        seen.update(q=q, a=a)
+        return _grade(fixes=["Name the project."])
+    monkeypatch.setattr(ai, "grade_answer", fake)
+    j = c.post(f"/jobs/{jid}/grade", data={"question": "Why us?", "text": "Because."}).json()
+    assert j["grade"] == "B" and j["fixes"] == ["Name the project."] and seen == {"q": "Why us?", "a": "Because."}
+
+
+def test_grade_endpoint_empty_text_400(web):
+    c, jid, _ = web
+    r = c.post(f"/jobs/{jid}/grade", data={"question": "Why us?", "text": "  "})
+    assert r.status_code == 400 and "error" in r.json()
+
+
+def test_review_form_and_job_page_have_grade_buttons(web, tmp_db):
+    c, jid, _ = web
+    tmp_db.save_feedback("cover_letter", {"text": "Dear Acme team."}, job_id=jid)
+    c.post(f"/jobs/{jid}/prepare")
+    r = _ready(c, jid)
+    assert r.text.count("Grade it") >= 2  # the writing answer and the cover letter
+    assert "Grade it" in c.get(f"/jobs/{jid}").text
