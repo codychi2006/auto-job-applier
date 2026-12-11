@@ -36,3 +36,14 @@ def write_pdf(text: str, path: Path) -> Path:
             pdf.ln(5.5)
     pdf.output(str(path))
     return path
+
+
+def for_job(job_id: int, text: str | None = None, profile: dict | None = None) -> Path | None:
+    """The job's cover letter as a PDF to upload: the given text, else the latest saved one. None when empty."""
+    from . import db
+    from .config import upload_dir
+    if text is None:
+        text = (db.latest_feedback("cover_letter", job_id) or {}).get("text") or ""
+    if not text.strip():
+        return None
+    return write_pdf(text, upload_dir() / "cover_letters" / str(job_id) / file_name(profile if profile is not None else db.get_profile()))
