@@ -2669,6 +2669,43 @@ class BrowserSession:
                 old.close()
         return page, fields
 
+    def signed_out(self, job_id: int) -> bool:
+        """Does the job's tab show a sign-in form (a password box) instead of the application? Sites sign you out
+        after a while without activity, and the next click or Save lands on their sign-in page."""
+        def go(ctx):
+            page = self._page(job_id)
+            for _ in range(3):
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=10000)
+                    return needs_sign_in(scan_form_anywhere(page))
+                except Exception:  # still navigating
+                    page.wait_for_timeout(1500)
+            return False
+        return self.call(go, timeout=60)
+
+    def sign_back_in(self, job) -> list:
+        """Signed out: sign in again on the job's tab with the account the app knows for the site (never a new
+        one), and get back to the application (clicking Apply again if the site went back to the posting). Returns
+        the fields that then show (a password box among them: signing in didn't work)."""
+        def go(ctx):
+            page = self._page(job["id"])
+            page, fields = reach_form(page, wait_ms=5000)
+            if needs_sign_in(fields):
+                email, pws = account_email(), known_passwords(site_host(page.url))
+                if not (email and pws):
+                    return fields
+                page, fields = sign_in(page, email, pws, None)
+            old = self._pages.get(job["id"])
+            if old is not page:
+                self._pages[job["id"]] = page
+                if old is not None and not old.is_closed():
+                    old.close()
+            if fields and not needs_sign_in(fields):
+                fields = self._remembered(page, fields)
+                enrich_options(page, fields)
+            return fields
+        return self.call(go, timeout=300)
+
     def fill_job(self, job_id: int, plan: FillPlan, answers: dict, resume_path, cover_letter_path=None,
                  drafted=None, sections=None):
         """Returns problems, or (problems, SectionReport) when sections=(education, work) is given."""

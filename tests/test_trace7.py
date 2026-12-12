@@ -70,6 +70,7 @@ def test_react_select_v5_multi_pick_reads_as_kept(session):
 # ---- the last page waits for C's Submit: the app watches the tab and marks Applied only once the site confirms ----
 from app import runner  # noqa: E402
 from tests.test_runner import make_run, seed, states, wait_for  # noqa: E402
+from app.filler import Field  # noqa: E402
 from tests.test_submit_trusted import NAME, Submitting  # noqa: E402
 
 
@@ -137,3 +138,122 @@ def test_tab_is_seen_submitted_only_after_the_site_confirms(session):
     assert session.submit_state(1, before) == "waiting"
     _call(session, lambda p: (p.fill("#race", "Asian"), p.click("button")))
     assert session.submit_state(1, before) == "submitted"
+
+
+# ---- signed out while the page waited for Review (Northrop Grumman on Workday): sign back in, carry on ----
+from tests.test_runner import COLOR  # noqa: E402
+
+PW = Field("#pw", "Password", "password", required=True)
+EMAIL = Field("#em", "Email Address", "text", required=True)
+
+
+class SignsOut(Submitting):
+    """The tab signs out while the page waits; sign_back_in brings back `back` (None: the sign-in didn't work)."""
+    def __init__(self, steps, back, out_at="save", **kw):
+        super().__init__(steps, **kw)
+        self.back, self.out, self.out_at, self.signins = back, False, out_at, 0
+
+    def signed_out(self, job_id):
+        return self.out
+
+    def sign_back_in(self, job):
+        self.signins += 1
+        if self.back is None:
+            return [EMAIL, PW]
+        self.out = False
+        self.tab[job["id"]] = {}  # the site threw away what was typed
+        return list(self.back)
+
+    def fill_job(self, job_id, plan, values, resume_path, cover=None, drafted=None):
+        if self.out_at == "fill" and not self.signins:
+            self.out = True
+            return ["Couldn't pick “x” for “y” (Error: Page.evaluate: Execution context was destroyed)"]
+        return super().fill_job(job_id, plan, values, resume_path, cover, drafted)
+
+
+def _ready(tmp_db, fake, pages=None):
+    ids = seed(tmp_db, 1)
+    run = make_run(tmp_db, ids, 1, fake)
+    wait_for(lambda: states(run).get(ids[0]) == "ready")
+    return ids[0], run
+
+
+def test_signed_out_before_save_signs_back_in_and_saves_the_same_page(tmp_db, monkeypatch):
+    monkeypatch.setattr(filler, "account_email", lambda: "me@x.com")
+    fake = SignsOut([("final", [])], back=[COLOR], fields=[COLOR])
+    jid, run = _ready(tmp_db, fake)
+    fake.out = True  # C was away a while: the site signed them out
+    run.save_review(jid, {f"a_{jid}_0": "blue"})
+    wait_for(lambda: states(run).get(jid) == "done")
+    assert fake.signins == 1
+    assert any(v.get("#c") == "blue" for _, v, _ in fake.filled)
+    assert run.slot(jid).told == runner.SIGNED_BACK_IN
+
+
+def test_signed_out_during_save_signs_back_in_and_tries_once_more(tmp_db, monkeypatch):
+    monkeypatch.setattr(filler, "account_email", lambda: "me@x.com")
+    fake = SignsOut([("final", [])], back=[COLOR], out_at="fill", fields=[COLOR])
+    jid, run = _ready(tmp_db, fake)
+    run.save_review(jid, {f"a_{jid}_0": "blue"})
+    wait_for(lambda: states(run).get(jid) == "done")
+    assert fake.signins == 1 and any(v.get("#c") == "blue" for _, v, _ in fake.filled)
+
+
+def test_sign_in_that_does_not_work_asks_you(tmp_db, monkeypatch):
+    monkeypatch.setattr(filler, "account_email", lambda: "me@x.com")
+    fake = SignsOut([("final", [])], back=None, fields=[COLOR])
+    jid, run = _ready(tmp_db, fake)
+    fake.out = True
+    run.save_review(jid, {f"a_{jid}_0": "blue"})
+    wait_for(lambda: states(run).get(jid) == "error")
+    assert run.slot(jid).error == runner.SIGNED_OUT and fake.filled == []
+
+
+def test_signed_back_in_on_another_step_prepares_that_step(tmp_db, monkeypatch):
+    monkeypatch.setattr(filler, "account_email", lambda: "me@x.com")
+    other = Field("#notice", "Notice period", "text", required=True)
+    fake = SignsOut([("final", [])], back=[other], fields=[COLOR])
+    jid, run = _ready(tmp_db, fake)
+    fake.out = True
+    run.save_review(jid, {f"a_{jid}_0": "blue"})
+    wait_for(lambda: states(run).get(jid) == "ready" and run.slot(jid).plan.questions[0].field.label == "Notice period")
+    assert run.slot(jid).told == runner.SIGNED_BACK_IN_ELSEWHERE
+
+
+def test_next_that_lands_on_sign_in_signs_back_in(tmp_db, monkeypatch):
+    """A Next pressed after a long wait shows the site's sign-in page: sign in with the saved password, go on."""
+    monkeypatch.setattr(filler, "account_email", lambda: "me@x.com")
+    monkeypatch.setattr(filler, "known_passwords", lambda host: ["pw"])
+    notice = Field("#notice", "Notice period", "text", required=True)
+
+    class NextSignsOut(Submitting):
+        acted = []
+
+        def act_on_page(self, job_id, action, button=None, fills=(), on_create=None):
+            self.acted.append(action)
+            return "next", [notice]
+    fake = NextSignsOut([("next", [EMAIL, PW]), ("final", [])], fields=[COLOR])
+    jid, run = _ready(tmp_db, fake)
+    run.save_review(jid, {f"a_{jid}_0": "blue"})
+    wait_for(lambda: states(run).get(jid) == "ready" and run.slot(jid).plan.questions[0].field.label == "Notice period")
+    assert fake.acted == ["sign_in"]
+
+
+def test_tab_signed_out_is_signed_back_in_with_the_saved_password(session, monkeypatch):
+    monkeypatch.setattr(filler, "account_email", lambda: "me@x.com")
+    monkeypatch.setattr(filler, "known_passwords", lambda host: ["old", "pw123"])
+    job = {"id": 1, "url": (FORMS / "signout_form.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
+    assert [f.label for f in session.open_job(job)] == ["First Name", "City"]
+    assert session.signed_out(1) is False
+    _call(session, lambda p: p.goto((FORMS / "signout_signin.html").as_uri()))  # the site signed C out
+    assert session.signed_out(1) is True
+    fields = session.sign_back_in(job)
+    assert [f.label for f in fields] == ["First Name", "City"] and session.signed_out(1) is False
+
+
+def test_sign_back_in_without_a_working_password_stays_on_sign_in(session, monkeypatch):
+    monkeypatch.setattr(filler, "account_email", lambda: "me@x.com")
+    monkeypatch.setattr(filler, "known_passwords", lambda host: ["wrong"])
+    job = {"id": 1, "url": (FORMS / "signout_signin.html").as_uri(), "apply_url": None, "apply_mode": "auto"}
+    session.call(lambda ctx: session._pages.setdefault(1, ctx.new_page()).goto(job["url"]))
+    assert filler.needs_sign_in(session.sign_back_in(job))

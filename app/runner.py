@@ -156,6 +156,12 @@ SIGN_IN_FAILED = ("Couldn't get past this site's sign-in. If it asked you to ver
                   "Otherwise finish signing in in the app's browser tab and press Continue.")
 NEXT_STUCK = ("The site didn't move to the next page, so it probably flagged something on this page. Fix it in the "
               "app's browser tab, click the site's Next / Save and Continue button yourself, then press Continue.")
+SIGNED_OUT = ("The site signed you out while this page waited, and the app couldn't sign back in. Sign in in the "
+              "app's browser tab (press Show tab), then press Continue.")
+SIGNED_BACK_IN = "The site signed you out while this page waited; the app signed back in and filled the page again."
+SIGNED_BACK_IN_ELSEWHERE = ("The site signed you out while the last page waited; the app signed back in and the site "
+                            "came back on this step. Answer it here (anything the site didn't keep from before is "
+                            "asked again).")
 UNEXPECTED_PAGE = ("Needs you: the app reached a page it doesn't recognize (for example a sign-in or an email step), "
                    "so it stopped instead of marking this done. Do that step in the app's browser tab: the app "
                    "notices, learns it for next time and carries on by itself (or press Continue).")
@@ -286,6 +292,41 @@ def _call(fn, *args, sections=None):
         problems, report = out
         return list(problems or []), report
     return list(out or []), None
+
+
+def _page_keys(fields) -> list:
+    """(label, type, n-th of that label and type) of each field: how a page's questions are told apart."""
+    seen, out = {}, []
+    for f in fields:
+        k = (f.label, f.field_type)
+        seen[k] = seen.get(k, 0) + 1
+        out.append((f.label, f.field_type, seen[k]))
+    return out
+
+
+def _same_page(before, now) -> bool:
+    """Do two scans show the same page of questions (after the site signed in again)?"""
+    a, b = set(_page_keys(before)), set(_page_keys(now))
+    return bool(a) and len(a & b) >= 0.8 * max(len(a), len(b))
+
+
+def _adopt_selectors(slot, fields) -> None:
+    """The page came back after signing in: point the plan at its boxes (their selectors can change)."""
+    new = dict(zip(_page_keys(fields), [f.selector for f in fields]))
+    moved = {}
+    for f, key in zip(slot.fields, _page_keys(slot.fields)):
+        if new.get(key) and new[key] != f.selector:
+            moved[f.selector] = new[key]
+    if not moved:
+        return
+    plan = slot.plan
+    for f in ([q.field for q in plan.questions] + list(plan.known_fields) + list(plan.already) + list(slot.fields)):
+        f.selector = moved.get(f.selector, f.selector)
+    plan.known = {moved.get(k, k): v for k, v in plan.known.items()}
+    plan.resume_selector = moved.get(plan.resume_selector, plan.resume_selector)
+    plan.cover_selector = moved.get(plan.cover_selector, plan.cover_selector)
+    slot.prefilled = {moved.get(k, k): v for k, v in slot.prefilled.items()}
+    slot.typed = {moved.get(k, k): v for k, v in slot.typed.items()}
 
 
 def _clamp(size) -> int:
@@ -803,6 +844,10 @@ class Run:
         note = None
         for _ in range(MAX_ASSISTS if hasattr(self._session(), "act_on_page") else 0):
             if outcome == "next" and filler.needs_sign_in(fields):
+                got = self._sign_in_again(job_id)  # signed out after a while (or a sign-in step): saved password
+                if got is not None:
+                    outcome, fields = got
+                    continue
                 outcome, fields = "unknown", []  # a step opened a sign-in form (e.g. "Sign in with email"): sign in
             if outcome != "unknown":
                 break
@@ -813,6 +858,21 @@ class Run:
             if not acted:
                 break  # handed to C (Claude's note says why), or no answer to act on
         return outcome, fields, note
+
+    def _sign_in_again(self, job_id):
+        """The tab shows a sign-in form: sign in with the account the app saved for the site (never a new one).
+        (outcome, fields) when that got past it, else None."""
+        host = self._page_host(job_id)
+        if not (filler.account_email() and filler.known_passwords(host)):
+            return None
+        try:
+            outcome, fields = self._session().act_on_page(job_id, "sign_in")
+        except Exception:
+            return None
+        trace.log("signin.again", job=job_id, outcome=outcome, fields=trace.fields(fields))
+        if outcome == "stuck" or (outcome == "next" and filler.needs_sign_in(fields)):
+            return None
+        return outcome, fields
 
     def _after(self, slot, outcome, fields, note, resume, new_page=True):
         """Act on where the application is now: prepare its questions, finish, or stop for C."""
@@ -1904,11 +1964,26 @@ class Run:
             if slot is None or slot.state != "ready" or slot.plan is None:
                 raise NotReady("This form isn't waiting for review.")
             slot.state = "filling"
+        back = self._back_in(slot)  # C was away a while: the site may have signed them out
+        if back is not True:
+            return self._signed_out_elsewhere(slot, back)
         try:
             problems = self._save(slot, form, cover_path)
         except Exception as e:
-            self._fail(slot, str(e))
-            raise
+            problems, error = None, e
+        else:
+            error = None
+        if (error is not None or problems) and self._signed_out(slot):  # it signed out while the answers went in
+            back = self._back_in(slot)
+            if back is not True:
+                return self._signed_out_elsewhere(slot, back)
+            try:
+                problems, error = self._save(slot, form, cover_path), None
+            except Exception as e:
+                error = e
+        if error is not None:
+            self._fail(slot, str(error))
+            raise error
         if not problems:
             revealed = self._revealed_after_save(slot)
             if revealed:  # answering showed questions the rules can't answer: C answers them before the page moves on
@@ -1928,6 +2003,63 @@ class Run:
             self._to_next.append(job_id)
             self._cond.notify_all()
         self._carry_forward(exclude=job_id)
+
+    def _signed_out(self, slot) -> bool:
+        """Does the job's tab show the site's sign-in page (a password box) instead of the application?"""
+        check = getattr(self._session(), "signed_out", None)
+        try:
+            return bool(check and check(slot.job_id))
+        except Exception:
+            return False
+
+    def _back_in(self, slot):
+        """Signed out while the page waited (sites do that after a while without activity): sign back in with the
+        account the app knows for the site and get back to the application. True when the tab wasn't signed out, or
+        is back on the same page with what was prefilled typed in again; else the fields of the step the site came
+        back on, or None when signing in didn't work."""
+        if not self._signed_out(slot):
+            return True
+        session = self._session()
+        job = dict(db.get_job(slot.job_id))
+        try:
+            fields = session.sign_back_in(job)
+        except Exception as e:
+            trace.log("signin.again_failed", job=slot.job_id, error=str(e)[:200])
+            return None
+        fields = list(fields or [])
+        same = bool(fields) and not filler.needs_sign_in(fields) and _same_page(slot.fields, fields)
+        trace.log("signin.again", job=slot.job_id, fields=trace.fields(fields), same=same)
+        if not fields or filler.needs_sign_in(fields):
+            return None
+        if not same:
+            return fields
+        _adopt_selectors(slot, fields)
+        exps = db.active_experiences()
+        edu, work, _ = entries_for(exps, slot.extras)
+        sections = ((edu, work, skills_for(exps), websites_for(self._profile()))
+                    if any(f.section for f in slot.fields) else None)
+        try:
+            problems, _ = self._in_browser(slot, _call, session.prefill_job, slot.job_id, slot.plan,
+                                           dict(slot.prefilled), self._resume_path(), sections=sections)
+        except Exception as e:
+            trace.log("signin.refill_failed", job=slot.job_id, error=str(e)[:200])
+            return None
+        with self._cond:
+            slot.told = SIGNED_BACK_IN
+            slot.problems = list(problems)
+        return True
+
+    def _signed_out_elsewhere(self, slot, fields) -> None:
+        """Couldn't get back to the page C saved: ask C to sign in (None), or prepare the step the site showed."""
+        if fields is None:
+            self._fail(slot, SIGNED_OUT)
+            return
+        with self._cond:
+            slot.state = "next page"
+            slot.prefilled, slot.typed, slot.error_retry = {}, {}, False
+            self._cond.notify_all()
+        self._plan(slot, fields)
+        slot.told = SIGNED_BACK_IN_ELSEWHERE
 
     def _save(self, slot, form, cover_path):
         job_id, plan = slot.job_id, slot.plan
