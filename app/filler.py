@@ -2195,6 +2195,15 @@ SHOWN_CHOICE_JS = r"""
     const t = clean(el.innerText); return blank(t) ? '' : t;
   }
   if (el.tagName === 'INPUT') {  // a search box: a Workday chip or react-select's single value beside it
+    // react-select v5 (Greenhouse) wraps the input in "select__input-container"; what it shows sits beside that
+    const rs = el.closest('[class*="select__control"], [class*="-control"]');
+    if (rs && rs.querySelector('[class*="placeholder"], [class*="single-value"], [class*="singleValue"], [class*="multi-value"], [class*="multiValue"]')) {
+      const chips = [...rs.querySelectorAll('[class*="multi-value__label"], [class*="multiValue"] > div:first-child')]
+        .map(e => clean(e.innerText)).filter(Boolean);
+      if (chips.length) return chips.join('; ');
+      const one = rs.querySelector('[class*="single-value"], [class*="singleValue"]');
+      return one ? clean(one.innerText) : '';  // only the placeholder: nothing picked
+    }
     const box = el.closest('[data-automation-id^="formField"], [class*="select__control"], [class*="container"]') || el.parentElement;
     const shown = box && box.querySelector('[data-automation-id=selectedItem], [class*="single-value"], [class*="singleValue"]');
     if (shown) return clean(shown.innerText);
