@@ -86,12 +86,10 @@ def test_simplify_active_only_and_fields():
 @pytest.mark.parametrize("name,fixture,title", [
     ("remotive", "remotive.json", "Frontend Developer"),
     ("arbeitnow", "arbeitnow.json", "Python Developer"),
-    ("themuse", "themuse.json", "Marketing Associate"),
     ("remoteok", "remoteok.json", "DevOps Engineer"),
 ])
 def test_boards(name, fixture, title):
-    c = client_for({"remotive": "remotive.json", "arbeitnow": "arbeitnow.json",
-                    "themuse": "themuse.json", "remoteok": "remoteok.json"})
+    c = client_for({"remotive": "remotive.json", "arbeitnow": "arbeitnow.json", "remoteok": "remoteok.json"})
     jobs = lists.FETCHERS[name](c)
     assert jobs[0]["title"] == title
     assert jobs[0]["description"]
@@ -175,3 +173,13 @@ def test_workday_posting_that_cant_be_applied_to_is_closed():
 def test_open_workday_posting_is_not_closed():
     c, _ = _workday(200, {"jobPostingInfo": {"title": "Software Intern", "canApply": True}})
     assert careers_page.fetch_one(WD, c) is None
+
+
+def test_themuse_retired():
+    # The Muse shut its public jobs API in Nov 2026 (404 page / Cloudflare 403), so it is no longer fetched.
+    asked = []
+    c = PoliteClient(transport=httpx.MockTransport(lambda r: asked.append(str(r.url)) or httpx.Response(404)),
+                     delay=0)
+    out = lists.fetch_all(c)
+    assert "themuse" not in out
+    assert not any("themuse.com" in u for u in asked)
