@@ -110,6 +110,13 @@ class AiTone(BaseModel):
     flags: list[ToneFlag]
 
 
+class AnswerGrade(BaseModel):
+    grade: Literal["A", "B", "C", "D", "F"]
+    works: str              # one line on what already works
+    fixes: list[str]        # specific changes, most important first (at most 3 are kept)
+    flags: list[ToneFlag]   # lines that sound generic or AI-written, quoted exactly, with a rewrite
+
+
 class ChoicePick(BaseModel):
     choice: str | None
 

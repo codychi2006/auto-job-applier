@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
-from . import ai, answers, db, fieldfix, filler, mailcodes, readpage, rules, trace
+from . import ai, answers, coverpdf, db, fieldfix, filler, mailcodes, readpage, rules, trace
 from .pagemap import field_for
 from .ai_models import MissedQuestion
 from .sections import entries_for, skills_for, websites_for
@@ -23,6 +23,7 @@ SAVED_FOR_CLAUDE = 50  # most recent saved short answers Claude sees when it rea
 _PRIVATE_Q = re.compile(r"address|street|zip|postal|post code|apartment|\bapt\b|\bcity\b|"
                         r"phone|mobile|extension|e-?mail|\bname\b|birth|social security|\bssn\b", re.I)
 draft_answer = ai.draft_answer
+cover_letter = ai.cover_letter
 resume_summary = ai.resume_summary
 CAPTCHA_WAIT_S = 900  # how long a form waits for C to solve a CAPTCHA before it pauses with Continue
 CAPTCHA_POLL_S = 2
@@ -247,6 +248,7 @@ class Slot:
     seen_at: dict = dfield(default_factory=dict)     # page fingerprint -> when this job first reached it (email codes)
     mail_note: str | None = None                     # why reading the emailed code / link didn't work, for the pause
     mail_trouble: str | None = None                  # Gmail's refusal when reading it failed (password masked)
+    cover_drafting: bool = False                     # Claude is drafting this job's cover letter for Review
 
     def __post_init__(self):
         self.extras = _EXTRAS.setdefault(self.job_id, self.extras)  # kept across Continue / Try again
@@ -1222,6 +1224,7 @@ class Run:
         plan = filler.plan_fill(fields, self._profile(), lambda label, ftype: None)
         trace.log("plan", job=slot.job_id, page_no=slot.page, fields=trace.fields(fields))
         slot.plan, slot.fields = plan, list(fields)
+        self._maybe_draft_cover(slot)
         reads = self._reads_page()
         slot.host = self._page_host(slot.job_id) if (reads or rules.exceptions()) else ""
         slot.read, slot.read_pm, slot.read_cut, slot.base_pm = None, None, False, None
@@ -1596,6 +1599,30 @@ class Run:
             q.lookup = answers.Lookup(None, "writing", out.text, False)
             q.guess_note = "Claude's draft: read it before you submit."
 
+    def _maybe_draft_cover(self, slot) -> None:
+        """A page with a cover letter upload and no letter saved for the job: Claude drafts one in the background,
+        for the box on the review form."""
+        if (not slot.plan.cover_selector or self._no_ai or self._interpret is None or slot.cover_drafting
+                or db.latest_feedback("cover_letter", slot.job_id)):
+            return
+        slot.cover_drafting = True
+        self._pool.submit(self._draft_cover, slot)
+
+    def _draft_cover(self, slot) -> None:
+        try:
+            r = db.get_resume()
+            if not r:
+                return
+            out = cover_letter(db.get_job(slot.job_id), r["text"], db.active_experiences(), self._profile())
+            if not db.latest_feedback("cover_letter", slot.job_id):  # C may have saved one meanwhile
+                db.save_feedback("cover_letter", {"text": out.text}, job_id=slot.job_id, resume_id=r["id"])
+        except ai.AIStop as e:
+            self._stop_ai(e)
+        except Exception as e:
+            trace.log("cover.draft_failed", job=slot.job_id, error=str(e)[:200])
+        finally:
+            slot.cover_drafting = False
+
     def _page_host(self, job_id) -> str:
         try:
             return self._session().snapshot_page(job_id).get("host", "") or ""
@@ -1780,7 +1807,8 @@ class Run:
         if not resume_only and self._can_continue(slot):
             slot.auto_pages.append(slot.page)
             try:
-                self.save_review(job_id, {})  # clears unconfirmed guesses, fills, then clicks Next
+                cover = coverpdf.for_job(job_id, profile=self._profile()) if plan.cover_selector else None
+                self.save_review(job_id, {}, cover)  # clears unconfirmed guesses, fills, then clicks Next
             except NotReady:  # C pressed Save first
                 slot.auto_pages.remove(slot.page)
 
@@ -1791,6 +1819,8 @@ class Run:
         plan = slot.plan
         if plan is None or plan.manual or slot.problems or slot.missed or slot.read_cut:
             return False  # an Education / Work Experience entry that didn't fill is in slot.problems
+        if plan.cover_required and not db.latest_feedback("cover_letter", slot.job_id):
+            return False  # the site needs a cover letter and there's none yet: C writes it on Review
         if any(q.guess_note or q.claude_note or q.changed_rule or q.draft or (q.ask_you and not (q.lookup and q.lookup.answer))
                for q in plan.questions if not q.not_question):
             return False  # Claude guessed, drafted, doubts your answer, or changed a rule: you look first

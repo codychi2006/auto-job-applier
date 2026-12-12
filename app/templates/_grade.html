@@ -1,0 +1,12 @@
+{# Grade it: Claude grades the text in a box. gradeIt(jobId, boxId, question, outId) #}
+<script>
+function esc(s){ return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+async function gradeIt(jid, boxId, q, outId){ const out=document.getElementById(outId); const b=new FormData();
+ b.append('question', q); b.append('text', document.getElementById(boxId).value); out.innerHTML='<small>Grading…</small>';
+ const r=await fetch(`/jobs/${jid}/grade`,{method:'POST',body:b}); const j=await r.json();
+ if(j.error){ out.innerHTML=`<small class="bad">${esc(j.error)}</small>`; return; }
+ let h=`<div class="guess"><b>Grade: ${esc(j.grade)}</b> <small>${esc(j.works)}</small>`;
+ if(j.fixes.length) h+='<ul>'+j.fixes.map(f=>`<li>${esc(f)}</li>`).join('')+'</ul>';
+ if(j.flags.length) h+='<small>Sounds generic or AI-written (a second opinion, not proof):</small><ul>'+j.flags.map(f=>`<li><s>${esc(f.line)}</s> <small>${esc(f.tell)}</small><br>→ <b>${esc(f.rewrite)}</b></li>`).join('')+'</ul>';
+ out.innerHTML=h+'</div>'; }
+</script>

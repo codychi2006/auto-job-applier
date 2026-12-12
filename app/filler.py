@@ -302,6 +302,7 @@ class FillPlan:
     questions: list = dfield(default_factory=list)      # PlanQuestion
     resume_selector: str | None = None
     cover_selector: str | None = None
+    cover_required: bool = False                        # the site requires the cover letter upload
     manual: bool = False
     already: list = dfield(default_factory=list)        # Field already answered on the site: skipped
 
@@ -2095,6 +2096,7 @@ def plan_fill(fields: list[Field], profile: dict, lookup, skip_filled: bool = Tr
             words = f"{f.label} {f.context}"
             if _COVER.search(words) and not plan.cover_selector:
                 plan.cover_selector = f.selector
+                plan.cover_required = bool(f.required)
             elif _RESUME.search(words) and not plan.resume_selector:
                 plan.resume_selector = f.selector
             elif not _COVER.search(words):

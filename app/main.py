@@ -7,14 +7,13 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode
 
-import docx
 from starlette.concurrency import run_in_threadpool
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, answers, bigco, classify, db, extbridge, fieldfix, filler, finder, onsite, prescore, rulefix, rules, runner, trace
+from . import ai, answers, bigco, classify, coverpdf, db, extbridge, fieldfix, filler, finder, onsite, prescore, rulefix, rules, runner, trace
 from .resume import ResumeError, extract_text
 from .sources import ats, careers_page
 from .sources.base import PoliteClient, is_blocked, make_job
@@ -445,19 +444,6 @@ def continue_job(request: Request, job_id: int):
     return back(f"/review/{job_id}")
 
 
-def _cover_file(job_id: int) -> Path | None:
-    cl = db.latest_feedback("cover_letter", job_id)
-    if not cl:
-        return None
-    from .config import upload_dir
-    p = upload_dir() / f"cover_letter_{job_id}.docx"
-    d = docx.Document()
-    for para in cl["text"].split("\n"):
-        d.add_paragraph(para)
-    d.save(p)
-    return p
-
-
 # ---- review ----
 def _later_jobs():
     return [j for j in db.list_jobs(limit=5000)
@@ -581,7 +567,7 @@ def review_form(request: Request, job_id: int):
         from .sections import entries_for
         extras_offer = entries_for(db.active_experiences(), set())[2]
     return page(request, "review_form.html", job=job, slot=slot, plan=slot.plan, prefilled=slot.prefilled,
-                cover=db.latest_feedback("cover_letter", job_id), notice=run.notice,
+                cover=db.latest_feedback("cover_letter", job_id), cover_drafting=slot.cover_drafting, notice=run.notice,
                 account=db.site_account_for_job(job_id), extras_offer=extras_offer)
 
 
@@ -593,7 +579,13 @@ async def review_save(request: Request, job_id: int):
     slot = run.slot(job_id) if run else None
     if slot is None or slot.state != "ready":
         return _error(request, "This form isn't waiting for review.", 409)
-    cover = _cover_file(job_id) if form.get(f"cover_{job_id}") else None
+    cover = None
+    key = f"cover_text_{job_id}"
+    if key in form:  # the cover letter box: C's text is the job's letter, attached as a PDF
+        text = str(form.pop(key)).replace("\r\n", "\n").strip()
+        if text and text != ((db.latest_feedback("cover_letter", job_id) or {}).get("text") or "").strip():
+            db.save_feedback("cover_letter", {"text": text}, job_id=job_id)
+        cover = coverpdf.for_job(job_id, text) if text else None
     try:  # off the event loop: the browser may be busy opening another job
         await run_in_threadpool(run.save_review, job_id, form, cover)
     except runner.NotReady as e:
@@ -602,6 +594,37 @@ async def review_save(request: Request, job_id: int):
         return _error(request, f"Couldn't fill the form: {e}", 502)
     nxt = run.next_ready(after=job_id)
     return back(f"/review/{nxt}" if nxt else "/review")
+
+
+@app.post("/jobs/{job_id}/cover-letter/draft")
+def cover_draft(job_id: int):
+    """Draft with Claude for the review form's cover letter box: the text, not saved until Save and fill."""
+    r = _require_resume()
+    try:
+        out = ai.cover_letter(db.get_job(job_id), r["text"], db.active_experiences(), db.get_profile())
+    except ai.AIError as e:
+        return JSONResponse({"error": str(e)}, status_code=502)
+    return JSONResponse({"text": out.text})
+
+
+@app.get("/jobs/{job_id}/cover-letter/text")
+def cover_text(job_id: int):
+    """The saved letter, and whether the run is still drafting one (the review form waits for it)."""
+    run = runner.current()
+    slot = run.slot(job_id) if run else None
+    return JSONResponse({"text": (db.latest_feedback("cover_letter", job_id) or {}).get("text") or "",
+                         "drafting": bool(slot and slot.cover_drafting)})
+
+
+@app.post("/jobs/{job_id}/grade")
+def grade(job_id: int, question: str = Form(""), text: str = Form("")):
+    if not text.strip():
+        return JSONResponse({"error": "Write something first."}, status_code=400)
+    try:
+        out = ai.grade_answer(question, text, db.get_job(job_id))
+    except ai.AIError as e:
+        return JSONResponse({"error": str(e)}, status_code=502)
+    return JSONResponse(out.model_dump())
 
 
 @app.post("/jobs/{job_id}/draft")

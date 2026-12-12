@@ -27,7 +27,8 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
   - what to replace, and with what
   - what to add from your experience library
   - things you could go do to close real gaps
-- **Cover letters** you can edit.
+- **Cover letters** you can edit. When an application has a cover letter upload, the Review form shows a cover letter box, prefilled with a Claude draft (made while the page is prepared) or the letter you saved for that job. Save and fill turns the text into a PDF ("First Last Cover Letter.pdf") and uploads it. Leave it empty to attach nothing. A page whose cover letter upload is required always stops for Review when no letter is saved.
+- **Grade it** under every written answer and cover letter: Claude gives a letter grade (A to F), what works, up to three specific fixes, and lines that sound generic or AI-written with a rewrite. It's a button, never automatic, and it never blocks saving.
 - **Answer memory:**
   - a job where every page went on by itself and nothing was new this time is submitted by the app (Profile > Submitting turns this off); anything new stops before Submit
   - short answers fill themselves once you've given them; skipping one makes it wait for you again until you confirm it
