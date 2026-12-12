@@ -1540,6 +1540,28 @@ def submit_application(page, wait_ms: int = 20000) -> str:
     return "unconfirmed"
 
 
+def submit_baseline(page) -> tuple:
+    """How often the page already says "thank you for applying", "enter the code" or "confirm your email" (the form
+    itself can say "Thank you for your interest"): what Submit has to add to count (see submit_state)."""
+    text = _body_text(page)
+    return tuple(len(r.findall(text)) for r in (CONFIRMED, VERIFY_CODE, VERIFY_LINK))
+
+
+def submit_state(page, before) -> str:
+    """After Submit was pressed (by C, or by the app without a confirmation): "submitted" once the site says it went
+    through, "verify_code" / "verify_link" when it asks to verify your email first, else "waiting"."""
+    text = _body_text(page)
+    confirmed, code, link = (len(r.findall(text)) for r in (CONFIRMED, VERIFY_CODE, VERIFY_LINK))
+    before = tuple(before or (0, 0, 0))
+    if code > before[1] and _code_boxes(page):
+        return "verify_code"
+    if link > before[2]:
+        return "verify_link"
+    if confirmed > before[0]:
+        return "submitted"
+    return "waiting"
+
+
 def type_code(page, code: str) -> bool:
     """Type an emailed code into the page's code box (one character per box when it shows one box per character)
     and press the one button that sends it. False when there was no box or button to use."""
@@ -2674,6 +2696,14 @@ class BrowserSession:
     def submit(self, job_id: int) -> str:
         """Press the final Submit once (trusted jobs only; see submit_application)."""
         return self.call(lambda ctx: submit_application(self._page(job_id)), timeout=120)
+
+    def submit_baseline(self, job_id: int) -> tuple:
+        """What the job's last page says before Submit (see submit_baseline)."""
+        return self.call(lambda ctx: submit_baseline(self._page(job_id)), timeout=30)
+
+    def submit_state(self, job_id: int, before) -> str:
+        """Whether the job's tab shows that Submit went through (see submit_state)."""
+        return self.call(lambda ctx: submit_state(self._page(job_id), before), timeout=30)
 
     def submit_code(self, job_id: int, code: str) -> str:
         """After Submit the site asked for the emailed code: type it and send it (see enter_emailed_code)."""

@@ -28,6 +28,8 @@ resume_summary = ai.resume_summary
 CAPTCHA_WAIT_S = 900  # how long a form waits for C to solve a CAPTCHA before it pauses with Continue
 CAPTCHA_POLL_S = 2
 YOU_WAIT_S = 1800  # how long a paused unexpected page is watched for C to handle it
+SUBMIT_WAIT_S = 4 * 3600  # how long the last page is watched for C's Submit (or for the site to confirm the app's)
+SUBMIT_POLL_S = 5
 CAPTCHA_WAIT = "Solve the CAPTCHA in the browser window (press Show tab); the app carries on by itself once it's gone."
 CAPTCHA_TIMEOUT = ("The CAPTCHA in the browser window wasn't solved within 15 minutes. Solve it there, then press "
                    "Continue.")
@@ -159,7 +161,8 @@ UNEXPECTED_PAGE = ("Needs you: the app reached a page it doesn't recognize (for 
                    "notices, learns it for next time and carries on by itself (or press Continue).")
 SUBMITTED = "Submitted: every page went on by itself and nothing was new this time, so the app pressed Submit."
 SUBMIT_UNCONFIRMED = ("The app pressed Submit, but the site didn't show that it went through. Check the tab before "
-                      "trying again; the app never presses Submit twice.")
+                      "trying again; the app never presses Submit twice. It keeps watching the tab and marks the job "
+                      "Applied once the site confirms.")
 VERIFY_ACCOUNT = ("The site asked to verify your email (a code or a link it emailed you) before the application. "
                   "Do that in the app's browser tab, then press Continue. Set up Email codes on the Profile page and "
                   "the app does this by itself.")
@@ -180,7 +183,9 @@ VERIFY_UNCONFIRMED = ("The app pressed Submit and used the code or link the site
                       "show that it went through. Check the tab; the app doesn't try again.")
 NOT_SUBMITTED = "Not submitted by the app because this was new this time: "
 FINAL_PAGE = ("That was the last page before Submit. Check every page in the tab and press the site's Submit "
-              "button yourself.")
+              "button yourself. The app watches the tab and marks the job Applied once the site shows it went "
+              "through.")
+SUBMITTED_BY_YOU = "Submitted: the site showed that the application went through, so the app marked it Applied."
 MISSED_NOTE = "Before you press Submit, answer these in the tab (the app couldn't find them): "
 NO_EMAIL_CODE = ("Couldn't find the code in your email within 2 minutes. Type it in the browser tab and press "
                  "Continue.")
@@ -232,7 +237,8 @@ class Slot:
     recheck_note: str | None = None                  # what "Check this page again" did, for Review
     missed_all: list = dfield(default_factory=list)  # the same, for every page of this application
     told: str | None = None                          # what Claude / a saved rule did on this page, for Review
-    submitted: bool = False                          # the app pressed Submit and the site confirmed it
+    submitted: bool = False                          # Submit was pressed (by the app or C) and the site confirmed it
+    submit_seen: tuple | None = None                 # what the last page said before Submit (see submit_baseline)
     pending_tell: str = ""                           # Try again with Claude: C's note, used where the job stops
     fp: tuple | None = None                          # (host, layout fingerprint) of this page when it came up
     fp_page: int = 0                                 # which page fp belongs to
@@ -845,6 +851,8 @@ class Run:
             return self._plan(slot, fields)
         if outcome == "final" and self._submit(slot):
             return
+        if outcome == "final":
+            self._watch_submit(slot)
         with self._cond:
             slot.note = FINAL_PAGE if outcome == "final" else None
             if outcome == "final" and slot.novel and self._submits():
@@ -870,12 +878,15 @@ class Run:
         if not hasattr(session, "submit") or not self._trusted(slot):
             return False
         pressed_at = time.time()  # an emailed code or link from before this press is never used
+        seen = self._submit_baseline(slot)
         try:
             result = session.submit(slot.job_id)
         except Exception:
             result = "unconfirmed"
         if result == "no_button":
             return False
+        if result == "unconfirmed":
+            self._watch_submit(slot, baseline=seen)
         note = SUBMITTED if result == "submitted" else SUBMIT_UNCONFIRMED
         if result in ("verify_code", "verify_link"):
             result, note = self._verify_after_submit(slot, result, pressed_at)
@@ -888,6 +899,61 @@ class Run:
         if result == "submitted":
             db.update_job(slot.job_id, status="applied", applied_at=db.now())
         return True
+
+    def _submit_baseline(self, slot):
+        """What the last page says before Submit, so a confirmation that shows up later can be told apart."""
+        look = getattr(self._session(), "submit_baseline", None)
+        try:
+            return look(slot.job_id) if look else None
+        except Exception:
+            return None
+
+    def _watch_submit(self, slot, baseline=None) -> None:
+        """The last page waits for Submit (C's, or the site's answer to the app's): look at the tab now and then and
+        mark the job Applied only once the site shows it went through."""
+        if not hasattr(self._session(), "submit_state"):
+            return
+        seen = baseline if baseline is not None else self._submit_baseline(slot)
+        if seen is None:
+            return
+        now = time.monotonic()
+        with self._cond:
+            slot.submit_seen = seen
+            self._captchas[slot.job_id] = [now + SUBMIT_WAIT_S, now + SUBMIT_POLL_S, "submit", time.time()]
+            self._cond.notify_all()
+        trace.log("submit.watch", job=slot.job_id)
+
+    def _check_submit(self, job_id, wait) -> None:
+        slot = self.slot(job_id)
+        if slot is None or slot.submitted or slot.state != "done":  # e.g. C pressed Continue, or the job restarted
+            with self._cond:
+                self._captchas.pop(job_id, None)
+            return
+        try:
+            state = self._session().submit_state(job_id, slot.submit_seen)
+        except Exception:  # the tab closed: nothing more to see
+            state = "gone"
+        now = time.monotonic()
+        if state == "waiting" and now < wait[0]:
+            with self._cond:
+                wait[1] = now + SUBMIT_POLL_S
+            return
+        with self._cond:
+            self._captchas.pop(job_id, None)
+        trace.log("submit.seen", job=job_id, state=state)
+        if state in ("verify_code", "verify_link"):  # C pressed Submit and the site wants the emailed code or link
+            result, note = self._verify_after_submit(slot, state, wait[3])  # only what was emailed since
+        elif state == "submitted":
+            result, note = "submitted", SUBMITTED_BY_YOU
+        else:
+            return
+        with self._cond:
+            slot.note = note
+            if result == "submitted":
+                slot.submitted = True
+            self._cond.notify_all()
+        if result == "submitted":
+            db.update_job(job_id, status="applied", applied_at=db.now())
 
     def _verify_after_submit(self, slot, asked, since):
         """Submit led to "verify your email": read the code or link from Gmail and finish with it.
@@ -970,6 +1036,8 @@ class Run:
             wait = self._captchas.get(job_id)
         if wait is not None and wait[2] == "you":
             return self._check_you(job_id, wait)
+        if wait is not None and wait[2] == "submit":
+            return self._check_submit(job_id, wait)
         with self._cond:
             wait = self._captchas.get(job_id)
             slot = self.slot(job_id)
