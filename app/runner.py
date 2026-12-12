@@ -242,6 +242,7 @@ class Slot:
     read_pm: object = None                           # the page map that read was made from
     base_pm: object = None                           # the page map before anything was typed (two-stage fill)
     stage1: dict = dfield(default_factory=dict)      # what the first, rules-only prefill typed
+    saved_map: set | None = None                     # map control ids just before Save typed C's answers
     waiting: int = 0                                 # two-stage fill: steps still running (lookups, prefill)
     read_force: bool = False                         # two-stage fill: Claude reads the page even if known
     read_cut: bool = False                           # Claude couldn't read the whole page (or follow-ups kept coming)
@@ -1840,6 +1841,15 @@ class Run:
         except Exception as e:
             self._fail(slot, str(e))
             raise
+        if not problems:
+            revealed = self._revealed_after_save(slot)
+            if revealed:  # answering showed questions the rules can't answer: C answers them before the page moves on
+                with self._cond:
+                    slot.problems = revealed
+                    slot.state = "ready"
+                    self._cond.notify_all()
+                self._carry_forward(exclude=job_id)
+                return
         if problems:  # don't move on with a dropdown left empty: C picks it, clicks Next, then Continue
             self._fail(slot, " ".join(problems) + " Then click the site's Next / Save and Continue button "
                                                    "yourself (or Submit on the last page) and press Continue.")
@@ -1892,6 +1902,7 @@ class Run:
             if form.get(f"drafted_{key}"):
                 drafted.add(sel)
         session = self._session()
+        slot.saved_map = self._map_ids(slot)  # the page before C's answers are typed: what they reveal is new after
         if maybe_clear:
             now = session.read_job(job_id, maybe_clear)
             untouched = [f for f in maybe_clear if _norm(now.get(f.selector)) == _norm(slot.prefilled.get(f.selector))]
@@ -1917,6 +1928,58 @@ class Run:
             answers.record(label, ftype, value, action, jid, qid, kind=kind)
         db.update_job(job_id, status="ready", prep_error=None)
         return problems
+
+    def _map_ids(self, slot) -> set | None:
+        """The ids of the job tab's map controls, or None when the session can't map the page."""
+        session = self._session()
+        if not (hasattr(session, "page_map") and hasattr(session, "fill_more")):
+            return None
+        try:
+            pm, _ = session.page_map(slot.job_id, [])
+            return set(pm.controls)
+        except Exception:
+            return None
+
+    def _revealed_after_save(self, slot) -> list:
+        """Questions that showed up while C's answers were typed (Greenhouse asks "Please identify your race" once
+        "Are you Hispanic/Latino?" is answered). The ones the rules answer are filled, up to MAX_ROUNDS rounds; the
+        rest join the plan for Review. Returns what to tell C (empty: nothing new left unanswered)."""
+        before, slot.saved_map = slot.saved_map, None
+        if before is None:
+            return []
+        session, plan, seen, waiting = self._session(), slot.plan, set(before), []
+        for _ in range(readpage.MAX_ROUNDS):
+            try:
+                pm, _ = session.page_map(slot.job_id, [])
+            except Exception:
+                return waiting
+            new = set(pm.controls) - seen
+            if not new:
+                break
+            seen |= set(pm.controls)
+            had = {q.field.selector for q in plan.questions} | set(plan.known)
+            fields = [field_for(pm.controls[c]) for c in pm.controls if c in new]
+            fields = [f for f in fields if f.selector not in had and not f.value]
+            sub = filler.plan_fill(fields, self._profile() or {}, no_ai_lookup)
+            for q in sub.questions:
+                filler.fit_lookup(q, rules.saved_pick)
+            plan.known.update(sub.known)
+            plan.known_fields.extend(sub.known_fields)
+            plan.questions.extend(sub.questions)
+            values = {**sub.known, **{q.field.selector: q.lookup.answer for q in sub.questions
+                                      if q.lookup is not None and q.lookup.answer}}
+            trace.log("save.revealed", job=slot.job_id, new=[f.label for f in fields][:10], filled=len(values))
+            if values:
+                try:
+                    problems = list(session.fill_more(slot.job_id, dataclasses.replace(plan, known={}), values) or [])
+                except Exception as e:
+                    problems = [f"Couldn't fill the questions that appeared after your answers: {e}"]
+                slot.prefilled.update(values)
+                slot.typed = {**slot.typed, **values}
+                waiting += problems
+            waiting += [f"“{q.field.label}” appeared after your answers. Answer it here, then Save again."
+                        for q in sub.questions if not (q.lookup is not None and q.lookup.answer)]
+        return waiting
 
     def _carry_forward(self, exclude: int) -> None:
         """Re-check other ready forms against answer memory (no Claude) and type in what is now known."""
