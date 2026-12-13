@@ -121,6 +121,18 @@ If you hit your plan's limit, lower the scoring cap, or switch the scoring model
 
 Never commit the key. If you set up both options, the app keeps the key away from Claude Code, so Claude Code still uses your plan.
 
+### What goes to Claude
+
+Everything the app knows about you lives in `data/` on your computer. Only what a task needs is sent to Claude, and every request passes through one privacy filter first (`app/privacy.py`).
+
+**Sent:** job postings, your resume and experience library, your school, degree, major, graduation date, GPA and city, and your saved short answers (work authorization, start date and so on). On an application page it also gets the page's text, labels and choices.
+
+**Replaced before sending:** your name, email, phone, LinkedIn, GitHub and website become `[name]`, `[email]`, `[phone]` and so on. This covers your resume's header too, and any other email address or phone number in the text. Cover letters and drafts sign off as `[name]`, and the app puts your real name back on your computer.
+
+**Never sent:**
+- Answers to demographic or self-identification questions (gender, pronouns, race and ethnicity, veteran, disability, sexual orientation, age). The app fills them from your saved answers by matching on your computer. On a page Claude reads, these questions show only as "filled" or "empty", and Claude is told to leave them to you rather than guess.
+- Saved answers about your address, phone, name or birth date, what's typed in a page's text boxes, passwords, your Gmail app password and email codes.
+
 ## Run
 
 ```bash
