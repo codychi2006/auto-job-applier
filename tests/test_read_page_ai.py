@@ -23,3 +23,13 @@ def test_instructions_forbid_submit_and_require_sources(tmp_db):
 
 def test_contact_keys():
     assert ai.CONTACT_KEYS == ("first_name", "last_name", "email", "phone", "location", "linkedin", "github", "website")
+
+
+def test_instructions_say_a_choice_control_needs_one_of_its_choices():
+    """The form eval's misses: Degree answered with profile:degree ("Bachelor of Science", not a choice), month and
+    year dropdowns with profile:grad_date, and "GPA of 3.0 or higher?" with the GPA itself."""
+    t = ai.READ_INSTRUCTIONS
+    assert "profile_key only for text boxes" in t
+    # The examples differ from the eval set's own questions, so the eval still measures a new page.
+    assert "month and year" in t and "Bachelor's Degree" not in t and "GPA" not in t
+    assert "Yes or No" in t
