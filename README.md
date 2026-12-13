@@ -34,6 +34,7 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
   - short answers fill themselves once you've given them; skipping one makes it wait for you again until you confirm it
   - writing answers you saved are reused as is (except one that names the company it was written for), and every version is kept
   - pages with Education / Work Experience entries go on by themselves unless an entry couldn't be filled
+  - a site that signed you out while a page waited (after a while without activity) is signed back in with the account the app saved for it, and the page is filled again before your answers go in
   - Claude's decisions (choice matches, question matches, odd labels, unknown pages) are saved as rules: see Profile > What the app has learned. A wrong rule can be dropped (Forget) or corrected: open **Fix with Claude** beside it and say what is wrong
 - **Claude reads every page like a person:** your saved rules fill what they cover first. Then Claude reads the whole page and fills the rest, including questions the app's scan missed and follow-up questions that appear after an answer (up to 3 rounds). An answer Claude had to guess is marked "Claude's guess" on Review, and the page waits for you. When Claude thinks one of its own rules is wrong for a question, it keeps a narrower rule for that site (Profile > Claude's narrower rules) or fixes the rule. It never changes your own answers; it only adds "Claude thinks: …" with a button to use its answer. A page Claude has read in full with nothing to flag isn't read again.
 - **Update postings** re-reads every source.
@@ -132,6 +133,18 @@ If you hit your plan's limit, lower the scoring cap, or switch the scoring model
 
 Never commit the key. If you set up both options, the app keeps the key away from Claude Code, so Claude Code still uses your plan.
 
+### What goes to Claude
+
+Everything the app knows about you lives in `data/` on your computer. Only what a task needs is sent to Claude, and every request passes through one privacy filter first (`app/privacy.py`).
+
+**Sent:** job postings, your resume and experience library, your school, degree, major, graduation date, GPA and city, and your saved short answers (work authorization, start date and so on). On an application page it also gets the page's text, labels and choices.
+
+**Replaced before sending:** your name, email, phone, LinkedIn, GitHub and website become `[name]`, `[email]`, `[phone]` and so on. This covers your resume's header too, and any other email address or phone number in the text. Cover letters and drafts sign off as `[name]`, and the app puts your real name back on your computer.
+
+**Never sent:**
+- Answers to demographic or self-identification questions (gender, pronouns, race and ethnicity, veteran, disability, sexual orientation, age). The app fills them from your saved answers by matching on your computer. On a page Claude reads, these questions show only as "filled" or "empty", and Claude is told to leave them to you rather than guess.
+- Saved answers about your address, phone, name or birth date, what's typed in a page's text boxes, passwords, your Gmail app password and email codes.
+
 ## Run
 
 ```bash
@@ -148,7 +161,7 @@ Then open http://localhost:8000.
 4. **Companies:** paste the careers pages of companies you like.
 5. **Jobs:** click **Update postings**. It finds new jobs and refreshes the ones you already have.
 6. Open a job, then use **Resume feedback**, **Write cover letter** and **Fill application**.
-7. The browser window opens with the form filled in. Check it, press Submit there, then click **I submitted it** in the dashboard. Trusted jobs are submitted and marked Applied by the app.
+7. The browser window opens with the form filled in. Check it and press Submit there. The app watches the tab and marks the job Applied once the site shows it went through (or click **I submitted it** in the dashboard). A Submit the site refuses never counts. Trusted jobs are submitted and marked Applied by the app.
 
 ## Email verification codes (optional)
 
