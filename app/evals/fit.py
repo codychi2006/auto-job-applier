@@ -1,6 +1,6 @@
 """Fit eval: score C's labeled jobs the way the app does (resume summary, batches of 10) and compare with C's calls."""
 from .. import ai, db
-from . import EvalError, metrics, record
+from . import EvalError, calibrate, metrics, record
 
 
 def run_fit(client=None) -> dict:
@@ -28,7 +28,10 @@ def run_fit(client=None) -> dict:
             rows.append({"job_id": r["job_id"], "title": r["title"], "company": r["company"], "label": r["label"],
                          "score": item.score if item else None, "reason": item.reason if item else None,
                          "error": None if item else (error or "missing from Claude's answer")})
+    cal = record.load_calibration()
+    cuts = (int(cal["strong"]), int(cal["maybe"])) if cal else metrics.PROMPT_CUTS
     instructions = ai.BATCH_INSTRUCTIONS + (ai.INTEREST_INSTRUCTIONS if interest.strip() else "")
     return {"model": ai.score_model(), "backend": ai.backend_name() if client is None else "test",
             "prompt": record.fingerprint(ai.SUMMARY_INSTRUCTIONS, instructions), "commit": record.git_commit(),
-            "rows": rows, "metrics": metrics.fit_metrics(rows), "usage": rec.usage()}
+            "cutoffs": f"{cuts[0]}/{cuts[1]}", "rows": rows, "metrics": metrics.fit_metrics(rows, cuts),
+            "held_out": calibrate.held_out(rows, cal), "usage": rec.usage()}
