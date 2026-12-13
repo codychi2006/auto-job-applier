@@ -154,11 +154,18 @@ def resume_summary(resume, client=None) -> str:
     if row:
         import json
         return json.loads(row["payload"])["summary"]
-    out = _call(ResumeSummary, "Summarize this resume in under 200 words for a recruiter screening many jobs: "
-                "skills and tools, experience level, education and graduation date, standout work. " + HONESTY,
-                resume["text"], client=client, max_tokens=4000, model=score_model())
-    db.save_feedback("resume_summary", {"summary": out.summary}, resume_id=resume["id"])
-    return out.summary
+    summary = make_summary(resume["text"], client=client)
+    db.save_feedback("resume_summary", {"summary": summary}, resume_id=resume["id"])
+    return summary
+
+
+SUMMARY_INSTRUCTIONS = ("Summarize this resume in under 200 words for a recruiter screening many jobs: "
+                        "skills and tools, experience level, education and graduation date, standout work. " + HONESTY)
+
+
+def make_summary(text: str, client=None) -> str:
+    """A fresh resume summary, not saved (the eval uses this so summary prompt changes count)."""
+    return _call(ResumeSummary, SUMMARY_INSTRUCTIONS, text, client=client, max_tokens=4000, model=score_model()).summary
 
 
 BATCH_INSTRUCTIONS = SCORE_INSTRUCTIONS + (" You will get several jobs, each tagged [job N]. Return one item per job "
