@@ -1,6 +1,7 @@
 """Submit, but only trusted jobs: every page went on by itself and nothing was worked out new this time."""
 from app import answers, db as _db, runner
 from app.filler import Field
+from tests.conftest import make_job
 from tests.test_multipage import Pages
 from tests.test_runner import make_run, seed, states, wait_for
 
@@ -187,3 +188,14 @@ def test_gmail_refusal_after_submit_is_shown_masked(gmail, monkeypatch):
     note = run.slot(jid).note
     assert note == runner.VERIFY_EMAIL_TROUBLE.format("Gmail said: AUTHENTICATIONFAILED for ****")
     assert "abcd" not in note and fake.codes == []
+
+
+def test_daily_cap_holds_submit(tmp_db):
+    _known()
+    tmp_db.set_setting("daily_cap", "1")
+    tmp_db.upsert_job(make_job(external_id="done-today"))
+    done = [j for j in tmp_db.list_jobs() if j["external_id"] == "done-today"][0]["id"]
+    tmp_db.update_job(done, status="applied", applied_at=tmp_db.now())
+    fake = Submitting([("final", [])], fields=[NAME])
+    jid, run = _go(tmp_db, fake)
+    assert fake.submitted == [] and runner.CAP_REACHED in run.slot(jid).note

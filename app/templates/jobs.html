@@ -35,9 +35,10 @@
  <button>Add job</button></form></details>
 <form method="post" action="/queue/best" class="row card">
  <b>{{ best_count }} jobs at {{ best_min }}+</b>
- <label>Minimum fit score <input name="min_score" value="{{ best_min }}" size="4"></label>
+ <label>Minimum fit score <input name="min_score" value="{{ best_min }}" size="4"> <small>(lowest allowed: {{ fit_floor }})</small></label>
  <label>Applications at once <input name="batch" value="{{ queue_batch }}" size="3"></label>
  <button class="primary" {{ 'disabled' if not best_count }} title="Queues every job at this fit score or higher, best first (not LinkedIn, Indeed, Handshake or Glassdoor jobs, which are filled by hand). They're prepared a few at a time and show up on the Review page.">Queue best jobs</button>
+ <small>{% if daily_cap %}{{ applied_today }} of {{ daily_cap }} applications today{% else %}{{ applied_today }} applications today (no daily limit){% endif %}</small>
 </form>
 <form id="queue" method="post" action="/queue" class="row card">
  <b><span id="picked">0</span> selected</b>
