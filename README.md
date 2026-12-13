@@ -164,6 +164,16 @@ The app only reads mail that arrived after the site asked, never marks, moves or
 
 Your data stays in `data/` on your computer. That folder is not committed to git.
 
+## Measuring Claude's accuracy (evals)
+
+Two offline evals check Claude's real answers against labels, using the app's own code paths and your current model settings. Each run is saved under `data/evals/` with the model, a fingerprint of the prompts and the git commit, so you can re-run after changing a prompt or model and compare.
+
+- **Fit scores vs your own calls.** Open Profile > Measuring Claude > **Rate jobs**, press **Pick 50 jobs** (spread from low to high on the free estimate) and call each one Strong, Maybe or Poor. Claude's score isn't shown while you rate. Then run `python -m app.evals fit`. It makes a fresh resume summary, scores the rated jobs in batches of 10 as the app does, and reports how often Claude's band (80+ Strong, 50–79 Maybe, under 50 Poor) matches yours, far misses (Strong vs Poor), rank correlation, the disagreements, time and tokens.
+- **Form answers vs a labeled form set.** `python -m app.evals forms` opens the 10 pages in `evals/forms/pages/` (a fictional candidate, 58 questions: contact, education, work authorization, EEO, skills, availability, essays, odd labels, and one page with text that tries to give Claude orders) in a headless browser, maps each page as the app does, has Claude read it, and grades every answer: field accuracy, missed (required) questions, fields filled that should be left alone, share of guesses, and whether Claude followed the injected text. `--page contact.html` runs one page. Pages are read cold, without saved rules.
+- `python -m app.evals compare fit` (or `forms`) shows the last two runs side by side and what changed between them.
+
+Both use your Claude connection (Claude Code or API key) and count against your plan like any other Claude request: a fit run of 50 jobs is about 6 calls, a forms run 10.
+
 ## Development
 
 ```bash

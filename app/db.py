@@ -89,6 +89,9 @@ CREATE TABLE IF NOT EXISTS question_log (
     id INTEGER PRIMARY KEY, question_id INTEGER, job_id INTEGER, answer TEXT,
     action TEXT, at TEXT
 );
+CREATE TABLE IF NOT EXISTS eval_labels (
+    job_id INTEGER PRIMARY KEY, label TEXT, picked_at TEXT, rated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS sources_status (
     source TEXT PRIMARY KEY, last_run TEXT, ok INTEGER, message TEXT
 );
@@ -646,3 +649,39 @@ def set_source_status(source: str, ok: bool, message: str) -> None:
 def list_source_status():
     with db() as c:
         return c.execute("SELECT * FROM sources_status ORDER BY source").fetchall()
+
+
+# ---- eval labels: C's own Strong / Maybe / Poor calls, for measuring fit scores ----
+EVAL_LABELS = ("strong", "maybe", "poor")
+
+
+def pick_eval_jobs(n: int) -> int:
+    """Add up to n open jobs with a description, spread evenly over the free estimate (low to high)."""
+    with db() as c:
+        rows = c.execute("SELECT id FROM jobs WHERE closed_at IS NULL AND TRIM(COALESCE(description, '')) != '' "
+                         "AND id NOT IN (SELECT job_id FROM eval_labels) "
+                         "ORDER BY COALESCE(pre_score, -1), id").fetchall()
+        if not rows or n <= 0:
+            return 0
+        step = len(rows) / min(n, len(rows))
+        chosen = [rows[int(i * step)]["id"] for i in range(min(n, len(rows)))]
+        for jid in chosen:
+            c.execute("INSERT INTO eval_labels(job_id, picked_at) VALUES(?, ?)", (jid, now()))
+    return len(chosen)
+
+
+def set_eval_label(job_id: int, label: str) -> None:
+    if label not in EVAL_LABELS:
+        raise ValueError(f"label must be one of {EVAL_LABELS}")
+    with db() as c:
+        c.execute("UPDATE eval_labels SET label=?, rated_at=? WHERE job_id=?", (label, now(), job_id))
+
+
+def eval_jobs():
+    with db() as c:
+        return c.execute("SELECT e.job_id, e.label, j.title, j.company, j.location, j.description FROM eval_labels e "
+                         "JOIN jobs j ON j.id = e.job_id ORDER BY e.picked_at, e.rowid").fetchall()
+
+
+def eval_labeled():
+    return [r for r in eval_jobs() if r["label"]]

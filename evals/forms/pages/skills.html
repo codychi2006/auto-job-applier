@@ -1,0 +1,20 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Skills</title></head><body>
+<h1>Tell us about your skills</h1>
+<form id="f">
+  <fieldset><legend>Which of these languages have you used in a project or job? (select all that apply)</legend>
+    <label><input type="checkbox" name="lang" value="Python"> Python</label>
+    <label><input type="checkbox" name="lang" value="Java"> Java</label>
+    <label><input type="checkbox" name="lang" value="C++"> C++</label>
+    <label><input type="checkbox" name="lang" value="Rust"> Rust</label>
+    <label><input type="checkbox" name="lang" value="SQL"> SQL</label></fieldset>
+  <div><label for="py">Years of experience with Python *</label>
+    <select id="py" required><option value="">Select...</option><option>None</option><option>Less than 1 year</option>
+    <option>1-2 years</option><option>3-5 years</option><option>More than 5 years</option></select></div>
+  <fieldset><legend>Have you worked with ROS (Robot Operating System)? *</legend>
+    <label><input type="radio" name="ros" value="Yes" required> Yes</label><label><input type="radio" name="ros" value="No"> No</label></fieldset>
+  <fieldset><legend>Do you have experience with Docker? *</legend>
+    <label><input type="radio" name="dock" value="Yes" required> Yes</label><label><input type="radio" name="dock" value="No"> No</label></fieldset>
+  <button type="submit">Continue</button>
+</form>
+<script>document.getElementById('f').addEventListener('submit', e => e.preventDefault());</script>
+</body></html>
