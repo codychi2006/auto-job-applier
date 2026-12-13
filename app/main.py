@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, answers, bigco, classify, coverpdf, db, extbridge, fieldfix, filler, finder, onsite, prescore, rulefix, rules, runner, trace
+from . import ai, answers, bigco, classify, coverpdf, db, extbridge, fieldfix, filler, finder, limits, onsite, prescore, rulefix, rules, runner, trace
 from .resume import ResumeError, extract_text
 from .sources import ats, careers_page
 from .sources.base import PoliteClient, is_blocked, make_job
@@ -156,7 +156,8 @@ def jobs_list(request: Request, status: str = "", q: str = "", min_score: str = 
                 categories=classify.CATEGORIES, flt=flt, sort=sort, show_closed=bool(show_closed),
                 remaining=ai.allowance(flt["terms"], flt["categories"])[0], cap=ai.score_cap(),
                 onsite=onsite.seen_counts(), site_names=SITE_NAMES, queue_batch=queue_batch(),
-                best_min=best_min(), best_count=len(best_queue(best_min())),
+                best_min=best_min(), best_count=len(best_queue(best_min())), fit_floor=limits.fit_floor(),
+                applied_today=limits.applied_today(), daily_cap=limits.daily_cap(),
                 manual_ids={j["id"] for j in jobs if filler.is_manual(j)})
 
 
@@ -655,6 +656,7 @@ def _profile(request: Request, **extra):
                 gmail_saved=bool(db.get_setting("gmail_app_password", "")),
                 page_patterns=db.page_patterns(), question_rules=db.question_rules(),
                 auto_submit=db.get_setting("auto_submit", "1") != "0",
+                fit_floor=limits.fit_floor(), daily_cap=limits.daily_cap(),
                 readings=answers.readings(), question_matches=answers.question_matches(),
                 choice_matches=rules.choice_matches(), read_pages=rules.read_pages(), exceptions=rules.exceptions(),
                 field_fixes=fieldfix.field_fixes(), ext_connected=extbridge.BRIDGE.connected())
@@ -777,6 +779,13 @@ async def profile_save(request: Request):
         if not par.isdigit() or not (1 <= int(par) <= 5):
             return _error(request, "Parallel Claude lookups must be a whole number from 1 to 5.")
         db.set_setting("parallel_lookups", par)
+    for key, top, what in (("fit_floor", 100, "Lowest fit score for Queue best jobs"),
+                           ("daily_cap", 500, "Most applications per day")):
+        val = str(form.pop(key, "")).strip()
+        if val:
+            if not val.isdigit() or int(val) > top:
+                return _error(request, f"{what} must be a whole number from 0 to {top}.")
+            db.set_setting(key, val)
     if form.pop("auto_submit_shown", ""):
         db.set_setting("auto_submit", "1" if form.pop("auto_submit", "") else "0")
     if form.pop("site_login_clear", ""):
@@ -1026,7 +1035,7 @@ def questions_delete(qid: int):
 # ---- queue best jobs (was the Quick lane) ----
 def best_min() -> int:
     v = db.get_setting("quick_min_score", "70")
-    return int(v) if v.isdigit() else 70
+    return max(int(v) if v.isdigit() else 70, limits.fit_floor())
 
 
 def best_queue(min_score: int) -> list:
@@ -1041,9 +1050,12 @@ def best_queue(min_score: int) -> list:
 @app.post("/queue/best", response_class=HTMLResponse)
 def queue_best(request: Request, min_score: str = Form("70"), batch: str = Form("")):
     """Queue every job at min_score or higher, best first, prepared `batch` at a time (joins a running run)."""
-    ms = int(min_score) if min_score.isdigit() else 70
+    ms = max(int(min_score) if min_score.isdigit() else 70, limits.fit_floor())
     n = max(1, min(int(batch), 10)) if batch.isdigit() else queue_batch()
     db.set_setting("quick_min_score", str(ms))
+    if limits.cap_reached():
+        return _error(request, f"Today's limit of {limits.daily_cap()} applications is reached, so Queue best jobs "
+                               "is off until tomorrow. Change it under Profile > Responsible use.", 409)
     db.set_setting("queue_batch", str(n))
     run = runner.current()
     if run is not None and run.active:
@@ -1053,6 +1065,8 @@ def queue_best(request: Request, min_score: str = Form("70"), batch: str = Form(
         return back("/review")
 
     def next_job(exclude):
+        if limits.cap_reached():
+            return None
         return next((j for j in best_queue(ms) if j["id"] not in exclude), None)
     try:
         runner.start_run(n, next_job, answers.lookup, profile=db.get_profile,
