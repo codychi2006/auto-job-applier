@@ -1068,6 +1068,12 @@ class Run:
         else:
             if self._no_ai:
                 return "unknown", [], None, False
+            hit = untrusted.looks_injected(snap.get("title"), " ".join(snap.get("headings") or []),
+                                           " ".join(snap.get("buttons") or []), snap.get("text"))
+            if hit:  # the page tries to instruct AI tools: Claude's verdict on it can't be trusted, so C does it
+                trace.log("assist.suspicious", job=job_id, fp=fp, phrase=hit)
+                return "unknown", [], (f"a page with text aimed at AI tools (“{hit}”), so the app left this step "
+                                       f"to you"), False
             try:
                 v = classify_page(snap, [k for k, _ in db.PROFILE_FIELDS if k in profile])
             except ai.AIStop as e:
