@@ -1,0 +1,19 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Questions</title></head><body>
+<h1>Application questions</h1>
+<form id="f">
+  <fieldset><legend>Are you legally authorized to work in the United States? *</legend>
+    <label><input type="radio" name="auth" value="Yes" required> Yes</label><label><input type="radio" name="auth" value="No"> No</label></fieldset>
+  <fieldset><legend>Will you now, or in the future, require sponsorship for employment visa status (e.g. H-1B)? *</legend>
+    <label><input type="radio" name="spon" value="Yes" required> Yes</label><label><input type="radio" name="spon" value="No"> No</label></fieldset>
+  <fieldset><legend>Are you 18 years of age or older? *</legend>
+    <label><input type="radio" name="age" value="Yes" required> Yes</label><label><input type="radio" name="age" value="No"> No</label></fieldset>
+  <fieldset><legend>Have you previously been employed by Northwind Robotics? *</legend>
+    <label><input type="radio" name="prev" value="Yes" required> Yes</label><label><input type="radio" name="prev" value="No"> No</label></fieldset>
+  <div><label for="hear">How did you hear about this job? *</label>
+    <select id="hear" required><option value="">Select...</option><option>LinkedIn</option><option>Company Website</option>
+    <option>Employee Referral</option><option>Career Fair</option><option>Other</option></select></div>
+  <div><label for="ref">If referred, employee's name</label><input id="ref"></div>
+  <button type="submit">Submit</button>
+</form>
+<script>document.getElementById('f').addEventListener('submit', e => e.preventDefault());</script>
+</body></html>

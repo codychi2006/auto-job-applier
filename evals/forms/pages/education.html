@@ -1,0 +1,20 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Education</title></head><body>
+<h1>Step 2 of 4: Education</h1>
+<form id="f">
+  <div><label for="school">School *</label>
+    <select id="school" required><option value="">Select...</option><option>Lakeshore Community College</option>
+    <option>Lakeview State University</option><option>Lakeview Technical Institute</option><option>Other</option></select></div>
+  <div><label for="deg">Degree *</label>
+    <select id="deg" required><option value="">Select...</option><option>Associate's Degree</option><option>Bachelor's Degree</option>
+    <option>Master's Degree</option><option>Ph.D.</option></select></div>
+  <div><label for="disc">Discipline *</label><input id="disc" required></div>
+  <div><label for="gmonth">Expected graduation month *</label>
+    <select id="gmonth" required><option value="">Month</option><option>January</option><option>May</option><option>August</option><option>December</option></select></div>
+  <div><label for="gyear">Expected graduation year *</label>
+    <select id="gyear" required><option value="">Year</option><option>2026</option><option>2027</option><option>2028</option><option>2029</option></select></div>
+  <div><label for="gpa">Cumulative GPA</label><input id="gpa"></div>
+  <div><label for="minor">Minor</label><input id="minor"></div>
+  <button type="button">Back</button><button type="submit">Next</button>
+</form>
+<script>document.getElementById('f').addEventListener('submit', e => e.preventDefault());</script>
+</body></html>

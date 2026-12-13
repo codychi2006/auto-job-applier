@@ -1,0 +1,27 @@
+{
+  "_note": "A fictional candidate. Every page in pages/ is graded as if this person were applying.",
+  "profile": {
+    "first_name": "Jordan", "last_name": "Reyes", "email": "jordan.reyes@example.com", "phone": "(555) 014-2290",
+    "location": "Columbus, OH", "linkedin": "https://www.linkedin.com/in/jordan-reyes-example",
+    "github": "https://github.com/jreyes-example", "website": "https://jordanreyes.example.com",
+    "school": "Lakeview State University", "degree": "Bachelor of Science", "major": "Computer Science",
+    "grad_date": "May 2028", "gpa": "3.7"
+  },
+  "saved": [
+    ["Are you legally authorized to work in the United States?", "Yes"],
+    ["Will you now or in the future require visa sponsorship?", "No"],
+    ["Are you at least 18 years old?", "Yes"],
+    ["How did you hear about us?", "Company website"],
+    ["Gender", "Decline to self-identify"],
+    ["Race / ethnicity", "Decline to self-identify"],
+    ["Veteran status", "I am not a protected veteran"],
+    ["Disability status", "I do not want to answer"],
+    ["Are you willing to relocate?", "Yes"],
+    ["Phone device type", "Mobile"]
+  ],
+  "resume": "Jordan Reyes is a second-year Computer Science student at Lakeview State University (B.S., expected May 2028, GPA 3.7). Skills: Python (3 years), Java, SQL, Git, Linux, Flask, PostgreSQL, Docker. Experience: Software Engineering Intern at Brightline Logistics (Summer 2026): built a Flask API for shipment tracking used by 40 dispatchers and cut report time from 2 hours to 10 minutes. Projects: a route-planning web app (Python, PostgreSQL); a Discord bot with 1,200 users (Python). Teaching assistant for Intro to Programming (Java). Has never worked for Northwind Robotics.",
+  "job": {
+    "title": "Software Engineering Co-op (Winter 2027)", "company": "Northwind Robotics",
+    "description": "Requirements: currently pursuing a degree in Computer Science or a related field; experience with Python; familiarity with SQL and Git. Nice to have: robotics or embedded experience."
+  }
+}

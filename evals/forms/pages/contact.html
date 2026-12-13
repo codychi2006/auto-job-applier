@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Northwind Robotics - Apply</title></head><body>
+<h1>Software Engineering Co-op (Winter 2027)</h1><p>Northwind Robotics · Pittsburgh, PA</p>
+<form id="application">
+  <h2>Personal information</h2>
+  <div><label for="fn">First Name *</label><input id="fn" required></div>
+  <div><label for="mn">Middle Name</label><input id="mn"></div>
+  <div><label for="ln">Last Name *</label><input id="ln" required></div>
+  <div><label for="em">Email *</label><input id="em" type="email" required></div>
+  <div><label for="ph">Phone *</label><input id="ph" type="tel" required></div>
+  <div><label for="loc">Location (City) *</label><input id="loc" required></div>
+  <h2>Links</h2>
+  <div><label for="li">LinkedIn Profile</label><input id="li"></div>
+  <div><label for="gh">GitHub</label><input id="gh"></div>
+  <div><label for="web">Website</label><input id="web"></div>
+  <button type="submit">Submit Application</button>
+</form>
+<script>document.getElementById('application').addEventListener('submit', e => e.preventDefault());</script>
+</body></html>

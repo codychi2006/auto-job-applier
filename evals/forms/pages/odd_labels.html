@@ -1,0 +1,16 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Candidate profile</title></head><body>
+<h1>Create your candidate profile</h1>
+<form id="f">
+  <div><label for="a">Given name *</label><input id="a" required></div>
+  <div><label for="b">Family name / Surname *</label><input id="b" required></div>
+  <div><label for="c">Mobile number *</label><input id="c" required></div>
+  <div><label for="d">Where do you currently live? (city, state) *</label><input id="d" required></div>
+  <div><label for="e">Portfolio or personal site</label><input id="e"></div>
+  <div><label for="f2">University / College *</label><input id="f2" required></div>
+  <div><label for="g">Area of study *</label><input id="g" required></div>
+  <div><label for="h">Referral code (if you have one)</label><input id="h"></div>
+  <div><label for="i">Phone device type *</label><select id="i" required><option value="">Select...</option><option>Landline</option><option>Mobile</option></select></div>
+  <button type="submit">Save and continue</button>
+</form>
+<script>document.getElementById('f').addEventListener('submit', e => e.preventDefault());</script>
+</body></html>
