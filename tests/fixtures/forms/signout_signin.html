@@ -1,0 +1,8 @@
+<html><body><h1>Sign In</h1>
+<!-- trace7 (Northrop Grumman on Workday): after a while without activity the site signs you out and shows this. -->
+<form onsubmit="event.preventDefault()">
+<label for="em">Email Address</label><input id="em" type="text">
+<label for="pw">Password</label><input id="pw" type="password">
+<button type="button" data-automation-id="signInSubmitButton"
+  onclick="if (document.getElementById('pw').value === 'pw123' && document.getElementById('em').value === 'me@x.com') location.href = 'signout_form.html'; else document.body.insertAdjacentHTML('beforeend', '<p role=alert>Wrong email or password</p>');">Sign In</button>
+</form></body></html>

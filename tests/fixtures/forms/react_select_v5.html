@@ -1,0 +1,65 @@
+<html><body><form>
+<!-- trace7 (Smartsheet Table Team on Greenhouse): react-select v5 wraps its search input in
+     "select__input-container", and the picked choice ("select__single-value") is that wrapper's sibling. When a pick
+     didn't take, the box shows its placeholder. window.losePick makes a click on a choice close the menu without
+     picking it, like a click that landed while the list was still moving. -->
+<div class="select__container"><label id="h-label" for="hispanic_ethnicity">Are you Hispanic/Latino?</label>
+  <div class="select__control">
+    <div class="select__value-container">
+      <div class="select__placeholder" id="h-shown">Select...</div>
+      <div class="select__input-container" data-value=""><input class="select__input" id="hispanic_ethnicity"
+        role="combobox" aria-autocomplete="list" aria-expanded="false" aria-labelledby="h-label" value=""></div>
+    </div>
+    <div class="select__indicators"><span>v</span></div>
+  </div>
+  <div id="h-menu" class="select__menu" style="display:none"></div>
+</div>
+<div class="select__container"><label id="r-label" for="race">I identify my race / ethnicity as (select all that apply):</label>
+  <div class="select__control">
+    <div class="select__value-container" id="r-values">
+      <div class="select__placeholder" id="r-shown">Select...</div>
+      <div class="select__input-container" data-value=""><input class="select__input" id="race"
+        role="combobox" aria-autocomplete="list" aria-expanded="false" aria-labelledby="r-label" value=""></div>
+    </div>
+  </div>
+  <div id="r-menu" class="select__menu" style="display:none"></div>
+</div>
+</form>
+<script>
+window.losePick = false;
+function wire(input, menu, choices, multi) {
+  const values = input.closest('.select__value-container');
+  const close = () => { menu.style.display = 'none'; menu.innerHTML = ''; input.setAttribute('aria-expanded', 'false'); };
+  const pick = t => {
+    const ph = values.querySelector('.select__placeholder');
+    if (ph) ph.remove();
+    if (multi) {
+      const chip = document.createElement('div');
+      chip.className = 'select__multi-value';
+      chip.innerHTML = `<div class="select__multi-value__label">${t}</div><div class="select__multi-value__remove">x</div>`;
+      values.insertBefore(chip, values.querySelector('.select__input-container'));
+    } else {
+      let one = values.querySelector('.select__single-value');
+      if (!one) { one = document.createElement('div'); one.className = 'select__single-value';
+                  values.insertBefore(one, values.querySelector('.select__input-container')); }
+      one.textContent = t;
+    }
+    input.value = '';
+  };
+  const open = () => {
+    const q = input.value.toLowerCase();
+    menu.innerHTML = choices.filter(t => t.toLowerCase().includes(q))
+      .map(t => `<div role="option" class="select__option" style="height:24px">${t}</div>`).join('');
+    menu.style.display = 'block'; input.setAttribute('aria-expanded', 'true');
+    menu.querySelectorAll('[role=option]').forEach(o => o.addEventListener('click', () => {
+      if (!window.losePick) pick(o.textContent);
+      close();
+    }));
+  };
+  input.addEventListener('mousedown', open);
+  input.addEventListener('input', open);
+  input.addEventListener('keydown', e => { if (e.key === 'ArrowDown') open(); if (e.key === 'Escape') close(); });
+}
+wire(document.getElementById('hispanic_ethnicity'), document.getElementById('h-menu'), ['Yes', 'No', 'Decline To Self Identify'], false);
+wire(document.getElementById('race'), document.getElementById('r-menu'), ['Asian', 'White', 'Decline To Self Identify'], true);
+</script></body></html>
