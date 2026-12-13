@@ -638,6 +638,32 @@ def draft(job_id: int, question: str = Form(...)):
 
 
 # ---- profile ----
+# ---- Rate jobs: C's own fit calls, for `python -m app.evals fit` ----
+@app.get("/eval/rate", response_class=HTMLResponse)
+def eval_rate_page(request: Request, edit: int | None = None):
+    rows = db.eval_jobs()
+    current = next((r for r in rows if r["job_id"] == edit), None) if edit else None
+    current = current or next((r for r in rows if not r["label"]), None)
+    req = ai.requirements_excerpt(current["description"], 3000) if current else ""
+    return page(request, "eval_rate.html", rows=rows, current=current, requirements=req,
+                rated=sum(1 for r in rows if r["label"]))
+
+
+@app.post("/eval/pick")
+def eval_pick(n: int = Form(50)):
+    db.pick_eval_jobs(max(1, min(n, 200)))
+    return back("/eval/rate")
+
+
+@app.post("/eval/rate/{job_id}")
+def eval_rate(job_id: int, label: str = Form(...)):
+    try:
+        db.set_eval_label(job_id, label)
+    except ValueError:
+        raise HTTPException(400, "Label must be strong, maybe or poor.")
+    return back("/eval/rate")
+
+
 @app.get("/profile", response_class=HTMLResponse)
 def profile_page(request: Request):
     return _profile(request)
