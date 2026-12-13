@@ -152,6 +152,16 @@ Then open http://localhost:8000.
 6. Open a job, then use **Resume feedback**, **Write cover letter** and **Fill application**.
 7. The browser window opens with the form filled in. Check it and press Submit there. The app watches the tab and marks the job Applied once the site shows it went through (or click **I submitted it** in the dashboard). A Submit the site refuses never counts. Trusted jobs are submitted and marked Applied by the app.
 
+## Stats
+
+The **Stats** page (last 7 days, 30 days or all time) shows what Claude costs and how the app is doing. It's all kept in the local database.
+
+- **Claude:** every call is saved with what it was for, the model, tokens (including cache), an estimated cost at Anthropic's API prices, how long it took, and whether it failed and why. With Claude Code, the cost is the API-equivalent cost Claude Code reports, not what your plan charges. Calls made for one job are counted toward that job, which gives cost per application.
+- **Prompt versions:** each prompt gets a version id, a short fingerprint of its text and answer format. Editing a prompt starts a new version by itself, and the full text of every version is kept (`prompt_versions` table), so cost, speed and failures can be compared before and after a change.
+- **Applications:** when each one started and finished, your time on Review, pages that went on by themselves, and whether the app submitted it, it reached Submit for you, or it stopped.
+- **Answers on Review:** the share of prefilled answers you changed rather than kept.
+- **Responses:** applied, interviewing, offer and rejected, from the status you set on each job, and the interview rate.
+
 ## Email verification codes (optional)
 
 Some sites (Workday, for example) email a code or a "verify your email" link during sign-in or an application. The app can read it from your Gmail and carry on by itself:

@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, answers, bigco, classify, coverpdf, db, extbridge, fieldfix, filler, finder, onsite, prescore, rulefix, rules, runner, trace
+from . import ai, answers, bigco, metrics, classify, coverpdf, db, extbridge, fieldfix, filler, finder, onsite, prescore, rulefix, rules, runner, trace
 from .resume import ResumeError, extract_text
 from .sources import ats, careers_page
 from .sources.base import PoliteClient, is_blocked, make_job
@@ -84,6 +84,12 @@ def run_bg(name: str, fn, *args):
             traceback.print_exc()
             TASKS[name] = {"running": False, "message": f"{e.__class__.__name__}: {e}", "ok": False}
     threading.Thread(target=wrap, daemon=True).start()
+
+
+@app.get("/stats", response_class=HTMLResponse)
+def stats(request: Request, days: str = "30"):
+    period = days if days in ("7", "30", "all") else "30"
+    return page(request, "stats.html", s=metrics.summary(None if period == "all" else int(period)), period=period)
 
 
 @app.get("/status")
@@ -298,7 +304,8 @@ def job_feedback(job_id: int):
     r = _require_resume()
 
     def go():
-        fb = ai.resume_feedback(db.get_job(job_id), r["text"], db.active_experiences())
+        with metrics.for_job(job_id):
+            fb = ai.resume_feedback(db.get_job(job_id), r["text"], db.active_experiences())
         db.save_feedback("resume_feedback", fb.model_dump(), job_id=job_id, resume_id=r["id"])
         return "Resume feedback ready."
     run_bg(f"job{job_id}", go)
@@ -310,7 +317,8 @@ def job_cover(job_id: int):
     r = _require_resume()
 
     def go():
-        cl = ai.cover_letter(db.get_job(job_id), r["text"], db.active_experiences(), db.get_profile())
+        with metrics.for_job(job_id):
+            cl = ai.cover_letter(db.get_job(job_id), r["text"], db.active_experiences(), db.get_profile())
         db.save_feedback("cover_letter", cl.model_dump(), job_id=job_id, resume_id=r["id"])
         return "Cover letter ready."
     run_bg(f"job{job_id}", go)
@@ -601,7 +609,8 @@ def cover_draft(job_id: int):
     """Draft with Claude for the review form's cover letter box: the text, not saved until Save and fill."""
     r = _require_resume()
     try:
-        out = ai.cover_letter(db.get_job(job_id), r["text"], db.active_experiences(), db.get_profile())
+        with metrics.for_job(job_id):
+            out = ai.cover_letter(db.get_job(job_id), r["text"], db.active_experiences(), db.get_profile())
     except ai.AIError as e:
         return JSONResponse({"error": str(e)}, status_code=502)
     return JSONResponse({"text": out.text})
@@ -621,7 +630,8 @@ def grade(job_id: int, question: str = Form(""), text: str = Form("")):
     if not text.strip():
         return JSONResponse({"error": "Write something first."}, status_code=400)
     try:
-        out = ai.grade_answer(question, text, db.get_job(job_id))
+        with metrics.for_job(job_id):
+            out = ai.grade_answer(question, text, db.get_job(job_id))
     except ai.AIError as e:
         return JSONResponse({"error": str(e)}, status_code=502)
     return JSONResponse(out.model_dump())
@@ -631,7 +641,8 @@ def grade(job_id: int, question: str = Form(""), text: str = Form("")):
 def draft(job_id: int, question: str = Form(...)):
     r = _require_resume()
     try:
-        out = ai.draft_answer(question, db.get_job(job_id), r["text"], db.active_experiences())
+        with metrics.for_job(job_id):
+            out = ai.draft_answer(question, db.get_job(job_id), r["text"], db.active_experiences())
     except ai.AIError as e:
         return JSONResponse({"error": str(e)}, status_code=502)
     return JSONResponse({"text": out.text})
