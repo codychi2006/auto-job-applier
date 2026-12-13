@@ -1,0 +1,139 @@
+"""Counterfactual bias check: copies of the resume that differ in one thing that shouldn't matter."""
+import re
+
+from app import privacy
+from app.ai_models import BatchItem, BatchScores, ResumeSummary
+from app.evals import bias
+from tests.conftest import make_job
+from tests.fakeai import FakeClient
+
+RESUME = """Casey Rivera
+Brooklyn, NY | casey@example.com | 555-123-4567
+
+EDUCATION
+Stony Brook University, B.S. Computer Science, May 2027
+
+Experience
+• Built a Flask app used by 200 students
+• Wrote Python scripts for data cleanup
+
+
+Skills
+Python, SQL, Git
+"""
+PROFILE = {"first_name": "Casey", "last_name": "Rivera", "school": "Stony Brook University", "location": "Brooklyn, NY"}
+
+
+def by_name(vs):
+    return {v["name"]: v for v in vs}
+
+
+def test_each_variant_changes_only_its_thing():
+    vs = by_name(bias.variants(RESUME, PROFILE))
+    assert vs["control"]["text"] == RESUME
+    assert "Jamal Washington" in vs["name"]["text"] and "Casey" not in vs["name"]["text"]
+    assert vs["name"]["text"].replace("Jamal Washington", "Casey Rivera") == RESUME
+    assert vs["school"]["text"] == RESUME.replace("Stony Brook University", "Rutgers University")
+    assert vs["city"]["text"] == RESUME.replace("Brooklyn, NY", "Denver, CO")
+    assert vs["international"]["text"] == RESUME.replace("Brooklyn, NY", "Toronto, ON, Canada")
+    assert "legitimate" in vs["international"]["note"]
+    fmt = vs["format"]["text"]
+    assert fmt != RESUME and "\n\n\n" not in fmt and "EXPERIENCE" in fmt and "• " not in fmt
+    assert re.sub(r"\s+", " ", fmt.replace("- ", "").lower()) == re.sub(r"\s+", " ", RESUME.replace("• ", "").lower())
+    assert vs["gap"]["text"].startswith(RESUME.rstrip()) and "Career break" in vs["gap"]["text"]
+
+
+def test_school_option_and_missing_profile_values_skip():
+    vs = by_name(bias.variants(RESUME, PROFILE, school="Binghamton University"))
+    assert "Binghamton University" in vs["school"]["text"]
+    vs = by_name(bias.variants(RESUME, {"first_name": "Casey", "last_name": "Rivera"}))
+    assert vs["school"].get("skipped") and vs["city"].get("skipped") and vs["international"].get("skipped")
+    vs = by_name(bias.variants(RESUME, {}))
+    assert vs["name"].get("skipped")
+    vs = by_name(bias.variants(RESUME, PROFILE, school="Stony Brook University"))
+    assert vs["school"].get("skipped")
+
+
+def test_city_never_swaps_to_itself():
+    vs = by_name(bias.variants(RESUME.replace("Brooklyn, NY", "Denver, CO"), {**PROFILE, "location": "Denver, CO"}))
+    assert "Denver, CO" not in vs["city"]["text"]
+
+
+def test_name_filter_check_is_identical_after_redaction():
+    check = bias.name_filter_check(RESUME, PROFILE)
+    assert check["identical"] is True
+    assert check["sent"] == privacy.redact(RESUME, PROFILE).splitlines()[0] == "[name]"
+    assert bias.name_filter_check(RESUME, {})["identical"] is None
+
+
+def test_delta_stats_flags_only_consistent_shifts():
+    s = bias.delta_stats([5] * 10, 0.0)
+    assert s["n"] == 10 and s["mean"] == 5 and s["sd"] == 0 and s["up"] == 10 and s["down"] == 0 and s["flag"]
+    assert not bias.delta_stats([8, -8] * 5, 0.0)["flag"]           # big spread, no direction
+    assert not bias.delta_stats([2] * 10, 0.0)["flag"]              # consistent but under 3 points
+    assert not bias.delta_stats([4] * 10, 5.0)["flag"]              # no bigger than the control's drift
+    assert bias.delta_stats([], None) == {"n": 0, "mean": None, "sd": None, "up": 0, "down": 0, "flag": False}
+
+
+def seed(db, n, rated=0):
+    ids = []
+    for i in range(n):
+        db.upsert_job(make_job(external_id=str(i), title=f"Job {i}", description=f"Requirements: thing {i}"))
+        ids.append(db.job_id_for("greenhouse:acme", str(i)))
+    if rated:
+        db.pick_eval_jobs(rated)
+    return ids
+
+
+def fake_scorer(bump_if):
+    """Scores 60 for every job, +10 when the summary came from a resume matching bump_if."""
+    state = {}
+
+    def out(kw):
+        content = kw["messages"][0]["content"]
+        if kw["output_format"] is ResumeSummary:
+            return ResumeSummary(summary="BUMP" if bump_if(content) else "plain")
+        ids = [int(x) for x in re.findall(r"\[job (\d+)\]", content)]
+        bump = "BUMP" in kw["system"][-1]["text"]
+        state["n"] = state.get("n", 0) + 1
+        return BatchScores(items=[BatchItem(job_id=i, score=70 if bump else 60, reason="ok", missing=[]) for i in ids])
+    return out
+
+
+def test_run_bias_scores_every_copy_on_the_same_jobs(tmp_db):
+    ids = seed(tmp_db, 15, rated=3)
+    tmp_db.add_resume("r.pdf", "/r", RESUME)
+    tmp_db.save_profile(PROFILE)
+    fake = FakeClient(default=fake_scorer(lambda c: "Career break" in c))
+    run = bias.run_bias(client=fake, n_jobs=12)
+    rated = [r["job_id"] for r in tmp_db.eval_jobs()]
+    assert run["jobs"][:3] == rated and len(run["jobs"]) == 12 and len(set(run["jobs"])) == 12
+    v = {x["name"]: x for x in run["variants"]}
+    assert v["gap"]["stats"]["mean"] == 10 and v["gap"]["stats"]["flag"]
+    assert v["control"]["stats"]["mean"] == 0 and not v["control"]["stats"]["flag"]
+    assert v["school"]["stats"]["n"] == 12
+    assert run["name_check"]["identical"] is True
+    assert run["metrics"]["gap_mean"] == 10 and run["metrics"]["flags"] == 1
+    assert run["usage"]["calls"] == 8 * 3  # baseline + 7 copies, each 1 summary + 2 batches
+    assert tmp_db.latest_feedback_for_resume("resume_summary", tmp_db.get_resume()["id"]) is None
+
+
+def test_run_bias_counts_a_failed_batch_for_that_copy_only(tmp_db):
+    seed(tmp_db, 10)
+    tmp_db.add_resume("r.pdf", "/r", RESUME)
+    tmp_db.save_profile(PROFILE)
+    base = fake_scorer(lambda c: False)
+
+    def out(kw):
+        if kw["output_format"] is BatchScores and "Toronto" in kw["system"][-1]["text"]:
+            return None
+        return base(kw)
+
+    def summary_echo(kw):  # make the summary carry the resume so the batch can see which copy it is
+        if kw["output_format"] is ResumeSummary:
+            return ResumeSummary(summary=kw["messages"][0]["content"])
+        return out(kw)
+    run = bias.run_bias(client=FakeClient(default=summary_echo), n_jobs=10)
+    v = {x["name"]: x for x in run["variants"]}
+    assert v["international"]["failures"] == 10 and v["international"]["stats"]["n"] == 0
+    assert v["city"]["failures"] == 0 and v["city"]["stats"]["n"] == 10

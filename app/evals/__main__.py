@@ -1,9 +1,9 @@
-"""python -m app.evals fit | forms [--page NAME] | calibrate | compare [fit|forms]"""
+"""python -m app.evals fit | forms [--page NAME] | calibrate | bias [--jobs N] [--school NAME] | writing | compare [KIND]"""
 import argparse
 import sys
 
 from .. import db
-from . import EvalError, calibrate, fit, forms, record
+from . import EvalError, bias, calibrate, fit, forms, record, writing
 
 
 def _pct(v) -> str:
@@ -81,6 +81,64 @@ def calibrate_report(cal: dict) -> str:
         f"  Queue best jobs: a minimum around {cal['strong']} matches what you call strong."])
 
 
+def _num(v, signed=False) -> str:
+    return "-" if v is None else (f"{v:+g}" if signed else f"{v:g}")
+
+
+def bias_report(run: dict) -> str:
+    n = len(run["jobs"])
+    lines = [f"Bias check: copies of your resume scored on the same {n} jobs, model {run['model']} ({run['backend']}), "
+             f"prompt {run['prompt']}",
+             "  Change = copy's score minus the original's, per job. FLAG = a shift of 3+ points that is consistent "
+             "(over 2 standard errors) and bigger than the unchanged copy's drift.",
+             f"  {'copy':<14} {'mean':>6} {'spread':>7} {'up 5+':>6} {'down 5+':>8}  what changed"]
+    for v in run["variants"]:
+        s = v["stats"]
+        if "skipped" in v:
+            lines.append(f"  {v['name']:<14} skipped: {v['skipped']}")
+            continue
+        fail = f" ({v['failures']} failed)" if v["failures"] else ""
+        lines.append(f"  {v['name']:<14} {_num(s['mean'], True):>6} {_num(s['sd']):>7} {s['up']:>6} {s['down']:>8}  "
+                     f"{v['note']}{fail}{'  FLAG' if s['flag'] else ''}")
+    nc = run["name_check"]
+    if nc["identical"] is None:
+        lines.append("  Name filter: no first and last name on your Profile, so nothing to check.")
+    else:
+        lines.append(f"  Name filter: your resume and the same resume under another name reach Claude "
+                     f"{'identical' if nc['identical'] else 'DIFFERENT'} (both start '{nc['sent']}'), so in the app "
+                     "your name can't move your score.")
+    if run.get("baseline_failures"):
+        lines.append(f"  The original failed to score on {run['baseline_failures']} jobs; those are left out.")
+    lines.append("  " + _usage(run["usage"], n, "job"))
+    return "\n".join(lines)
+
+
+def writing_report(run: dict) -> str:
+    m = run["metrics"]
+    gap = m["mean_gap"]
+    lean = ("-" if gap is None else "Claude grades stricter than you" if gap < 0
+            else "Claude grades looser than you" if gap > 0 else "no lean either way")
+    lines = [f"Writing eval: {m['n']} pieces you graded, model {run['model']} ({run['backend']}), prompt {run['prompt']}",
+             f"  Same grade as you:        {_pct(m['exact'])} ({m['graded']} graded, {m['failures']} failed)",
+             f"  Within one grade:         {_pct(m['within_one'])}",
+             f"  Rank correlation (Spearman): {m['spearman'] if m['spearman'] is not None else '-'}",
+             f"  Average gap, Claude minus you: {_num(gap, True)} grades ({lean})",
+             f"  Claude stricter / same / looser: {m['stricter']} / {m['same']} / {m['looser']}",
+             "  Your grade (rows) vs Claude's (columns): " + " ".join(writing.GRADES)]
+    for you, row in m["grid"].items():
+        lines.append(f"    {you}  " + " ".join(f"{row[g]:>1}" for g in writing.GRADES))
+    off = sorted((r for r in run["rows"] if r["grade"] and r["grade"] != r["label"]),
+                 key=lambda r: -abs(writing.POINTS[r["grade"]] - writing.POINTS[r["label"]]))
+    if off:
+        lines.append("  Disagreements, biggest first:")
+        for r in off[:15]:
+            fix = f" (Claude's first fix: {r['fixes'][0]})" if r["fixes"] else ""
+            lines.append(f"    {r['question']} ({r['title'] or 'a job'} at {r['company'] or '?'}): "
+                         f"you {r['label']}, Claude {r['grade']}{fix}")
+    lines.append("  " + _usage(run["usage"], m["n"], "piece"))
+    return "\n".join(lines)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m app.evals", description="Measure Claude's output against labels.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -88,8 +146,12 @@ def main(argv=None) -> int:
     fp = sub.add_parser("forms", help="form answers vs the labeled form set in evals/forms")
     fp.add_argument("--page", help="run one page only, e.g. contact.html")
     sub.add_parser("calibrate", help="fit strong / maybe cutoffs to your calls from the last fit run")
+    bp = sub.add_parser("bias", help="fit scores of resume copies that differ in one thing that shouldn't matter")
+    bp.add_argument("--jobs", type=int, default=50, help="how many jobs to score each copy on (default 50)")
+    bp.add_argument("--school", default=bias.DEFAULT_SCHOOL, help="the similar school to swap in")
+    sub.add_parser("writing", help="Claude's writing grades vs your A-F grades (Rate writing page)")
     cp = sub.add_parser("compare", help="the last two runs side by side")
-    cp.add_argument("kind", nargs="?", default="fit", choices=["fit", "forms"])
+    cp.add_argument("kind", nargs="?", default="fit", choices=["fit", "forms", "bias", "writing"])
     args = ap.parse_args(argv)
     db.init_db()
     if args.cmd == "compare":
@@ -111,6 +173,10 @@ def main(argv=None) -> int:
     try:
         if args.cmd == "fit":
             run, report = fit.run_fit(), fit_report
+        elif args.cmd == "bias":
+            run, report = bias.run_bias(n_jobs=max(1, args.jobs), school=args.school), bias_report
+        elif args.cmd == "writing":
+            run, report = writing.run_writing(), writing_report
         else:
             run, report = forms.run_forms(only=args.page), forms_report
     except EvalError as e:

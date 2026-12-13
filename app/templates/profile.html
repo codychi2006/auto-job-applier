@@ -37,6 +37,7 @@
 <div><button class="primary">Save</button></div></form>
 <h3 id="eval">Measuring Claude</h3>
 <p><a href="/eval/rate">Rate jobs</a>: give your own Strong / Maybe / Poor call on a sample of jobs, then run <code>python -m app.evals fit</code> to see how often Claude's fit score agrees with you.</p>
+<p><a href="/eval/writing">Rate writing</a>: grade your saved cover letters and written answers A to F yourself, then run <code>python -m app.evals writing</code> to see how Claude's writing grade compares with yours.</p>
 <h3 id="own-chrome">Filling in your own Chrome</h3>
 <p>Chrome extension: <b>{{ 'connected' if ext_connected else 'not connected' }}</b>.
 <small>For sites that refuse the app's browser: install the extension from the app's <code>extension</code> folder (see the README), then use <b>Open in my Chrome</b> on the job.</small></p>
