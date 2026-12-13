@@ -93,3 +93,54 @@ def log_call(*, purpose, model, backend, version, prompt_text, usage=None, cost=
                        int(latency_ms or 0), 1 if ok else 0, (error or None) and str(error)[:300]))
     except Exception:
         pass
+
+
+# ---- application runs ----
+FINISHED = {"done": None, "error": "failed", "manual": "manual", "dropped": "dropped"}
+_runs: dict[tuple, dict] = {}  # (database, job id) -> {"row": run row id, "since": when Review started, "outcome": ...}
+_runs_lock = threading.Lock()
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _iso(t: float) -> str:
+    return datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds")
+
+
+def on_state(slot, old, new) -> None:
+    """A Slot changed state: keep its application's row up to date. One row per job while the app runs: a job
+    that stopped and is continued or tried again stays the same application."""
+    try:
+        _on_state(slot, old, new)
+    except Exception:
+        pass
+
+
+def _on_state(slot, old, new):
+    if new == "queued":
+        return
+    now, job = _now(), slot.job_id
+    key = (str(db.db_path()), job)  # each database (each test) keeps its own runs
+    with _runs_lock, db.db() as c:
+        run = _runs.get(key)
+        if run is None or run["outcome"] in ("ready_for_you", "submitted_by_app") and new not in FINISHED:
+            cur = c.execute("INSERT INTO app_runs(job_id, started_at, review_s) VALUES(?,?,0)", (job, _iso(now)))
+            run = _runs[key] = {"row": cur.lastrowid, "since": None, "outcome": None}
+        elif run["outcome"] is not None and new not in FINISHED:  # continued after it stopped
+            c.execute("UPDATE app_runs SET outcome=NULL, finished_at=NULL WHERE id=?", (run["row"],))
+            run["outcome"] = None
+        if run["since"] is not None and new != "ready":  # left Review
+            c.execute("UPDATE app_runs SET review_s=review_s+? WHERE id=?", (now - run["since"], run["row"]))
+            run["since"] = None
+        if new == "ready":
+            if run["since"] is None:
+                run["since"] = now
+            c.execute("UPDATE app_runs SET ready_at=COALESCE(ready_at, ?) WHERE id=?", (_iso(now), run["row"]))
+        if new in FINISHED:
+            outcome = FINISHED[new] or ("submitted_by_app" if getattr(slot, "submitted", False) else "ready_for_you")
+            run["outcome"] = outcome
+            c.execute("UPDATE app_runs SET outcome=?, finished_at=?, pages=?, auto_pages=? WHERE id=?",
+                      (outcome, _iso(now), getattr(slot, "page", None), len(getattr(slot, "auto_pages", []) or []),
+                       run["row"]))

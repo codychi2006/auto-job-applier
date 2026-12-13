@@ -4,13 +4,14 @@ One worker thread drives the browser (open, prefill). Question lookups run in a 
 also passes the app-wide gate in ai._call. Saving a review happens on the request thread.
 """
 import dataclasses
+import functools
 import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
-from . import ai, answers, coverpdf, db, fieldfix, filler, mailcodes, readpage, rules, trace
+from . import ai, answers, coverpdf, db, fieldfix, filler, mailcodes, metrics, readpage, rules, trace
 from .pagemap import field_for
 from .ai_models import MissedQuestion
 from .sections import entries_for, skills_for, websites_for
@@ -254,6 +255,12 @@ class Slot:
     def __post_init__(self):
         self.extras = _EXTRAS.setdefault(self.job_id, self.extras)  # kept across Continue / Try again
 
+    def __setattr__(self, name, value):
+        old = self.__dict__.get(name) if name == "state" else None
+        object.__setattr__(self, name, value)
+        if name == "state" and value != old:
+            metrics.on_state(self, old, value)  # time per application and how it ended (Stats page)
+
 
 class _Moved(Exception):
     """Saved steps took the tab off the page being prepared: (outcome, fields) of where it is now."""
@@ -302,6 +309,15 @@ def no_ai_lookup(label, ftype):
     return answers.lookup(label, ftype, matcher=lambda t, c: None, classifier=answers.rule_kind, learn=False)
 
 
+def _tag_job(method):
+    """Claude calls the method makes are counted for its job (Stats page)."""
+    @functools.wraps(method)
+    def run(self, job_id, *args, **kw):
+        with metrics.for_job(job_id):
+            return method(self, job_id, *args, **kw)
+    return run
+
+
 class Run:
     def __init__(self, size, next_job, lookup, profile, resume_path, session=None, queue=None,
                  interpret=None, picker=None):
@@ -344,6 +360,10 @@ class Run:
         with self._cond:
             self.stopped = True
             self._cond.notify_all()
+
+    def _spawn(self, slot, fn, *args):
+        """Run fn in the lookup pool; Claude calls it makes are counted for slot's job (Stats page)."""
+        return self._pool.submit(metrics.with_job(slot.job_id, fn), *args)
 
     def close(self):
         with self._cond:
@@ -409,6 +429,7 @@ class Run:
         slot.recheck_note = "Nothing new on a normal retry, so Claude re-read the page."
         self._plan(slot, fields, force=True)
 
+    @_tag_job
     def tell(self, job_id: int, text: str) -> str:
         """C told Claude what to do on a form waiting for review, or on a page the app paused on. Claude turns it
         into steps, the app checks and runs them in the tab, saves them as a rule for this site and page layout
@@ -598,17 +619,21 @@ class Run:
                         continue
                     self._cond.wait(0.5)
             try:
-                if action == "open":
-                    self._open(*arg)
-                elif action == "next":
-                    self._next(arg)
-                elif action == "captcha":
-                    self._check_captcha(arg)
-                else:
-                    self._prefill(arg)
+                with metrics.for_job(arg[0].job_id if action == "open" else arg):
+                    self._dispatch(action, arg)
             except Exception as e:  # never let one job kill the worker
                 trace.log("worker.error", action=action, error=str(e))
                 self._fail(arg[0] if action == "open" else self.slot(arg), str(e))
+
+    def _dispatch(self, action, arg):
+        if action == "open":
+            self._open(*arg)
+        elif action == "next":
+            self._next(arg)
+        elif action == "captcha":
+            self._check_captcha(arg)
+        else:
+            self._prefill(arg)
 
     def _fail(self, slot, msg):
         if slot is None:
@@ -1246,7 +1271,7 @@ class Run:
             if staged:
                 self._stage_done(slot)
             elif reads:
-                self._pool.submit(self._read_then_prefill, slot, force)
+                self._spawn(slot, self._read_then_prefill, slot, force)
             else:
                 self._queue_prefill(slot)
         if not pending:
@@ -1280,7 +1305,7 @@ class Run:
                 done_one()
 
         for q in pending:
-            self._pool.submit(run_one, q)
+            self._spawn(slot, run_one, q)
 
     # ---- two-stage fill: the rules' answers are typed at once, Claude's work after ----
     def _base_map(self, slot):
@@ -1320,7 +1345,7 @@ class Run:
             slot.waiting -= 1
             last = slot.waiting == 0
         if last:
-            self._pool.submit(self._finish_page, slot)
+            self._spawn(slot, self._finish_page, slot)
 
     def _finish_page(self, slot) -> None:
         """After the first prefill and the lookups: Claude reads the page, what it and the lookups added is typed,
@@ -1607,7 +1632,7 @@ class Run:
                 or db.latest_feedback("cover_letter", slot.job_id)):
             return
         slot.cover_drafting = True
-        self._pool.submit(self._draft_cover, slot)
+        self._spawn(slot, self._draft_cover, slot)
 
     def _draft_cover(self, slot) -> None:
         try:
@@ -1778,7 +1803,7 @@ class Run:
             trace.log("prefill.first", job=job_id, typed=len(values))
             return self._stage_done(slot)
         if self._has_followups(slot):  # Claude reads again off the browser worker, so other jobs keep moving
-            self._pool.submit(self._followups_then_ready, slot, values)
+            self._spawn(slot, self._followups_then_ready, slot, values)
             return
         self._prefill_done(slot, values)
 
@@ -1829,6 +1854,7 @@ class Run:
                    for q in plan.questions if q.field.required and not q.not_question)
 
     # ---- review ----
+    @_tag_job
     def save_review(self, job_id: int, form: dict, cover_path=None) -> None:
         """Type in what changed, clear skipped prefills C didn't touch, then record answers under C's rules."""
         with self._cond:
