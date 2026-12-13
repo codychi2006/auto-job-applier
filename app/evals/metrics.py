@@ -5,9 +5,13 @@ LABELS = ("strong", "maybe", "poor")
 UNTICKED = {"no", "false", "unchecked", "off"}
 
 
-def band(score: int) -> str:
-    """The fit prompt's own bands: 80+ strong, 50-79 plausible with gaps, below 50 poor."""
-    return "strong" if score >= 80 else "maybe" if score >= 50 else "poor"
+PROMPT_CUTS = (80, 50)  # the fit prompt's own bands: 80+ strong, 50-79 plausible with gaps, below 50 poor
+
+
+def band(score: int, cuts: tuple[int, int] = PROMPT_CUTS) -> str:
+    """strong at cuts[0] or more, maybe at cuts[1] or more, else poor."""
+    strong, maybe = cuts
+    return "strong" if score >= strong else "maybe" if score >= maybe else "poor"
 
 
 def _ranks(xs):
@@ -37,11 +41,11 @@ def spearman(xs, ys) -> float | None:
     return round(sum((a - mx) * (b - my) for a, b in zip(rx, ry)) / (vx * vy) ** 0.5, 4)
 
 
-def fit_metrics(rows: list[dict]) -> dict:
+def fit_metrics(rows: list[dict], cuts: tuple[int, int] = PROMPT_CUTS) -> dict:
     scored = [r for r in rows if r.get("score") is not None]
     confusion = {lab: {b: 0 for b in LABELS} for lab in LABELS}
     for r in scored:
-        confusion[r["label"]][band(r["score"])] += 1
+        confusion[r["label"]][band(r["score"], cuts)] += 1
     agree = sum(confusion[lab][lab] for lab in LABELS)
     far = confusion["strong"]["poor"] + confusion["poor"]["strong"]
     mean = {}
@@ -52,7 +56,7 @@ def fit_metrics(rows: list[dict]) -> dict:
     return {"n": len(rows), "scored": len(scored), "failures": len(rows) - len(scored),
             "agreement": agree / len(scored) if scored else None, "far_misses": far,
             "spearman": spearman([order[r["label"]] for r in scored], [r["score"] for r in scored]),
-            "confusion": confusion, "mean_score": mean}
+            "confusion": confusion, "mean_score": mean, "cutoffs": {"strong": cuts[0], "maybe": cuts[1]}}
 
 
 def _norm(s) -> str:

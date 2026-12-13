@@ -1,9 +1,9 @@
-"""python -m app.evals fit | forms [--page NAME] | bias [--jobs N] [--school NAME] | writing | compare [KIND]"""
+"""python -m app.evals fit | forms [--page NAME] | calibrate | bias [--jobs N] [--school NAME] | writing | compare [KIND]"""
 import argparse
 import sys
 
 from .. import db
-from . import EvalError, bias, fit, forms, record, writing
+from . import EvalError, bias, calibrate, fit, forms, record, writing
 
 
 def _pct(v) -> str:
@@ -16,18 +16,30 @@ def _usage(u: dict, n: int, what: str) -> str:
     return f"{u['calls']} Claude calls in {u['seconds']:.0f}s{per}{tokens}"
 
 
+def _cuts(m: dict) -> tuple[int, int]:
+    c = m.get("cutoffs") or {}
+    return (c["strong"], c["maybe"]) if c else fit.metrics.PROMPT_CUTS
+
+
 def fit_report(run: dict) -> str:
     m = run["metrics"]
+    cuts = _cuts(m)
     lines = [f"Fit eval: {m['n']} jobs you rated, model {run['model']} ({run['backend']}), prompt {run['prompt']}",
              f"  Agreement with your call:  {_pct(m['agreement'])} ({m['scored']} scored, {m['failures']} failed)",
              f"  Far misses (strong vs poor): {m['far_misses']}",
              f"  Rank correlation (Spearman): {m['spearman'] if m['spearman'] is not None else '-'}",
              "  Mean score by your call:   " + ", ".join(f"{k} {v if v is not None else '-'}"
                                                        for k, v in m["mean_score"].items()),
+             f"  Bands: strong {cuts[0]}+, maybe {cuts[1]}-{cuts[0] - 1}"
+             + ("" if cuts == fit.metrics.PROMPT_CUTS else " (calibrated; the prompt's own are 80 / 50)"),
              "  Your call (rows) vs Claude's band (columns): strong / maybe / poor"]
     for lab, row in m["confusion"].items():
         lines.append(f"    {lab:<7} {row['strong']:>4} {row['maybe']:>6} {row['poor']:>5}")
-    misses = [r for r in run["rows"] if r["score"] is not None and fit.metrics.band(r["score"]) != r["label"]]
+    h = run.get("held_out")
+    if h:
+        lines.append(f"  Jobs rated after calibration (held out): {h['n']}, agreement {_pct(h['agreement'])}, "
+                     f"far misses {h['far_misses']}, Spearman {h['spearman'] if h['spearman'] is not None else '-'}")
+    misses = [r for r in run["rows"] if r["score"] is not None and fit.metrics.band(r["score"], cuts) != r["label"]]
     if misses:
         lines.append("  Disagreements:")
         lines += [f"    {r['title']} at {r['company']}: you {r['label']}, Claude {r['score']} ({r['reason']})"
@@ -53,6 +65,20 @@ def forms_report(run: dict) -> str:
         lines += [f"    {r['page']} / {r['question']}: {r['outcome']} (got {r['got'] or 'nothing'})" for r in bad]
     lines.append("  " + _usage(run["usage"], m["pages"], "page"))
     return "\n".join(lines)
+
+
+def calibrate_report(cal: dict) -> str:
+    b, i = cal["before"], cal["in_sample"]
+    return "\n".join([
+        f"Calibrated fit bands from {len(cal['job_ids'])} jobs you rated (run {cal['from_run']}):",
+        f"  Prompt bands 80 / 50:            agreement {_pct(b['agreement'])}, far misses {b['far_misses']}",
+        f"  New bands {cal['strong']} / {cal['maybe']}, on these jobs:  agreement {_pct(i['agreement'])}, "
+        f"far misses {i['far_misses']}",
+        f"  New bands, cross-validated (5 folds, each fold scored with bands fitted on the rest): "
+        f"{_pct(cal['cv_agreement'])}",
+        "  The cross-validated number is the honest one. To check on new jobs: rate more on the Rate jobs page,",
+        "  run the fit eval again, and read the 'rated after calibration' line.",
+        f"  Queue best jobs: a minimum around {cal['strong']} matches what you call strong."])
 
 
 def _num(v, signed=False) -> str:
@@ -119,6 +145,7 @@ def main(argv=None) -> int:
     sub.add_parser("fit", help="fit scores vs your Strong / Maybe / Poor calls (Rate jobs page)")
     fp = sub.add_parser("forms", help="form answers vs the labeled form set in evals/forms")
     fp.add_argument("--page", help="run one page only, e.g. contact.html")
+    sub.add_parser("calibrate", help="fit strong / maybe cutoffs to your calls from the last fit run")
     bp = sub.add_parser("bias", help="fit scores of resume copies that differ in one thing that shouldn't matter")
     bp.add_argument("--jobs", type=int, default=50, help="how many jobs to score each copy on (default 50)")
     bp.add_argument("--school", default=bias.DEFAULT_SCHOOL, help="the similar school to swap in")
@@ -129,6 +156,19 @@ def main(argv=None) -> int:
     db.init_db()
     if args.cmd == "compare":
         print(record.compare_text(args.kind))
+        return 0
+    if args.cmd == "calibrate":
+        runs = record.last_runs("fit", 1)
+        if not runs:
+            print("Run the fit eval first: python -m app.evals fit", file=sys.stderr)
+            return 1
+        try:
+            cal = calibrate.calibrate(runs[0])
+        except EvalError as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        print(calibrate_report(cal))
+        print(f"Saved {record.save_calibration(cal)}")
         return 0
     try:
         if args.cmd == "fit":

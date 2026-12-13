@@ -94,7 +94,8 @@ MAP_JS = r"""
   const chip = el => { const box = el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id^="formField"]');
     const items = box ? [...box.querySelectorAll('[data-automation-id=selectedItem]')] : [];
     return items.map(x => clean(x.innerText)).filter(Boolean).join('; '); };
-  const blank = {test: t => /^(select( an?)?( one| option)?|choose( one)?|please (select|choose)( one)?|)$/i.test(String(t || '').replace(/[^a-z ]/gi, ' ').replace(/\s+/g, ' ').trim())};  // no choice yet ("Select...", "–Select–", "-- Choose --")
+  // A choice holding a digit ("2028", "3+") is never a placeholder, though stripping non-letters would empty it.
+  const blank = {test: t => !/\d/.test(String(t || '')) && /^(select( an?)?( one| option)?|choose( one)?|please (select|choose)( one)?|)$/i.test(String(t || '').replace(/[^a-z ]/gi, ' ').replace(/\s+/g, ' ').trim())};  // no choice yet ("Select...", "–Select–", "-- Choose --")
   const common = els => { let a = els[0].parentElement; while (a && !els.every(e => a.contains(e))) a = a.parentElement; return a; };
 
   const controls = []; const owner = new Map();  // element -> control id: its subtree is the control's
@@ -175,6 +176,8 @@ MAP_JS = r"""
       else { const t = clean(el.innerText);  // an aria-label ending with the current choice ("State –Select–")
         if (t && label.length > t.length && label.endsWith(t)) label = clean(label.slice(0, -t.length)); }
     }
+    const box = type === 'checkbox' || el.getAttribute('role') === 'checkbox' || el.getAttribute('role') === 'switch';
+    if (!label && box) label = optText(el);  // its own wrapping label, before the text of the question above it
     if (!label) label = clean(el.placeholder) || near(el);
     const required = rq || el.required || el.getAttribute('aria-required') === 'true';
     let c;
@@ -183,9 +186,8 @@ MAP_JS = r"""
       const o = el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
       const st = o && el.value !== '' && !blank.test(clean(o.text)) ? clean(o.text) : '';
       c = {kind: 'select', options: [...el.options].filter(o => o.value !== '' && !blank.test(clean(o.text))).map(o => clean(o.text)), state: st, filled: !!st};
-    } else if (type === 'checkbox' || role === 'checkbox' || role === 'switch') {
+    } else if (box) {
       const on = isInput ? el.checked : el.getAttribute('aria-checked') === 'true';
-      if (!label) label = optText(el);
       c = {kind: 'checkbox', options: [], state: on ? 'checked' : '', filled: on};
     } else if (chip(el)) {  // Workday search box already answered: the chip is the answer, never retyped
       c = {kind: 'combobox', options: [], state: chip(el), filled: true};
@@ -296,8 +298,9 @@ class PageMap:
 
 
 # Bumped when what Claude is told about a page changes, so pages read under the old instructions are read again
-# (2: optional questions are no longer skipped as "not a question"; 3: Claude can ask you an optional one).
-READ_VERSION = 3
+# (2: optional questions are no longer skipped as "not a question"; 3: Claude can ask you an optional one;
+# 4: number-only dropdowns show their choices, a lone checkbox shows its own label, choice controls need a choice).
+READ_VERSION = 4
 
 
 def _sig(host: str, lines: list, controls: dict) -> str:

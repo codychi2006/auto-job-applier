@@ -69,6 +69,28 @@ def last_runs(kind: str, n: int = 2) -> list[dict]:
     return [json.loads(f.read_text()) for f in files]
 
 
+def _calibration_path() -> Path:
+    return runs_dir() / "calibration.json"
+
+
+def save_calibration(cal: dict) -> Path:
+    path = _calibration_path()
+    path.write_text(json.dumps(cal, indent=2))
+    return path
+
+
+def load_calibration() -> dict | None:
+    path = _calibration_path()
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def cutoffs() -> tuple[int, int]:
+    """(strong, maybe) from `python -m app.evals calibrate`, or the fit prompt's own 80 / 50."""
+    from .metrics import PROMPT_CUTS
+    cal = load_calibration()
+    return (int(cal["strong"]), int(cal["maybe"])) if cal else PROMPT_CUTS
+
+
 def _fmt(v) -> str:
     if isinstance(v, float):
         return f"{v:.3g}"
@@ -83,7 +105,7 @@ def compare_text(kind: str) -> str:
         return f"Only one {kind} run so far ({runs[0]['at']}); run it again after a change to compare."
     new, old = runs
     lines = [f"{kind}: {old['at']} -> {new['at']}"]
-    changed = [f"{k} {old.get(k)} -> {new.get(k)}" for k in ("model", "backend", "prompt", "commit")
+    changed = [f"{k} {old.get(k)} -> {new.get(k)}" for k in ("model", "backend", "prompt", "commit", "cutoffs")
                if old.get(k) != new.get(k)]
     lines.append("Changed: " + (", ".join(changed) if changed else "nothing (same model, prompt and commit)"))
     for k, v in new.get("metrics", {}).items():
