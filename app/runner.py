@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
-from . import ai, answers, coverpdf, db, fieldfix, filler, mailcodes, readpage, rules, trace
+from . import ai, answers, coverpdf, db, fieldfix, filler, mailcodes, privacy, readpage, rules, trace
 from .pagemap import field_for
 from .ai_models import MissedQuestion
 from .sections import entries_for, skills_for, websites_for
@@ -1418,7 +1418,8 @@ class Run:
         profile = {k: v for k, v in (self._profile() or {}).items() if v and k in keys}
         try:
             saved = [(r["text"], r["answer"]) for r in answers.list_short()
-                     if r["answer"] and not _PRIVATE_Q.search(r["text"] or "")][:SAVED_FOR_CLAUDE]
+                     if r["answer"] and not _PRIVATE_Q.search(r["text"] or "")
+                     and not privacy.sensitive(r["text"])][:SAVED_FOR_CLAUDE]
         except Exception:
             saved = []
         job = dict(db.get_job(job_id) or {})
@@ -1683,7 +1684,7 @@ class Run:
             raise
 
     def _pick(self, question, answer, options):
-        if self._no_ai or self._picker is None:
+        if self._no_ai or self._picker is None or privacy.sensitive(question):  # demographic answers stay local
             return rules.saved_pick(question, answer, options)
         try:
             return self._picker(question, answer, options)

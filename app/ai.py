@@ -502,7 +502,9 @@ FIX_INSTRUCTIONS = (
 
 def fix_field(info: dict, client=None) -> FieldFix:
     """Claude's pick of a safe fix for a field that didn't take its value. info: label, field_type, placeholder,
-    html (this field only, values removed), error, intended, current."""
+    html (this field only, values removed), error, intended, current. A demographic answer goes as [private]."""
+    if privacy.sensitive(info.get("label", "")):
+        info = {**info, "intended": "[private]", "current": "[private]" if info.get("current") else ""}
     user = (f"Label: {info.get('label', '')}\nInput type: {info.get('field_type', '')}\n"
             f"Placeholder: {info.get('placeholder', '')}\nError text near it: {info.get('error', '') or '(none)'}\n"
             f"Intended answer: {info.get('intended', '')}\nWhat it holds now: {info.get('current', '') or '(empty)'}\n"
@@ -552,7 +554,7 @@ READ_INSTRUCTIONS = (
     "when the rule is wrong in general. better_kind: value, profile_key, skip or reading (a better plain wording). "
     "For contact details use profile_key (the app types the value). source profile or saved only when that answer "
     "clearly answers the question; resume when the answer comes from the resume; guess, with a one-line note on "
-    "what you assumed, for anything else about the candidate; essay for open writing questions (leave value empty). "
+    "what you assumed, for anything else about the candidate, except demographic or self-identification questions (gender, pronouns, race, ethnicity, veteran, disability, sexual orientation, age): never guess those, use ask; essay for open writing questions (leave value empty). "
     "For choose and press, value must be one of the control's choices when they are listed. Never touch a control "
     "shown as filled unless a rule covers it. Never press Submit, Apply, Send, Finish or Complete, and never use "
     "upload boxes. " + HONESTY)

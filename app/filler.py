@@ -13,7 +13,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field as dfield
 from pathlib import Path
 
-from . import fieldfix
+from . import fieldfix, privacy
 from .config import data_dir
 from .sources.base import is_blocked, says_blocked, says_closed
 
@@ -677,7 +677,7 @@ def set_choice_picker(fn) -> None:
 def ai_pick(question: str, answer: str, options, strict: bool = False) -> str | None:
     """The choice Claude says means the same as answer, or None (no picker, no confident match, or an error)."""
     fn, opts = _picker["fn"], [o for o in options if o]
-    if fn is None or not opts or not (answer or "").strip():
+    if fn is None or not opts or not (answer or "").strip() or privacy.sensitive(question):
         return None
     key = (question, answer, tuple(opts), strict)
     if key not in _picker["cache"]:

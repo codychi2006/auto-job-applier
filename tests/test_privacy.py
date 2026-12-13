@@ -83,3 +83,52 @@ def test_draft_answer_restores_name(tmp_db):
     fake = FakeClient([DraftAnswer(text="I'm [name], a CS student.", used_experience_ids=[])])
     out = ai.draft_answer("Introduce yourself", _JOB, RESUME, [], client=fake)
     assert out.text == "I'm Cody Chiwell, a CS student."
+
+
+def test_outline_hides_demographic_choice():
+    from app.pagemap import MapControl, PageMap
+    pm = PageMap(lines=[], controls={}, sig="s")
+    line = pm.control_line(MapControl(id="c1", kind="select", label="Gender", options=["Male", "Female"],
+                                      state="Female", filled=True))
+    assert "now: Female" not in line and " filled" in line
+    other = pm.control_line(MapControl(id="c2", kind="select", label="Degree", options=["BS"], state="BS", filled=True))
+    assert "now: BS" in other
+
+
+def test_rule_note_hides_demographic_answer(tmp_db):
+    from app import readpage
+    from app.answers import Lookup
+    from app.filler import Field, FillPlan, PlanQuestion
+    from app.readpage import RuleRef
+    plan = FillPlan()
+    q = PlanQuestion(Field(selector="#r", label="Race", field_type="select", required=True,
+                           options=["Asian", "White"]), Lookup(None, "short", "Asian", True),
+                     refs=[RuleRef("saved_answer", "1", "you")])
+    plan.questions.append(q)
+    note = readpage.notes_for(plan, {"#r": "c1"})["c1"]
+    assert "Asian" not in note and "rule:" in note
+
+
+def test_fix_field_hides_demographic_value(tmp_db):
+    from app import ai
+    from app.ai_models import FieldFix
+    from tests.fakeai import FakeClient
+    fake = FakeClient(default=FieldFix(fix="none", note="x"))
+    ai.fix_field({"label": "Veteran status", "field_type": "text", "intended": "Not a protected veteran",
+                  "current": "Not a protected veteran", "html": "<input>"}, client=fake)
+    sent = fake.calls[0]["messages"][0]["content"]
+    assert "Intended answer: [private]" in sent and "What it holds now: [private]" in sent
+    assert "Not a protected veteran" not in sent
+
+
+def test_demographic_picks_never_go_to_claude(tmp_db):
+    from app import filler
+    calls = []
+    filler.set_choice_picker(lambda *a, **k: calls.append(a) or "Decline")
+    try:
+        filler.ai_pick("Do you have a disability?", "No", ["Yes", "No, I don't", "Decline"])
+        assert calls == []
+        filler.ai_pick("Degree", "B.S.", ["Bachelor's", "Master's"])
+        assert len(calls) == 1
+    finally:
+        filler.set_choice_picker(None)
