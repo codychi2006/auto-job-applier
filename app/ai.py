@@ -2,7 +2,7 @@
 import re
 import threading
 
-from . import db, resumeskills, untrusted
+from . import db, privacy, resumeskills, untrusted
 from .untrusted import wrap
 from .ai_models import (PageRead, BatchScores, ConnectionCheck, ResumeSummary, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
                         QuestionMatch, ResumeFeedback, AiTone, AnswerGrade, ChoicePick, FieldMeaning, PageVerdict, PageSteps,
@@ -85,6 +85,8 @@ def _call(output_format, instructions: str, user: str, context: str = "", client
           model: str | None = None, guidance: str = ""):
     client = client or get_client()
     model = model or writing_model()
+    profile = _profile()  # name, email, phone and links never leave the computer (see privacy)
+    user, context = privacy.redact(user, profile), privacy.redact(context, profile)
     system = [{"type": "text", "text": instructions + "\n\n" + untrusted.DATA_RULE}]
     if guidance:  # static playbook text: cached before the per-resume context so it stays a stable prefix
         system.append({"type": "text", "text": guidance, "cache_control": {"type": "ephemeral"}})
@@ -104,6 +106,13 @@ def _call(output_format, instructions: str, user: str, context: str = "", client
     if resp.stop_reason == "max_tokens" or resp.parsed_output is None:
         raise AIError("Claude's answer was cut off or unreadable; try again.")
     return resp.parsed_output
+
+
+def _profile() -> dict:
+    try:
+        return db.get_profile()
+    except Exception:
+        return {}
 
 
 def _job_text(job) -> str:
@@ -312,13 +321,13 @@ def resume_feedback(job, resume_text: str, library, client=None) -> ResumeFeedba
 
 # ---- cover letter ----
 def cover_letter(job, resume_text: str, library, profile: dict, client=None) -> CoverLetter:
-    name = f"{profile.get('first_name', '')} {profile.get('last_name', '')}".strip()
     instr = ("Write a concise cover letter (250-350 words) in a warm, specific, non-generic voice. Connect 2-3 of the "
-             "candidate's real experiences to the job's needs. No placeholders except the date line. " + PLAYBOOKS + " "
-             + HONESTY)
-    user = f"Job:\n{_job_text(job)}\n\nCandidate name: {name}\n\nExperience library:\n{_library_text(library)}"
-    return _call(CoverLetter, instr, user, f"Resume:\n{wrap('resume', resume_text)}", client=client,
-                 guidance=resumeskills.guidance(resumeskills.COVER))
+             "candidate's real experiences to the job's needs. No placeholders except the date line; sign off with "
+             "[name], which the app replaces with the candidate's name. " + PLAYBOOKS + " " + HONESTY)
+    user = f"Job:\n{_job_text(job)}\n\nExperience library:\n{_library_text(library)}"
+    out = _call(CoverLetter, instr, user, f"Resume:\n{wrap('resume', resume_text)}", client=client,
+                guidance=resumeskills.guidance(resumeskills.COVER))
+    return out.model_copy(update={"text": privacy.restore(out.text, profile)})
 
 
 # ---- AI tone check (general resume advice) ----
@@ -439,7 +448,8 @@ def draft_answer(question: str, job, resume_text: str, library, client=None) -> 
              "question implies otherwise. List the library ids you drew on. " + HONESTY)
     user = (f"Question:\n{wrap('field', question)}\n\nJob:\n{_job_text(job)}\n\n"
             f"Experience library:\n{_library_text(library)}")
-    return _call(DraftAnswer, instr, user, f"Resume:\n{wrap('resume', resume_text)}", client=client)
+    out = _call(DraftAnswer, instr, user, f"Resume:\n{wrap('resume', resume_text)}", client=client)
+    return out.model_copy(update={"text": privacy.restore(out.text, _profile())})
 
 
 PAGE_INSTRUCTIONS = (
@@ -510,7 +520,9 @@ FIX_INSTRUCTIONS = (
 
 def fix_field(info: dict, client=None) -> FieldFix:
     """Claude's pick of a safe fix for a field that didn't take its value. info: label, field_type, placeholder,
-    html (this field only, values removed), error, intended, current."""
+    html (this field only, values removed), error, intended, current. A demographic answer goes as [private]."""
+    if privacy.sensitive(info.get("label", "")):
+        info = {**info, "intended": "[private]", "current": "[private]" if info.get("current") else ""}
     user = (wrap("field", f"Label: {info.get('label', '')}\nInput type: {info.get('field_type', '')}\n"
                           f"Placeholder: {info.get('placeholder', '')}\n"
                           f"Error text near it: {info.get('error', '') or '(none)'}\n"
@@ -562,7 +574,7 @@ READ_INSTRUCTIONS = (
     "when the rule is wrong in general. better_kind: value, profile_key, skip or reading (a better plain wording). "
     "For contact details use profile_key (the app types the value). source profile or saved only when that answer "
     "clearly answers the question; resume when the answer comes from the resume; guess, with a one-line note on "
-    "what you assumed, for anything else about the candidate; essay for open writing questions (leave value empty). "
+    "what you assumed, for anything else about the candidate, except demographic or self-identification questions (gender, pronouns, race, ethnicity, veteran, disability, sexual orientation, age): never guess those, use ask; essay for open writing questions (leave value empty). "
     "For choose and press, value must be one of the control's choices when they are listed. Never touch a control "
     "shown as filled unless a rule covers it. Never press Submit, Apply, Send, Finish or Complete, and never use "
     "upload boxes. " + HONESTY)

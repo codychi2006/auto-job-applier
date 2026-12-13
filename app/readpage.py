@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field as dfield
 from typing import Literal
 
-from . import answers, db, filler, rules
+from . import answers, db, filler, privacy, rules
 from .answers import Lookup
 from .pagemap import field_for
 
@@ -89,6 +89,9 @@ def notes_for(plan, links: dict) -> dict:
             continue
         lk = q.lookup
         if lk is None or not lk.answer:
+            continue
+        if privacy.sensitive(q.text) or privacy.sensitive(q.field.label):
+            notes[cid] = "rule: your saved answer (private: the app fills it, never shown to Claude)"
             continue
         kinds = {r.kind for r in (q.refs or refs_for(q))}
         if "exception" in kinds:

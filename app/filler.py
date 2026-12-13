@@ -13,7 +13,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field as dfield
 from pathlib import Path
 
-from . import fieldfix
+from . import fieldfix, privacy
 from .config import data_dir
 from .sources.base import is_blocked, says_blocked, says_closed
 
@@ -677,7 +677,7 @@ def set_choice_picker(fn) -> None:
 def ai_pick(question: str, answer: str, options, strict: bool = False) -> str | None:
     """The choice Claude says means the same as answer, or None (no picker, no confident match, or an error)."""
     fn, opts = _picker["fn"], [o for o in options if o]
-    if fn is None or not opts or not (answer or "").strip():
+    if fn is None or not opts or not (answer or "").strip() or privacy.sensitive(question):
         return None
     key = (question, answer, tuple(opts), strict)
     if key not in _picker["cache"]:
@@ -1540,6 +1540,28 @@ def submit_application(page, wait_ms: int = 20000) -> str:
     return "unconfirmed"
 
 
+def submit_baseline(page) -> tuple:
+    """How often the page already says "thank you for applying", "enter the code" or "confirm your email" (the form
+    itself can say "Thank you for your interest"): what Submit has to add to count (see submit_state)."""
+    text = _body_text(page)
+    return tuple(len(r.findall(text)) for r in (CONFIRMED, VERIFY_CODE, VERIFY_LINK))
+
+
+def submit_state(page, before) -> str:
+    """After Submit was pressed (by C, or by the app without a confirmation): "submitted" once the site says it went
+    through, "verify_code" / "verify_link" when it asks to verify your email first, else "waiting"."""
+    text = _body_text(page)
+    confirmed, code, link = (len(r.findall(text)) for r in (CONFIRMED, VERIFY_CODE, VERIFY_LINK))
+    before = tuple(before or (0, 0, 0))
+    if code > before[1] and _code_boxes(page):
+        return "verify_code"
+    if link > before[2]:
+        return "verify_link"
+    if confirmed > before[0]:
+        return "submitted"
+    return "waiting"
+
+
 def type_code(page, code: str) -> bool:
     """Type an emailed code into the page's code box (one character per box when it shows one box per character)
     and press the one button that sends it. False when there was no box or button to use."""
@@ -2195,6 +2217,15 @@ SHOWN_CHOICE_JS = r"""
     const t = clean(el.innerText); return blank(t) ? '' : t;
   }
   if (el.tagName === 'INPUT') {  // a search box: a Workday chip or react-select's single value beside it
+    // react-select v5 (Greenhouse) wraps the input in "select__input-container"; what it shows sits beside that
+    const rs = el.closest('[class*="select__control"], [class*="-control"]');
+    if (rs && rs.querySelector('[class*="placeholder"], [class*="single-value"], [class*="singleValue"], [class*="multi-value"], [class*="multiValue"]')) {
+      const chips = [...rs.querySelectorAll('[class*="multi-value__label"], [class*="multiValue"] > div:first-child')]
+        .map(e => clean(e.innerText)).filter(Boolean);
+      if (chips.length) return chips.join('; ');
+      const one = rs.querySelector('[class*="single-value"], [class*="singleValue"]');
+      return one ? clean(one.innerText) : '';  // only the placeholder: nothing picked
+    }
     const box = el.closest('[data-automation-id^="formField"], [class*="select__control"], [class*="container"]') || el.parentElement;
     const shown = box && box.querySelector('[data-automation-id=selectedItem], [class*="single-value"], [class*="singleValue"]');
     if (shown) return clean(shown.innerText);
@@ -2638,6 +2669,43 @@ class BrowserSession:
                 old.close()
         return page, fields
 
+    def signed_out(self, job_id: int) -> bool:
+        """Does the job's tab show a sign-in form (a password box) instead of the application? Sites sign you out
+        after a while without activity, and the next click or Save lands on their sign-in page."""
+        def go(ctx):
+            page = self._page(job_id)
+            for _ in range(3):
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=10000)
+                    return needs_sign_in(scan_form_anywhere(page))
+                except Exception:  # still navigating
+                    page.wait_for_timeout(1500)
+            return False
+        return self.call(go, timeout=60)
+
+    def sign_back_in(self, job) -> list:
+        """Signed out: sign in again on the job's tab with the account the app knows for the site (never a new
+        one), and get back to the application (clicking Apply again if the site went back to the posting). Returns
+        the fields that then show (a password box among them: signing in didn't work)."""
+        def go(ctx):
+            page = self._page(job["id"])
+            page, fields = reach_form(page, wait_ms=5000)
+            if needs_sign_in(fields):
+                email, pws = account_email(), known_passwords(site_host(page.url))
+                if not (email and pws):
+                    return fields
+                page, fields = sign_in(page, email, pws, None)
+            old = self._pages.get(job["id"])
+            if old is not page:
+                self._pages[job["id"]] = page
+                if old is not None and not old.is_closed():
+                    old.close()
+            if fields and not needs_sign_in(fields):
+                fields = self._remembered(page, fields)
+                enrich_options(page, fields)
+            return fields
+        return self.call(go, timeout=300)
+
     def fill_job(self, job_id: int, plan: FillPlan, answers: dict, resume_path, cover_letter_path=None,
                  drafted=None, sections=None):
         """Returns problems, or (problems, SectionReport) when sections=(education, work) is given."""
@@ -2665,6 +2733,14 @@ class BrowserSession:
     def submit(self, job_id: int) -> str:
         """Press the final Submit once (trusted jobs only; see submit_application)."""
         return self.call(lambda ctx: submit_application(self._page(job_id)), timeout=120)
+
+    def submit_baseline(self, job_id: int) -> tuple:
+        """What the job's last page says before Submit (see submit_baseline)."""
+        return self.call(lambda ctx: submit_baseline(self._page(job_id)), timeout=30)
+
+    def submit_state(self, job_id: int, before) -> str:
+        """Whether the job's tab shows that Submit went through (see submit_state)."""
+        return self.call(lambda ctx: submit_state(self._page(job_id), before), timeout=30)
 
     def submit_code(self, job_id: int, code: str) -> str:
         """After Submit the site asked for the emailed code: type it and send it (see enter_emailed_code)."""
