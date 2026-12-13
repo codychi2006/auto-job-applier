@@ -92,6 +92,18 @@ CREATE TABLE IF NOT EXISTS question_log (
 CREATE TABLE IF NOT EXISTS sources_status (
     source TEXT PRIMARY KEY, last_run TEXT, ok INTEGER, message TEXT
 );
+CREATE TABLE IF NOT EXISTS ai_calls (
+    id INTEGER PRIMARY KEY, at TEXT, purpose TEXT, model TEXT, backend TEXT, prompt_version TEXT, job_id INTEGER,
+    input_tokens INTEGER, output_tokens INTEGER, cache_write_tokens INTEGER, cache_read_tokens INTEGER,
+    cost_usd REAL, latency_ms INTEGER, ok INTEGER, error TEXT
+);
+CREATE TABLE IF NOT EXISTS prompt_versions (
+    version TEXT PRIMARY KEY, purpose TEXT, text TEXT, first_seen TEXT
+);
+CREATE TABLE IF NOT EXISTS app_runs (
+    id INTEGER PRIMARY KEY, job_id INTEGER, started_at TEXT, ready_at TEXT, finished_at TEXT,
+    review_s REAL DEFAULT 0, pages INTEGER, auto_pages INTEGER, outcome TEXT
+);
 """
 
 PROFILE_FIELDS = [

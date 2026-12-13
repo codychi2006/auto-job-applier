@@ -107,5 +107,7 @@ class ClaudeCodeClient:
         out = data.get("structured_output")
         if out is None:
             raise _error(f"Claude didn't return an answer in the expected format: {str(data.get('result', ''))[:300]}")
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         return SimpleNamespace(stop_reason="end_turn", parsed_output=output_format.model_validate(out),
-                               stop_details=None)
+                               stop_details=None, model=model, usage=SimpleNamespace(**usage),
+                               cost_usd=data.get("total_cost_usd"), duration_ms=data.get("duration_ms"))
