@@ -73,6 +73,17 @@ A dashboard that runs on your own computer. It finds jobs, tells you how to tail
 3. Click **Details** on "Job Applier: fill in my Chrome" and turn on **Allow User Scripts** (Chrome 138 or later; on older Chrome, Developer mode is enough). Without it the icon shows a "!".
 4. Keep the app running: the Profile page says "Chrome extension: connected" once Chrome has reached it.
 
+## Responsible use
+
+Sending a pile of weak applications wastes recruiters' time and buries the ones that fit. The app is built to send fewer, better ones:
+
+- **A person reviews before anything is sent.** The app presses Submit only on trusted jobs (every page went on by itself and nothing was new this time). Anything new stops before Submit for you. Profile > Submitting turns auto-submit off.
+- **Lowest fit score** (Profile > Responsible use, default 60): **Queue best jobs** never goes below it, so only jobs that fit your resume are queued in bulk.
+- **Most applications per day** (default 25, 0 = no limit): counts jobs marked Applied today. Once it's reached, the app stops pressing Submit by itself and Queue best jobs is off until tomorrow. Jobs you pick and submit yourself still work.
+- **Scoring is capped** per filter (Profile > Most jobs Claude scores), and a free skill-match estimate ranks jobs before any Claude call.
+- **Site rules are respected.** LinkedIn, Indeed, Handshake and Glassdoor are never browsed or read automatically, the app acts there only when you press its button, and it doesn't try to get past sites that block it (Access Denied, CAPTCHAs wait for you).
+- **Your data stays on your computer.** The database, resumes and saved passwords are kept in the app's `data` folder. Claude is sent only what a task needs: your resume and profile answers, the job text, and the form's questions.
+
 ## Setup (once)
 
 You need Python 3.11+ and Google Chrome.
