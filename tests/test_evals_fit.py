@@ -77,3 +77,14 @@ def test_needs_labels_and_resume(tmp_db):
     tmp_db.add_resume("r.pdf", "/r", "resume text " * 30)
     with pytest.raises(fit.EvalError, match="Rate jobs"):
         fit.run_fit(client=FakeClient())
+
+
+def test_uses_saved_cutoffs_and_reports_jobs_rated_after(tmp_db):
+    from app.evals import record
+    ids = seed(tmp_db, 6)
+    tmp_db.add_resume("r.pdf", "/r", "resume text " * 30)
+    record.save_calibration({"strong": 60, "maybe": 30, "job_ids": ids[:3]})
+    run = fit.run_fit(client=FakeClient(default=scorer(lambda i: 65)))
+    assert run["metrics"]["cutoffs"] == {"strong": 60, "maybe": 30} and run["cutoffs"] == "60/30"
+    assert run["metrics"]["confusion"]["strong"]["strong"] == 2  # 65 is strong under 60 / 30, maybe under 80 / 50
+    assert run["held_out"]["n"] == 3
