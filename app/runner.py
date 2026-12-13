@@ -11,7 +11,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
-from . import ai, answers, coverpdf, db, fieldfix, filler, limits, mailcodes, metrics, privacy, readpage, rules, trace
+from . import (ai, answers, coverpdf, db, fieldfix, filler, limits, mailcodes, metrics, privacy, readpage, rules, trace,
+               untrusted)
 from .pagemap import field_for
 from .ai_models import MissedQuestion
 from .sections import entries_for, skills_for, websites_for
@@ -1229,6 +1230,12 @@ class Run:
         else:
             if self._no_ai:
                 return "unknown", [], None, False
+            hit = untrusted.looks_injected(snap.get("title"), " ".join(snap.get("headings") or []),
+                                           " ".join(snap.get("buttons") or []), snap.get("text"))
+            if hit:  # the page tries to instruct AI tools: Claude's verdict on it can't be trusted, so C does it
+                trace.log("assist.suspicious", job=job_id, fp=fp, phrase=hit)
+                return "unknown", [], (f"a page with text aimed at AI tools (“{hit}”), so the app left this step "
+                                       f"to you"), False
             try:
                 v = classify_page(snap, [k for k, _ in db.PROFILE_FIELDS if k in profile])
             except ai.AIStop as e:
@@ -1628,7 +1635,11 @@ class Run:
             trace.log("page.read", job=job_id, error=str(e)[:200])
             return None
         try:
-            merge = readpage.merge(plan, got, pm, links, profile, slot.host, saved=[a for _, a in saved])
+            hit = untrusted.looks_injected(outline, (job or {}).get("description"))
+            if hit:
+                trace.log("read.suspicious", job=job_id, phrase=hit)
+            merge = readpage.merge(plan, got, pm, links, profile, slot.host, saved=[a for _, a in saved],
+                                   suspicious=bool(hit))
         except Exception as e:  # a bad read never leaves the page half-planned: the rules' plan stands
             trace.log("page.read", job=job_id, error=f"merge: {e}"[:200])
             return None
