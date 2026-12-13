@@ -71,3 +71,53 @@ def test_rate_writing_empty_state_explains(client):
 
 def test_profile_links_to_rate_writing(client):
     assert "/eval/writing" in client.get("/profile").text
+
+
+# ---- the judge check: Claude's grade vs C's ----
+from app import ai  # noqa: E402
+from app.ai_models import AnswerGrade  # noqa: E402
+from app.evals import EvalError, writing  # noqa: E402
+from tests.fakeai import FakeClient  # noqa: E402
+
+
+def rows(pairs):
+    return [{"label": you, "grade": claude} for you, claude in pairs]
+
+
+def test_metrics_report_direction_not_just_agreement():
+    m = writing.writing_metrics(rows([("A", "B"), ("B", "C"), ("C", "D"), ("B", "C")]))
+    assert m["n"] == 4 and m["graded"] == 4 and m["exact"] == 0 and m["within_one"] == 1
+    assert m["mean_gap"] == -1 and m["stricter"] == 4 and m["same"] == 0 and m["looser"] == 0
+    assert m["spearman"] == 1.0
+    assert m["grid"]["B"]["C"] == 2 and m["grid"]["A"]["B"] == 1
+
+
+def test_metrics_mixed_and_failures():
+    m = writing.writing_metrics(rows([("A", "A"), ("C", "A"), ("D", "F"), ("B", None)]))
+    assert m["graded"] == 3 and m["failures"] == 1 and abs(m["exact"] - 1 / 3) < 1e-9
+    assert m["stricter"] == 1 and m["looser"] == 1 and m["same"] == 1 and m["mean_gap"] == round((0 + 2 - 1) / 3, 2)
+    assert writing.writing_metrics([])["mean_gap"] is None
+
+
+def grade(g):
+    return AnswerGrade(grade=g, works="w", fixes=["a", "b", "c", "d"], flags=[])
+
+
+def test_run_writing_grades_rated_pieces_with_the_real_grader(tmp_db):
+    seed_pieces(tmp_db)
+    tmp_db.pick_eval_writing(20)
+    pieces = tmp_db.eval_writing_rows()
+    for p, g in zip(pieces, ["A", "B", "C"]):
+        tmp_db.set_writing_label(p["id"], g)
+    fake = FakeClient(outputs=[grade("B"), None, grade("D")])
+    run = writing.run_writing(client=fake)
+    assert all(c["model"] == ai.writing_model() for c in fake.calls) and len(fake.calls) == 3
+    assert pieces[0]["text"] in fake.calls[0]["messages"][0]["content"]
+    assert [r["grade"] for r in run["rows"]] == ["B", None, "D"] and run["rows"][1]["error"]
+    assert run["metrics"]["graded"] == 2 and run["metrics"]["stricter"] == 2
+    assert len(run["prompt"]) == 12 and run["usage"]["calls"] == 3
+
+
+def test_run_writing_without_grades_explains(tmp_db):
+    with pytest.raises(EvalError, match="Rate writing"):
+        writing.run_writing(client=FakeClient())
