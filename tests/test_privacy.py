@@ -42,3 +42,44 @@ def test_sensitive_questions():
     for q in ("Are you authorized to work in the US?", "GPA", "School", "Will you require sponsorship?",
               "Why this company?", "Page"):
         assert not privacy.sensitive(q), q
+
+
+_JOB = {"title": "SWE Intern", "company": "Acme", "location": "NYC", "description": "Python. Contact hr@acme.com"}
+
+
+def _sent(call) -> str:
+    return " ".join(b["text"] for b in call["system"]) + " " + call["messages"][0]["content"]
+
+
+def test_every_call_is_redacted(tmp_db):
+    from app import ai
+    from app.ai_models import FitScore
+    from tests.fakeai import FakeClient
+    tmp_db.save_profile(PROFILE)
+    fake = FakeClient([FitScore(score=50, reason="ok", missing=[])])
+    ai.score_fit(_JOB, RESUME, client=fake)
+    sent = _sent(fake.calls[0])
+    for leak in ("Cody", "Chiwell", "cody.c@example.edu", "631.555.0199", "github.com/codyc", "hr@acme.com"):
+        assert leak not in sent, leak
+    assert "Stony Brook University" in sent and "Python" in sent
+
+
+def test_cover_letter_name_stays_local(tmp_db):
+    from app import ai
+    from app.ai_models import CoverLetter
+    from tests.fakeai import FakeClient
+    tmp_db.save_profile(PROFILE)
+    fake = FakeClient([CoverLetter(text="Dear team,\n...\nSincerely,\n[name]")])
+    out = ai.cover_letter(_JOB, RESUME, [], PROFILE, client=fake)
+    assert "Cody" not in _sent(fake.calls[0])
+    assert out.text.endswith("Sincerely,\nCody Chiwell")
+
+
+def test_draft_answer_restores_name(tmp_db):
+    from app import ai
+    from app.ai_models import DraftAnswer
+    from tests.fakeai import FakeClient
+    tmp_db.save_profile(PROFILE)
+    fake = FakeClient([DraftAnswer(text="I'm [name], a CS student.", used_experience_ids=[])])
+    out = ai.draft_answer("Introduce yourself", _JOB, RESUME, [], client=fake)
+    assert out.text == "I'm Cody Chiwell, a CS student."
