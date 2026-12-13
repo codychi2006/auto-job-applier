@@ -1,10 +1,6 @@
 """Fit eval: score C's labeled jobs the way the app does (resume summary, batches of 10) and compare with C's calls."""
 from .. import ai, db
-from . import metrics, record
-
-
-class EvalError(Exception):
-    """Something C has to do before the eval can run."""
+from . import EvalError, metrics, record
 
 
 def run_fit(client=None) -> dict:

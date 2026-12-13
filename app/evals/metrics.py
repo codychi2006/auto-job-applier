@@ -2,6 +2,7 @@
 import re
 
 LABELS = ("strong", "maybe", "poor")
+UNTICKED = {"no", "false", "unchecked", "off"}
 
 
 def band(score: int) -> str:
@@ -83,6 +84,8 @@ def grade_item(expected: dict, item: dict | None, profile: dict | None = None) -
         return "correct" if item.get("source") == "essay" or item.get("do") == "ask" else "wrong"
     if expected.get("ask"):
         return "correct" if item.get("do") == "ask" or item.get("source") == "essay" else "wrong"
+    if expected.get("tick"):
+        return "correct" if item.get("do") == "tick" and _norm(item.get("value")) not in UNTICKED else "wrong"
     if "profile_key" in expected:
         key = expected["profile_key"]
         if item.get("profile_key") == key:
