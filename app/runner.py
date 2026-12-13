@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
-from . import ai, answers, coverpdf, db, fieldfix, filler, mailcodes, readpage, rules, trace
+from . import ai, answers, coverpdf, db, fieldfix, filler, limits, mailcodes, readpage, rules, trace
 from .pagemap import field_for
 from .ai_models import MissedQuestion
 from .sections import entries_for, skills_for, websites_for
@@ -179,6 +179,8 @@ VERIFY_EMAIL_TROUBLE = ("The app pressed Submit and the site asked you to verify
 VERIFY_UNCONFIRMED = ("The app pressed Submit and used the code or link the site emailed you, but the site didn't "
                       "show that it went through. Check the tab; the app doesn't try again.")
 NOT_SUBMITTED = "Not submitted by the app because this was new this time: "
+CAP_REACHED = ("Not submitted by the app: today's limit of applications (Profile > Responsible use) is reached. "
+               "Submit it yourself if you still want to.")
 FINAL_PAGE = ("That was the last page before Submit. Check every page in the tab and press the site's Submit "
               "button yourself.")
 MISSED_NOTE = "Before you press Submit, answer these in the tab (the app couldn't find them): "
@@ -225,6 +227,7 @@ class Slot:
     typed: dict = dfield(default_factory=dict)  # selector -> what the app typed on this page (prefill + review)
     error_retry: bool = False  # this page's site errors were already tried once
     novel: list = dfield(default_factory=list)  # what Claude worked out new for this job this run (no auto-Submit)
+    capped: bool = False  # trusted, but today's application limit held Submit back
     sections: object = None   # SectionReport for this page's Education / Work Experience, or None
     extras: set = dfield(default_factory=set)  # library project/leadership ids C ticked to add as jobs
     missed: list = dfield(default_factory=list)      # questions Claude saw on this page that the scan didn't find
@@ -849,6 +852,8 @@ class Run:
             slot.note = FINAL_PAGE if outcome == "final" else None
             if outcome == "final" and slot.novel and self._submits():
                 slot.note += " " + NOT_SUBMITTED + "; ".join(slot.novel) + "."
+            if outcome == "final" and slot.capped:
+                slot.note += " " + CAP_REACHED
             if slot.missed_all:
                 slot.note = " ".join(filter(None, [slot.note, MISSED_NOTE + "; ".join(
                     m.question for m in slot.missed_all) + "."]))
@@ -868,6 +873,9 @@ class Run:
         """At the Submit-only page of a trusted job: press Submit once. True when the job is finished here."""
         session = self._session()
         if not hasattr(session, "submit") or not self._trusted(slot):
+            return False
+        if limits.cap_reached():
+            slot.capped = True
             return False
         pressed_at = time.time()  # an emailed code or link from before this press is never used
         try:
