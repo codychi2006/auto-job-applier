@@ -83,7 +83,7 @@ Sending a pile of weak applications wastes recruiters' time and buries the ones 
 - **Most applications per day** (default 25, 0 = no limit): counts jobs marked Applied today. Once it's reached, the app stops pressing Submit by itself and Queue best jobs is off until tomorrow. Jobs you pick and submit yourself still work.
 - **Scoring is capped** per filter (Profile > Most jobs Claude scores), and a free skill-match estimate ranks jobs before any Claude call.
 - **Site rules are respected.** LinkedIn, Indeed, Handshake and Glassdoor are never browsed or read automatically, the app acts there only when you press its button, and it doesn't try to get past sites that block it (Access Denied, CAPTCHAs wait for you).
-- **Your data stays on your computer.** The database, resumes and saved passwords are kept in the app's `data` folder. Claude is sent only what a task needs: your resume and profile answers, the job text, and the form's questions.
+- **Your data stays on your computer.** See [What goes to Claude](#what-goes-to-claude) below.
 
 ## Setup (once)
 
