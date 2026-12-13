@@ -676,6 +676,31 @@ def eval_rate(job_id: int, label: str = Form(...)):
     return back("/eval/rate")
 
 
+# ---- Rate writing: C's own A-F grades, for `python -m app.evals writing` ----
+@app.get("/eval/writing", response_class=HTMLResponse)
+def eval_writing_page(request: Request, edit: int | None = None):
+    rows = db.eval_writing_rows()
+    current = next((r for r in rows if r["id"] == edit), None) if edit else None
+    current = current or next((r for r in rows if not r["label"]), None)
+    return page(request, "eval_writing.html", rows=rows, current=current, grades=db.EVAL_GRADES,
+                rated=sum(1 for r in rows if r["label"]))
+
+
+@app.post("/eval/writing/pick")
+def eval_writing_pick(n: int = Form(20)):
+    db.pick_eval_writing(max(1, min(n, 200)))
+    return back("/eval/writing")
+
+
+@app.post("/eval/writing/{piece_id}")
+def eval_writing_rate(piece_id: int, grade: str = Form(...)):
+    try:
+        db.set_writing_label(piece_id, grade)
+    except ValueError:
+        raise HTTPException(400, "Grade must be A, B, C, D or F.")
+    return back("/eval/writing")
+
+
 @app.get("/profile", response_class=HTMLResponse)
 def profile_page(request: Request):
     return _profile(request)

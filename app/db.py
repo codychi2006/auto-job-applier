@@ -92,6 +92,10 @@ CREATE TABLE IF NOT EXISTS question_log (
 CREATE TABLE IF NOT EXISTS eval_labels (
     job_id INTEGER PRIMARY KEY, label TEXT, picked_at TEXT, rated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS eval_writing (
+    id INTEGER PRIMARY KEY, kind TEXT NOT NULL, job_id INTEGER, question TEXT NOT NULL, text TEXT NOT NULL,
+    label TEXT, picked_at TEXT, rated_at TEXT, UNIQUE (kind, job_id, question)
+);
 CREATE TABLE IF NOT EXISTS sources_status (
     source TEXT PRIMARY KEY, last_run TEXT, ok INTEGER, message TEXT
 );
@@ -697,3 +701,55 @@ def eval_jobs():
 
 def eval_labeled():
     return [r for r in eval_jobs() if r["label"]]
+
+
+# ---- eval writing: C's own A-F grades on saved writing, for measuring the writing grader ----
+EVAL_GRADES = ("A", "B", "C", "D", "F")
+
+
+def _writing_candidates(c) -> list[dict]:
+    """The latest cover letter per job and the latest written answer per question and job, newest first."""
+    out = []
+    for r in c.execute("SELECT f.job_id, f.payload, f.created_at FROM feedback f WHERE f.kind='cover_letter' "
+                       "AND f.job_id IS NOT NULL AND f.id = (SELECT MAX(id) FROM feedback g WHERE g.kind='cover_letter' "
+                       "AND g.job_id = f.job_id)").fetchall():
+        text = (json.loads(r["payload"]).get("text") or "").strip()
+        if text:
+            out.append({"kind": "cover_letter", "job_id": r["job_id"], "question": "Cover letter", "text": text,
+                        "at": r["created_at"]})
+    for r in c.execute("SELECT q.text AS question, l.job_id, l.answer, l.at FROM question_log l "
+                       "JOIN questions q ON q.id = l.question_id WHERE q.kind='writing' AND l.job_id IS NOT NULL "
+                       "AND l.action IN ('new', 'changed') AND TRIM(COALESCE(l.answer, '')) != '' "
+                       "AND l.id = (SELECT MAX(id) FROM question_log m WHERE m.question_id = l.question_id "
+                       "AND m.job_id = l.job_id AND m.action IN ('new', 'changed'))").fetchall():
+        out.append({"kind": "answer", "job_id": r["job_id"], "question": r["question"], "text": r["answer"].strip(),
+                    "at": r["at"]})
+    return sorted(out, key=lambda x: x["at"] or "", reverse=True)
+
+
+def pick_eval_writing(n: int) -> int:
+    """Copy up to n saved writing pieces not picked yet (a copy, so later edits don't change what was graded)."""
+    with db() as c:
+        seen = {(r["kind"], r["job_id"], r["question"]) for r in c.execute("SELECT kind, job_id, question FROM eval_writing")}
+        fresh = [p for p in _writing_candidates(c) if (p["kind"], p["job_id"], p["question"]) not in seen][:max(n, 0)]
+        for p in fresh:
+            c.execute("INSERT INTO eval_writing(kind, job_id, question, text, picked_at) VALUES(?,?,?,?,?)",
+                      (p["kind"], p["job_id"], p["question"], p["text"], now()))
+    return len(fresh)
+
+
+def set_writing_label(piece_id: int, grade: str) -> None:
+    if grade not in EVAL_GRADES:
+        raise ValueError(f"grade must be one of {EVAL_GRADES}")
+    with db() as c:
+        c.execute("UPDATE eval_writing SET label=?, rated_at=? WHERE id=?", (grade, now(), piece_id))
+
+
+def eval_writing_rows():
+    with db() as c:
+        return c.execute("SELECT w.*, j.title, j.company FROM eval_writing w LEFT JOIN jobs j ON j.id = w.job_id "
+                         "ORDER BY w.picked_at, w.id").fetchall()
+
+
+def eval_writing_labeled():
+    return [r for r in eval_writing_rows() if r["label"]]

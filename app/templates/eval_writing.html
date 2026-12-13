@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Rate writing{% endblock %}
+{% block body %}
+<h2>Rate writing</h2>
+<p>Your own grade on each piece, given without seeing Claude's. <code>python -m app.evals writing</code> then measures how
+often Claude's grade matches yours and whether it grades stricter or looser. A = ready to send; B = good, one thing to fix;
+C = generic or partly off the question; D = vague, wrong length or tone; F = doesn't answer it, or wrong company.</p>
+<p><b>{{ rated }} of {{ rows|length }} graded</b>
+<form method="post" action="/eval/writing/pick" style="display:inline"><input type="hidden" name="n" value="20">
+<button>{{ 'Pick 20 more pieces' if rows else 'Pick 20 pieces' }}</button></form></p>
+{% if current %}
+<div class="card">
+<h3>{{ current.question }} <small>for {{ current.title or 'a job' }} at {{ current.company or '' }}</small></h3>
+<pre style="white-space:pre-wrap">{{ current.text }}</pre>
+<form method="post" action="/eval/writing/{{ current.id }}">
+{% for g in grades %}<button name="grade" value="{{ g }}" {{ 'class=primary' if current.label == g }}>{{ g }}</button>{% endfor %}
+</form></div>
+{% elif rows %}<p class="notice">All picked pieces are graded. Run <code>python -m app.evals writing</code>.</p>
+{% else %}<p class="notice">Pieces come from your saved cover letters and written answers to application questions.
+None are saved yet, so draft a few first, then pick again.</p>{% endif %}
+{% if rated %}<h3>Graded</h3><table><tr><th>Piece</th><th>Your grade</th><th></th></tr>
+{% for r in rows if r.label %}<tr><td>{{ r.question }} · {{ r.title or '' }} at {{ r.company or '' }}</td><td>{{ r.label }}</td>
+<td><a href="/eval/writing?edit={{ r.id }}">Change</a></td></tr>{% endfor %}</table>{% endif %}
+{% endblock %}
