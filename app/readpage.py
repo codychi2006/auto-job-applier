@@ -130,10 +130,11 @@ def _apply(q, value, source, note, trusted: bool) -> None:
         q.guess_note = note or "Claude's guess"
 
 
-def merge(plan, read, pm, links: dict, profile: dict, host: str, saved=()) -> Merge:
+def merge(plan, read, pm, links: dict, profile: dict, host: str, saved=(), suspicious: bool = False) -> Merge:
     """Merge Claude's read into plan (in place). links: scanned field selector -> map control id. saved: your saved
     short answers. Only a Profile detail named by key, or one of your saved answers, is trusted; anything else
-    Claude answers is its guess."""
+    Claude answers is its guess. suspicious: the page or posting tried to instruct AI tools, so Claude's
+    disagreements only become notes and never change a rule."""
     saved = {(a or "").strip().lower() for a in saved or ()}
     out = Merge()
     by_id = {}
@@ -210,7 +211,7 @@ def merge(plan, read, pm, links: dict, profile: dict, host: str, saved=()) -> Me
         if q.guess_note:
             out.guesses += 1
     for d in read.disagree:
-        _disagree(plan, d, by_id, profile, host, out)
+        _disagree(plan, d, by_id, profile, host, out, suspicious)
     return out
 
 
@@ -225,7 +226,7 @@ def _claude_ref(refs, d):
     return None
 
 
-def _disagree(plan, d, by_id, profile, host, out) -> None:
+def _disagree(plan, d, by_id, profile, host, out, suspicious: bool = False) -> None:
     where, obj = by_id.get(d.control, (None, None))
     if where not in ("q", "known"):
         return
@@ -239,7 +240,7 @@ def _disagree(plan, d, by_id, profile, host, out) -> None:
     better = d.better
     if d.better_kind == "profile_key":
         better = (profile or {}).get(d.better, "") or ""
-    ref = _claude_ref(refs, d) if d.about == "match" else None
+    ref = _claude_ref(refs, d) if d.about == "match" and not suspicious else None
     if ref is None:  # your answer, or Claude doubts the value itself: a note, nothing changes
         q = obj if where == "q" else _promote(plan, f, current)
         q.claude_note = f"Claude thinks: {better or 'this needs no answer'} — {d.reason}"

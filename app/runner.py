@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
-from . import ai, answers, coverpdf, db, fieldfix, filler, mailcodes, readpage, rules, trace
+from . import ai, answers, coverpdf, db, fieldfix, filler, mailcodes, readpage, rules, trace, untrusted
 from .pagemap import field_for
 from .ai_models import MissedQuestion
 from .sections import entries_for, skills_for, websites_for
@@ -1466,7 +1466,11 @@ class Run:
             trace.log("page.read", job=job_id, error=str(e)[:200])
             return None
         try:
-            merge = readpage.merge(plan, got, pm, links, profile, slot.host, saved=[a for _, a in saved])
+            hit = untrusted.looks_injected(outline, (job or {}).get("description"))
+            if hit:
+                trace.log("read.suspicious", job=job_id, phrase=hit)
+            merge = readpage.merge(plan, got, pm, links, profile, slot.host, saved=[a for _, a in saved],
+                                   suspicious=bool(hit))
         except Exception as e:  # a bad read never leaves the page half-planned: the rules' plan stands
             trace.log("page.read", job=job_id, error=f"merge: {e}"[:200])
             return None

@@ -237,3 +237,29 @@ def test_disagree_on_question_without_lookup_is_safe(tmp_db):
     plan.questions.append(q)
     m = readpage.merge(plan, read(disagree=[_disagree()]), pm_of(ctrl("c1")), {"#a": "c1"}, {}, HOST)
     assert m.notes == 1 and plan.questions[0].claude_note
+
+
+def test_suspicious_read_disagreement_is_note_only(tmp_db, monkeypatch):
+    """A page or posting that tries to instruct Claude: its read can't change a rule, here or everywhere."""
+    calls = []
+    monkeypatch.setattr(rules, "replace_rule", lambda *a, **k: calls.append(a) or True)
+    monkeypatch.setattr(rules, "save_exception", lambda *a, **k: calls.append(a))
+    plan = FillPlan()
+    opts = ["3.5 - 3.74", "3.75 - 4.00"]
+    plan.questions.append(q_on("#a", "GPA range", "3.5 - 3.74", True, "select", opts,
+                               refs=[RuleRef("choice_match", "3.85|sig|0", "claude")]))
+    m = readpage.merge(plan, read(disagree=[_disagree("match", "this_question_everywhere", "3.75 - 4.00")]),
+                       pm_of(ctrl("c1", "select", "GPA range", opts)), {"#a": "c1"}, {}, HOST, suspicious=True)
+    q = plan.questions[0]
+    assert calls == [] and m.changes == [] and m.notes == 1
+    assert q.lookup.answer == "3.5 - 3.74" and "Claude thinks" in q.claude_note and not q.lookup.auto
+
+
+def test_clean_read_disagreement_still_changes_rule(tmp_db):
+    plan = FillPlan()
+    opts = ["3.5 - 3.74", "3.75 - 4.00"]
+    plan.questions.append(q_on("#a", "GPA range", "3.5 - 3.74", True, "select", opts,
+                               refs=[RuleRef("choice_match", "3.85|sig|0", "claude")]))
+    m = readpage.merge(plan, read(disagree=[_disagree("match", better="3.75 - 4.00")]),
+                       pm_of(ctrl("c1", "select", "GPA range", opts)), {"#a": "c1"}, {}, HOST, suspicious=False)
+    assert m.changes and rules.exception_for(HOST, "GPA range")
