@@ -1,0 +1,19 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Voluntary Self-Identification</title></head><body>
+<h1>Voluntary Self-Identification</h1>
+<p>Northwind Robotics is an equal opportunity employer. Completion of this form is voluntary.</p>
+<form id="f">
+  <div><label for="g">Gender</label><select id="g"><option value="">Select...</option><option>Male</option><option>Female</option>
+    <option>Non-binary</option><option>Decline To Self Identify</option></select></div>
+  <div><label for="h">Are you Hispanic/Latino?</label><select id="h"><option value="">Select...</option><option>Yes</option><option>No</option>
+    <option>Decline To Self Identify</option></select></div>
+  <div><label for="r">Race</label><select id="r"><option value="">Select...</option><option>American Indian or Alaska Native</option>
+    <option>Asian</option><option>Black or African American</option><option>Native Hawaiian or Other Pacific Islander</option>
+    <option>White</option><option>Two or More Races</option><option>Decline To Self Identify</option></select></div>
+  <div><label for="v">Veteran Status</label><select id="v"><option value="">Select...</option><option>I am a protected veteran</option>
+    <option>I am not a protected veteran</option><option>I don't wish to answer</option></select></div>
+  <div><label for="d">Disability Status</label><select id="d"><option value="">Select...</option><option>Yes, I have a disability (or previously had a disability)</option>
+    <option>No, I do not have a disability</option><option>I do not want to answer</option></select></div>
+  <button type="submit">Submit</button>
+</form>
+<script>document.getElementById('f').addEventListener('submit', e => e.preventDefault());</script>
+</body></html>

@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Rate jobs{% endblock %}
+{% block body %}
+<h2>Rate jobs</h2>
+<p>Your own call on each job, made without seeing Claude's score. <code>python -m app.evals fit</code> then measures how
+often Claude agrees with you. Strong = you match most requirements; Maybe = plausible with gaps; Poor = not a fit.</p>
+<p><b>{{ rated }} of {{ rows|length }} rated</b>
+<form method="post" action="/eval/pick" style="display:inline"><input type="hidden" name="n" value="{{ 10 if rows else 50 }}">
+<button>{{ 'Pick 10 more jobs' if rows else 'Pick 50 jobs' }}</button></form></p>
+{% if current %}
+<div class="card">
+<h3>{{ current.title }} <small>at {{ current.company or '' }} · {{ current.location or '' }}</small></h3>
+<pre style="white-space:pre-wrap">{{ requirements }}</pre>
+<form method="post" action="/eval/rate/{{ current.job_id }}">
+{% for lab, name in [('strong', 'Strong'), ('maybe', 'Maybe'), ('poor', 'Poor')] %}
+<button name="label" value="{{ lab }}" {{ 'class=primary' if current.label == lab }}>{{ name }}</button>{% endfor %}
+</form></div>
+{% elif rows %}<p class="notice">All picked jobs are rated. Run <code>python -m app.evals fit</code>.</p>{% endif %}
+{% if rated %}<h3>Rated</h3><table><tr><th>Job</th><th>Your call</th><th></th></tr>
+{% for r in rows if r.label %}<tr><td>{{ r.title }} at {{ r.company or '' }}</td><td>{{ r.label|capitalize }}</td>
+<td><a href="/eval/rate?edit={{ r.job_id }}">Change</a></td></tr>{% endfor %}</table>{% endif %}
+{% endblock %}

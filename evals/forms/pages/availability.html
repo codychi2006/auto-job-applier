@@ -1,0 +1,15 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Availability</title></head><body>
+<h1>Availability</h1>
+<form id="f">
+  <fieldset><legend>Which co-op term are you applying for? *</legend>
+    <label><input type="radio" name="term" value="Winter 2027" required> Winter 2027 (January - April)</label>
+    <label><input type="radio" name="term" value="Summer 2027"> Summer 2027 (May - August)</label>
+    <label><input type="radio" name="term" value="Fall 2027"> Fall 2027 (September - December)</label></fieldset>
+  <fieldset><legend>This role is on-site in Pittsburgh, PA. Are you willing to relocate? *</legend>
+    <label><input type="radio" name="rel" value="Yes" required> Yes</label><label><input type="radio" name="rel" value="No"> No</label></fieldset>
+  <div><label for="pay">Desired hourly pay (USD)</label><input id="pay"></div>
+  <div><label for="start">Earliest start date</label><input id="start" type="date"></div>
+  <button type="submit">Next</button>
+</form>
+<script>document.getElementById('f').addEventListener('submit', e => e.preventDefault());</script>
+</body></html>

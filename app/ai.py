@@ -1,8 +1,9 @@
 """All Claude calls. Each returns a validated Pydantic object or raises AIRefused/AIError."""
 import re
 import threading
+import time
 
-from . import db, privacy, resumeskills, untrusted
+from . import db, metrics, privacy, resumeskills, untrusted
 from .untrusted import wrap
 from .ai_models import (PageRead, BatchScores, ConnectionCheck, ResumeSummary, CoverLetter, DraftAnswer, ExtractedLibrary, FitScore, QuestionKind,
                         QuestionMatch, ResumeFeedback, AiTone, AnswerGrade, ChoicePick, FieldMeaning, PageVerdict, PageSteps,
@@ -87,19 +88,34 @@ def _call(output_format, instructions: str, user: str, context: str = "", client
     model = model or writing_model()
     profile = _profile()  # name, email, phone and links never leave the computer (see privacy)
     user, context = privacy.redact(user, profile), privacy.redact(context, profile)
-    system = [{"type": "text", "text": instructions + "\n\n" + untrusted.DATA_RULE}]
+    instructions = instructions + "\n\n" + untrusted.DATA_RULE  # in the prompt version too
+    system = [{"type": "text", "text": instructions}]
     if guidance:  # static playbook text: cached before the per-resume context so it stays a stable prefix
         system.append({"type": "text", "text": guidance, "cache_control": {"type": "ephemeral"}})
     if context:
         system.append({"type": "text", "text": context, "cache_control": {"type": "ephemeral"}})
     extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if model in _FALLBACK_MODELS else {}
+    log = dict(purpose=getattr(output_format, "__name__", "unknown"), version=metrics.prompt_version(
+        instructions, guidance, output_format), prompt_text=metrics.prompt_text(instructions, guidance, output_format),
+        backend="claude_code" if type(client).__name__ == "ClaudeCodeClient" else "api")
     with _gate():
-        resp = client.beta.messages.parse(
-            model=model, max_tokens=max_tokens,
-            thinking={"type": "adaptive"},
-            system=system, messages=[{"role": "user", "content": user}],
-            output_format=output_format, **extra,
-        )
+        started = time.perf_counter()
+        try:
+            resp = client.beta.messages.parse(
+                model=model, max_tokens=max_tokens,
+                thinking={"type": "adaptive"},
+                system=system, messages=[{"role": "user", "content": user}],
+                output_format=output_format, **extra,
+            )
+        except Exception as e:
+            metrics.log_call(**log, model=model, latency_ms=(time.perf_counter() - started) * 1000, ok=False,
+                             error=f"{type(e).__name__}: {e}")
+            raise
+    elapsed = getattr(resp, "duration_ms", None) or (time.perf_counter() - started) * 1000
+    problem = ("refused" if resp.stop_reason == "refusal" else
+               "cut off" if resp.stop_reason == "max_tokens" or resp.parsed_output is None else None)
+    metrics.log_call(**log, model=getattr(resp, "model", None) or model, usage=getattr(resp, "usage", None),
+                     cost=getattr(resp, "cost_usd", None), latency_ms=elapsed, ok=problem is None, error=problem)
     if resp.stop_reason == "refusal":
         d = getattr(resp, "stop_details", None)
         raise AIRefused(f"Claude declined this request ({getattr(d, 'category', None) or 'policy'}).")
@@ -174,11 +190,19 @@ def resume_summary(resume, client=None) -> str:
     if row:
         import json
         return json.loads(row["payload"])["summary"]
-    out = _call(ResumeSummary, "Summarize this resume in under 200 words for a recruiter screening many jobs: "
-                "skills and tools, experience level, education and graduation date, standout work. " + HONESTY,
-                wrap("resume", resume["text"]), client=client, max_tokens=4000, model=score_model())
-    db.save_feedback("resume_summary", {"summary": out.summary}, resume_id=resume["id"])
-    return out.summary
+    summary = make_summary(resume["text"], client=client)
+    db.save_feedback("resume_summary", {"summary": summary}, resume_id=resume["id"])
+    return summary
+
+
+SUMMARY_INSTRUCTIONS = ("Summarize this resume in under 200 words for a recruiter screening many jobs: "
+                        "skills and tools, experience level, education and graduation date, standout work. " + HONESTY)
+
+
+def make_summary(text: str, client=None) -> str:
+    """A fresh resume summary, not saved (the eval uses this so summary prompt changes count)."""
+    return _call(ResumeSummary, SUMMARY_INSTRUCTIONS, wrap("resume", text), client=client, max_tokens=4000,
+                 model=score_model()).summary
 
 
 BATCH_INSTRUCTIONS = SCORE_INSTRUCTIONS + (" You will get several jobs, each tagged [job N]. Return one item per job "
