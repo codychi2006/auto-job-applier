@@ -1,0 +1,114 @@
+"""Update postings reads hundreds of boards and pages: different sites at once, one site at a time."""
+import sqlite3
+import threading
+import time
+
+import httpx
+
+from app import finder
+from app.sources import ats, base
+from app.sources.base import make_job as mj
+
+
+def sjob(ext, url, title="Software Intern"):
+    return mj(source="simplify_intern", external_id=ext, title=title, company=f"Co{ext}", location="NY", url=url,
+              description="Build things.")
+
+
+def run(groups, page_fetcher=lambda url, c: None):
+    return finder.run_update(client=object(), list_fetcher=lambda c: groups, company_fetcher=lambda u, c: [],
+                             page_fetcher=page_fetcher)
+
+
+class Overlap:
+    """Records how many calls per key ran at the same moment."""
+
+    def __init__(self):
+        self.lock, self.active, self.most = threading.Lock(), {}, {}
+
+    def __call__(self, key, wait=0.05):
+        with self.lock:
+            self.active[key] = self.active.get(key, 0) + 1
+            self.most[key] = max(self.most.get(key, 0), self.active[key])
+            total = sum(self.active.values())
+            self.most["*"] = max(self.most.get("*", 0), total)
+        time.sleep(wait)
+        with self.lock:
+            self.active[key] -= 1
+
+
+def test_boards_on_different_sites_are_read_at_once(tmp_db, monkeypatch):
+    seen = Overlap()
+
+    def board(kind, token, c):
+        seen(kind)
+        return [mj(source=f"{kind}:{token}", external_id="other", title="Other", company=token, location="NY",
+                   url=f"https://x/{token}/other")]
+    monkeypatch.setattr(ats, "fetch", board)
+    jobs = [sjob("1", "https://boards.greenhouse.io/acme/jobs/1"), sjob("2", "https://jobs.lever.co/beta/2"),
+            sjob("3", "https://jobs.ashbyhq.com/gamma/3")]
+    for j in jobs:
+        tmp_db.upsert_job(j)
+    rep = run({"simplify_intern": jobs})
+    assert seen.most["*"] > 1  # read together
+    assert rep["closed"] == 3  # and still closed: none of the boards lists them
+
+
+def test_boards_on_one_site_are_read_one_at_a_time(tmp_db, monkeypatch):
+    seen = Overlap()
+
+    def board(kind, token, c):
+        seen(kind)
+        return [mj(source=f"{kind}:{token}", external_id="other", title="Other", company=token, location="NY",
+                   url=f"https://x/{token}/other")]
+    monkeypatch.setattr(ats, "fetch", board)
+    jobs = [sjob(str(i), f"https://boards.greenhouse.io/co{i}/jobs/{i}") for i in range(4)]
+    for j in jobs:
+        tmp_db.upsert_job(j)
+    rep = run({"simplify_intern": jobs})
+    assert seen.most["greenhouse"] == 1 and rep["closed"] == 4
+
+
+def test_pages_on_different_sites_are_read_at_once(tmp_db):
+    seen = Overlap()
+    jobs = [sjob("1", "https://a.example.com/job/1"), sjob("2", "https://b.example.com/job/2"),
+            sjob("3", "https://b.example.com/job/3", title="Data Intern")]
+    for j in jobs:
+        tmp_db.upsert_job(j)
+
+    def page(url, c):
+        seen(url.split("/")[2])
+        if url.endswith("/3"):
+            raise base.PostingClosedError("closed")
+        return None
+    rep = run({"simplify_intern": jobs}, page_fetcher=page)
+    assert seen.most["*"] > 1 and seen.most["b.example.com"] == 1
+    assert rep["closed"] == 1 and tmp_db.get_job(tmp_db.job_id_for("simplify_intern", "3"))["closed_at"]
+    assert all(tmp_db.get_job(tmp_db.job_id_for("simplify_intern", e))["checked_at"] for e in "123")
+
+
+def test_client_spaces_one_site_across_threads():
+    times = []
+
+    def handler(r):
+        times.append(time.monotonic())
+        return httpx.Response(200, json={})
+    c = base.PoliteClient(transport=httpx.MockTransport(handler), delay=0.2)
+    ts = [threading.Thread(target=c.get_json, args=(f"https://x.test/{i}",)) for i in range(3)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    times.sort()
+    assert len(times) == 3 and all(b - a >= 0.19 for a, b in zip(times, times[1:]))
+
+
+def test_update_reuses_one_database_connection(tmp_db, monkeypatch):
+    jobs = [sjob(str(i), f"https://a.example.com/job/{i}", title=f"Software Intern {i}") for i in range(200)]
+    for j in jobs:
+        tmp_db.upsert_job(j)
+    calls = []
+    real = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: calls.append(1) or real(*a, **k))
+    run({"simplify_intern": jobs})
+    assert len(calls) < 20

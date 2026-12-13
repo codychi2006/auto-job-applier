@@ -3,6 +3,7 @@ import hashlib
 import html
 import json
 import re
+import threading
 import time
 from urllib.parse import urlparse
 
@@ -107,7 +108,9 @@ def make_job(**kw) -> dict:
 
 
 class PoliteClient:
-    """httpx wrapper: one host at a time, spaced by `delay` seconds, never touches blocked domains."""
+    """httpx wrapper: one host at a time, spaced by `delay` seconds, never touches blocked domains.
+
+    Safe to share between threads: requests to one host wait their turn, other hosts go at once."""
 
     def __init__(self, transport=None, delay: float = HOST_DELAY, sleep=time.sleep, clock=time.monotonic):
         self._http = httpx.Client(timeout=HTTP_TIMEOUT, follow_redirects=True, transport=transport,
@@ -115,6 +118,12 @@ class PoliteClient:
                                   event_hooks={"request": [self._refuse_blocked]})
         self._delay, self._sleep, self._clock = delay, sleep, clock
         self._last: dict[str, float] = {}
+        self._locks: dict[str, threading.Lock] = {}
+        self._locks_lock = threading.Lock()
+
+    def _host_lock(self, host: str) -> threading.Lock:
+        with self._locks_lock:
+            return self._locks.setdefault(host, threading.Lock())
 
     @staticmethod
     def _refuse_blocked(request: httpx.Request) -> None:
@@ -126,16 +135,17 @@ class PoliteClient:
         if is_blocked(url):
             raise BlockedDomainError(f"Not fetching {urlparse(url).hostname}: that site forbids automated access")
         host = urlparse(url).hostname or ""
-        if host in self._last:
-            wait = self._delay - (self._clock() - self._last[host])
-            if wait > 0:
-                self._sleep(wait)
-        try:
-            resp = self._http.get(url)
-        except httpx.HTTPError as e:
-            raise SourceError(f"{host}: {e.__class__.__name__}") from e
-        finally:
-            self._last[host] = self._clock()
+        with self._host_lock(host):
+            if host in self._last:
+                wait = self._delay - (self._clock() - self._last[host])
+                if wait > 0:
+                    self._sleep(wait)
+            try:
+                resp = self._http.get(url)
+            except httpx.HTTPError as e:
+                raise SourceError(f"{host}: {e.__class__.__name__}") from e
+            finally:
+                self._last[host] = self._clock()
         if resp.status_code >= 400:
             raise SourceError(f"{host}: HTTP {resp.status_code}")
         return resp
