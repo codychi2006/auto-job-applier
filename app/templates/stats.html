@@ -1,0 +1,63 @@
+{% extends "base.html" %}{% block title %}Stats · Job Applier{% endblock %}{% block body %}
+{% macro money(v) %}{{ "—" if v is none else ("$%.4f" % v if v < 0.1 else "$%.2f" % v) }}{% endmacro %}
+{% macro pct(v) %}{{ "—" if v is none else "%.0f%%" % (v * 100) }}{% endmacro %}
+{% macro secs(v) %}{{ "—" if v is none else "%.1f s" % (v / 1000) }}{% endmacro %}
+{% macro mins(v) %}{{ "—" if v is none else "%.1f min" % v }}{% endmacro %}
+<h2>Stats</h2>
+<p class="row">{% for key, label in [("7", "Last 7 days"), ("30", "Last 30 days"), ("all", "All time")] %}
+{% if key == period %}<b>{{ label }}</b>{% else %}<a href="/stats?days={{ key }}">{{ label }}</a>{% endif %}{% endfor %}</p>
+
+<h3>Claude</h3>
+<div class="tiles">
+<div class="tile"><small>Calls</small><b>{{ s.ai.calls }}</b></div>
+<div class="tile"><small>Cost (API prices)</small><b>{{ money(s.ai.cost) }}</b></div>
+<div class="tile"><small>Cost per application</small><b>{{ money(s.ai.cost_per_app) }}</b></div>
+<div class="tile"><small>Median / p90 time</small><b>{{ secs(s.ai.median_ms) }} / {{ secs(s.ai.p90_ms) }}</b></div>
+<div class="tile"><small>Failed</small><b>{{ s.ai.failures }} ({{ pct(s.ai.failure_rate) }})</b></div>
+</div>
+<p><small class="meta">Tokens: {{ "{:,}".format(s.ai.tokens_in) }} in, {{ "{:,}".format(s.ai.tokens_out) }} out,
+{{ "{:,}".format(s.ai.cache_read) }} read from cache. Cost is estimated at Anthropic's API prices; with Claude Code it's
+the API-equivalent cost Claude Code reports, not what your plan charges. Cost per application counts only calls made
+for one job (scoring many jobs at once isn't split).</small></p>
+
+<h4>By purpose</h4>
+<table><tr><th>Purpose</th><th>Calls</th><th>Failed</th><th>Cost</th><th>Avg cost</th><th>Avg tokens in / out</th><th>Median time</th></tr>
+{% for r in s.by_purpose %}<tr><td>{{ r.purpose }}</td><td>{{ r.calls }}</td><td>{{ r.failures }}</td><td>{{ money(r.cost) }}</td>
+<td>{{ money(r.avg_cost) }}</td><td>{{ r.avg_in|round|int }} / {{ r.avg_out|round|int }}</td><td>{{ secs(r.median_ms) }}</td></tr>
+{% else %}<tr><td colspan="7">No Claude calls in this period.</td></tr>{% endfor %}</table>
+
+<h4>By prompt version</h4>
+<p><small class="meta">A version is a fingerprint of the prompt and its answer format: editing either starts a new one.</small></p>
+<table><tr><th>Purpose</th><th>Version</th><th>First used</th><th>Calls</th><th>Failed</th><th>Avg cost</th><th>Median time</th></tr>
+{% for r in s.by_version %}<tr><td>{{ r.purpose }}</td><td><code>{{ r.version }}</code></td><td>{{ r.first_seen|when }}</td>
+<td>{{ r.calls }}</td><td>{{ r.failures }}</td><td>{{ money(r.avg_cost) }}</td><td>{{ secs(r.median_ms) }}</td></tr>
+{% else %}<tr><td colspan="7">—</td></tr>{% endfor %}</table>
+
+<h3>Applications</h3>
+<div class="tiles">
+<div class="tile"><small>Started</small><b>{{ s.apps.started }}</b></div>
+<div class="tile"><small>Reached Submit</small><b>{{ s.apps.reached_submit }}</b></div>
+<div class="tile"><small>Submitted by the app</small><b>{{ s.apps.by_app }}</b></div>
+<div class="tile"><small>Stopped or by hand</small><b>{{ s.apps.failed }}</b></div>
+<div class="tile"><small>Median time to Submit</small><b>{{ mins(s.apps.median_min) }}</b></div>
+<div class="tile"><small>Median time on Review</small><b>{{ mins(s.apps.median_review_min) }}</b></div>
+</div>
+
+<h3>Answers on Review</h3>
+<div class="tiles">
+<div class="tile"><small>Prefilled answers you changed</small><b>{{ pct(s.answers.changed_share) }}</b></div>
+<div class="tile"><small>Changed / kept</small><b>{{ s.answers.changed }} / {{ s.answers.confirmed }}</b></div>
+<div class="tile"><small>Filled without asking</small><b>{{ s.answers.auto }}</b></div>
+<div class="tile"><small>New answers you wrote</small><b>{{ s.answers.new }}</b></div>
+</div>
+
+<h3>Responses</h3>
+<div class="tiles">
+<div class="tile"><small>Applied</small><b>{{ s.responses.applied }}</b></div>
+<div class="tile"><small>Interviewing</small><b>{{ s.responses.interviewing }}</b></div>
+<div class="tile"><small>Offer</small><b>{{ s.responses.offer }}</b></div>
+<div class="tile"><small>Rejected</small><b>{{ s.responses.rejected }}</b></div>
+<div class="tile"><small>Interview rate</small><b>{{ pct(s.responses.interview_rate) }}</b></div>
+</div>
+<p><small class="meta">Mark a job Interviewing, Offer or Rejected on its page to count it here.</small></p>
+{% endblock %}

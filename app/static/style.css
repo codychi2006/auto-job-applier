@@ -20,3 +20,4 @@ details.pick { display: inline-block; } details.pick label { display: block; } s
 .fixbox{display:inline-block;margin-left:.5em}.fixbox form{display:flex;gap:.3em;margin-top:.3em}.fixbox input[name=note]{min-width:16em}
 p.notice{background:#eef7ee;padding:.4em .6em}p.error{background:#fbeaea;padding:.4em .6em}
 .guess { margin: 4px 0; }
+.tiles{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0}.tile{background:#fff;border:1px solid #e1e4ea;border-radius:8px;padding:10px 14px;min-width:150px;display:flex;flex-direction:column}.tile small{color:#555}.tile b{font-size:20px}

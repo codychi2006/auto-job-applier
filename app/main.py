@@ -86,6 +86,12 @@ def run_bg(name: str, fn, *args):
     threading.Thread(target=wrap, daemon=True).start()
 
 
+@app.get("/stats", response_class=HTMLResponse)
+def stats(request: Request, days: str = "30"):
+    period = days if days in ("7", "30", "all") else "30"
+    return page(request, "stats.html", s=metrics.summary(None if period == "all" else int(period)), period=period)
+
+
 @app.get("/status")
 def status():
     return JSONResponse(TASKS)

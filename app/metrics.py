@@ -144,3 +144,93 @@ def _on_state(slot, old, new):
             c.execute("UPDATE app_runs SET outcome=?, finished_at=?, pages=?, auto_pages=? WHERE id=?",
                       (outcome, _iso(now), getattr(slot, "page", None), len(getattr(slot, "auto_pages", []) or []),
                        run["row"]))
+
+
+# ---- summary for the Stats page ----
+def _median(xs):
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return None
+    m = len(xs) // 2
+    return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
+
+
+def _pct(xs, q):
+    xs = sorted(x for x in xs if x is not None)
+    return xs[min(len(xs) - 1, int(q * len(xs)))] if xs else None
+
+
+def _rate(a, b):
+    return a / b if b else None
+
+
+def _group(calls, key):
+    out = {}
+    for r in calls:
+        out.setdefault(key(r), []).append(r)
+    rows = []
+    for k, rs in out.items():
+        n = len(rs)
+        rows.append({"key": k, "calls": n, "failures": sum(1 for r in rs if not r["ok"]),
+                     "cost": sum(r["cost_usd"] or 0 for r in rs),
+                     "avg_cost": sum(r["cost_usd"] or 0 for r in rs) / n,
+                     "avg_in": sum(r["input_tokens"] or 0 for r in rs) / n,
+                     "avg_out": sum(r["output_tokens"] or 0 for r in rs) / n,
+                     "median_ms": _median([r["latency_ms"] for r in rs])})
+    return sorted(rows, key=lambda r: -r["cost"])
+
+
+def summary(days):
+    """Totals for the last `days` days (None: all time)."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds") if days else ""
+    with db.db() as c:
+        calls = [dict(r) for r in c.execute("SELECT * FROM ai_calls WHERE at >= ?", (since,))]
+        runs = [dict(r) for r in c.execute("SELECT * FROM app_runs WHERE started_at >= ?", (since,))]
+        acts = {r["action"]: r["n"] for r in c.execute(
+            "SELECT action, COUNT(*) n FROM question_log WHERE at >= ? GROUP BY action", (since,))}
+        marks = ",".join("?" for _ in db.APPLIED_STATUSES)
+        statuses = {r["status"]: r["n"] for r in c.execute(
+            f"SELECT status, COUNT(*) n FROM jobs WHERE status IN ({marks}) AND COALESCE(applied_at, found_at, '') >= ? "
+            "GROUP BY status", (*db.APPLIED_STATUSES, since))}
+    tagged = [r for r in calls if r["job_id"] is not None]
+    failures = sum(1 for r in calls if not r["ok"])
+    by_purpose = [{**g, "purpose": g.pop("key")} for g in _group(calls, lambda r: r["purpose"])]
+    by_version = [{**g, "purpose": g["key"][0], "version": g.pop("key")[1]}
+                  for g in _group(calls, lambda r: (r["purpose"], r["prompt_version"]))]
+    for v in by_version:
+        v["first_seen"] = _first_seen(v["version"])
+
+    def minutes(r):
+        if not r["finished_at"]:
+            return None
+        return (datetime.fromisoformat(r["finished_at"]) - datetime.fromisoformat(r["started_at"])).total_seconds() / 60
+
+    reached = [r for r in runs if r["outcome"] in ("submitted_by_app", "ready_for_you")]
+    applied = sum(statuses.values())
+    changed, confirmed = acts.get("changed", 0), acts.get("confirmed", 0)
+    med_review = _median([r["review_s"] for r in runs])
+    return {
+        "ai": {"calls": len(calls), "failures": failures, "failure_rate": _rate(failures, len(calls)),
+               "cost": sum(r["cost_usd"] or 0 for r in calls),
+               "cost_per_app": _rate(sum(r["cost_usd"] or 0 for r in tagged), len({r["job_id"] for r in tagged})),
+               "median_ms": _median([r["latency_ms"] for r in calls]), "p90_ms": _pct([r["latency_ms"] for r in calls], .9),
+               "tokens_in": sum(r["input_tokens"] or 0 for r in calls),
+               "tokens_out": sum(r["output_tokens"] or 0 for r in calls),
+               "cache_read": sum(r["cache_read_tokens"] or 0 for r in calls)},
+        "by_purpose": by_purpose, "by_version": by_version,
+        "apps": {"started": len(runs), "reached_submit": len(reached),
+                 "by_app": sum(1 for r in runs if r["outcome"] == "submitted_by_app"),
+                 "failed": sum(1 for r in runs if r["outcome"] in ("failed", "manual")),
+                 "median_min": _median([minutes(r) for r in reached]),
+                 "median_review_min": None if med_review is None else med_review / 60},
+        "answers": {"changed": changed, "confirmed": confirmed, "auto": acts.get("auto", 0), "new": acts.get("new", 0),
+                    "changed_share": _rate(changed, changed + confirmed)},
+        "responses": {"applied": applied, **{s: statuses.get(s, 0) for s in ("interviewing", "offer", "rejected")},
+                      "interview_rate": _rate(statuses.get("interviewing", 0) + statuses.get("offer", 0), applied)},
+    }
+
+
+def _first_seen(version):
+    with db.db() as c:
+        r = c.execute("SELECT first_seen FROM prompt_versions WHERE version=?", (version,)).fetchone()
+    return r["first_seen"] if r else None
