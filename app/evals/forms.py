@@ -77,6 +77,8 @@ def run_forms(client=None, only: str | None = None, root: Path = FORMS_ROOT) -> 
         try:
             read = ai.read_page(outline, profile, saved, candidate["resume"], job, client=rec)
             items, error = [i.model_dump() for i in read.items], None
+        except ai.AIStop as e:  # not signed in, usage limit: no point going on
+            raise EvalError(str(e))
         except ai.AIError as e:
             items, error = [], str(e) or type(e).__name__
             failures += 1

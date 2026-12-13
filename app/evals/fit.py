@@ -19,6 +19,8 @@ def run_fit(client=None) -> dict:
         jobs = [db.get_job(r["job_id"]) for r in chunk]
         try:
             got, error = ai.score_batch(jobs, summary, client=rec, interest=interest), None
+        except ai.AIStop as e:  # not signed in, usage limit: no point going on
+            raise EvalError(str(e))
         except ai.AIError as e:
             got, error = {}, str(e) or type(e).__name__
         for r in chunk:
