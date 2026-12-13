@@ -7,6 +7,7 @@ boxes and buttons that aren't one choice of a question are left out.
 import hashlib
 import re
 from dataclasses import dataclass, field as dfield
+from . import privacy
 
 OUTLINE_MAX = 30000
 CTRL = "\x00"  # a line that stands for a control: CTRL + its id
@@ -269,7 +270,7 @@ class PageMap:
             out += " choices: " + " | ".join(c.options)
         elif c.kind in ("combobox", "listbox"):
             out += " (opens a list)"
-        if c.state:
+        if c.state and not privacy.sensitive(c.label):  # a demographic answer shows only as filled
             out += f" (now: {c.state})"
         elif c.kind != "file":
             out += " filled" if c.filled else " empty"

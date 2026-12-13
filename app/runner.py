@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
-from . import ai, answers, coverpdf, db, fieldfix, filler, mailcodes, metrics, readpage, rules, trace
+from . import ai, answers, coverpdf, db, fieldfix, filler, mailcodes, metrics, privacy, readpage, rules, trace
 from .pagemap import field_for
 from .ai_models import MissedQuestion
 from .sections import entries_for, skills_for, websites_for
@@ -29,6 +29,8 @@ resume_summary = ai.resume_summary
 CAPTCHA_WAIT_S = 900  # how long a form waits for C to solve a CAPTCHA before it pauses with Continue
 CAPTCHA_POLL_S = 2
 YOU_WAIT_S = 1800  # how long a paused unexpected page is watched for C to handle it
+SUBMIT_WAIT_S = 4 * 3600  # how long the last page is watched for C's Submit (or for the site to confirm the app's)
+SUBMIT_POLL_S = 5
 CAPTCHA_WAIT = "Solve the CAPTCHA in the browser window (press Show tab); the app carries on by itself once it's gone."
 CAPTCHA_TIMEOUT = ("The CAPTCHA in the browser window wasn't solved within 15 minutes. Solve it there, then press "
                    "Continue.")
@@ -155,12 +157,19 @@ SIGN_IN_FAILED = ("Couldn't get past this site's sign-in. If it asked you to ver
                   "Otherwise finish signing in in the app's browser tab and press Continue.")
 NEXT_STUCK = ("The site didn't move to the next page, so it probably flagged something on this page. Fix it in the "
               "app's browser tab, click the site's Next / Save and Continue button yourself, then press Continue.")
+SIGNED_OUT = ("The site signed you out while this page waited, and the app couldn't sign back in. Sign in in the "
+              "app's browser tab (press Show tab), then press Continue.")
+SIGNED_BACK_IN = "The site signed you out while this page waited; the app signed back in and filled the page again."
+SIGNED_BACK_IN_ELSEWHERE = ("The site signed you out while the last page waited; the app signed back in and the site "
+                            "came back on this step. Answer it here (anything the site didn't keep from before is "
+                            "asked again).")
 UNEXPECTED_PAGE = ("Needs you: the app reached a page it doesn't recognize (for example a sign-in or an email step), "
                    "so it stopped instead of marking this done. Do that step in the app's browser tab: the app "
                    "notices, learns it for next time and carries on by itself (or press Continue).")
 SUBMITTED = "Submitted: every page went on by itself and nothing was new this time, so the app pressed Submit."
 SUBMIT_UNCONFIRMED = ("The app pressed Submit, but the site didn't show that it went through. Check the tab before "
-                      "trying again; the app never presses Submit twice.")
+                      "trying again; the app never presses Submit twice. It keeps watching the tab and marks the job "
+                      "Applied once the site confirms.")
 VERIFY_ACCOUNT = ("The site asked to verify your email (a code or a link it emailed you) before the application. "
                   "Do that in the app's browser tab, then press Continue. Set up Email codes on the Profile page and "
                   "the app does this by itself.")
@@ -181,7 +190,9 @@ VERIFY_UNCONFIRMED = ("The app pressed Submit and used the code or link the site
                       "show that it went through. Check the tab; the app doesn't try again.")
 NOT_SUBMITTED = "Not submitted by the app because this was new this time: "
 FINAL_PAGE = ("That was the last page before Submit. Check every page in the tab and press the site's Submit "
-              "button yourself.")
+              "button yourself. The app watches the tab and marks the job Applied once the site shows it went "
+              "through.")
+SUBMITTED_BY_YOU = "Submitted: the site showed that the application went through, so the app marked it Applied."
 MISSED_NOTE = "Before you press Submit, answer these in the tab (the app couldn't find them): "
 NO_EMAIL_CODE = ("Couldn't find the code in your email within 2 minutes. Type it in the browser tab and press "
                  "Continue.")
@@ -233,7 +244,8 @@ class Slot:
     recheck_note: str | None = None                  # what "Check this page again" did, for Review
     missed_all: list = dfield(default_factory=list)  # the same, for every page of this application
     told: str | None = None                          # what Claude / a saved rule did on this page, for Review
-    submitted: bool = False                          # the app pressed Submit and the site confirmed it
+    submitted: bool = False                          # Submit was pressed (by the app or C) and the site confirmed it
+    submit_seen: tuple | None = None                 # what the last page said before Submit (see submit_baseline)
     pending_tell: str = ""                           # Try again with Claude: C's note, used where the job stops
     fp: tuple | None = None                          # (host, layout fingerprint) of this page when it came up
     fp_page: int = 0                                 # which page fp belongs to
@@ -287,6 +299,41 @@ def _call(fn, *args, sections=None):
         problems, report = out
         return list(problems or []), report
     return list(out or []), None
+
+
+def _page_keys(fields) -> list:
+    """(label, type, n-th of that label and type) of each field: how a page's questions are told apart."""
+    seen, out = {}, []
+    for f in fields:
+        k = (f.label, f.field_type)
+        seen[k] = seen.get(k, 0) + 1
+        out.append((f.label, f.field_type, seen[k]))
+    return out
+
+
+def _same_page(before, now) -> bool:
+    """Do two scans show the same page of questions (after the site signed in again)?"""
+    a, b = set(_page_keys(before)), set(_page_keys(now))
+    return bool(a) and len(a & b) >= 0.8 * max(len(a), len(b))
+
+
+def _adopt_selectors(slot, fields) -> None:
+    """The page came back after signing in: point the plan at its boxes (their selectors can change)."""
+    new = dict(zip(_page_keys(fields), [f.selector for f in fields]))
+    moved = {}
+    for f, key in zip(slot.fields, _page_keys(slot.fields)):
+        if new.get(key) and new[key] != f.selector:
+            moved[f.selector] = new[key]
+    if not moved:
+        return
+    plan = slot.plan
+    for f in ([q.field for q in plan.questions] + list(plan.known_fields) + list(plan.already) + list(slot.fields)):
+        f.selector = moved.get(f.selector, f.selector)
+    plan.known = {moved.get(k, k): v for k, v in plan.known.items()}
+    plan.resume_selector = moved.get(plan.resume_selector, plan.resume_selector)
+    plan.cover_selector = moved.get(plan.cover_selector, plan.cover_selector)
+    slot.prefilled = {moved.get(k, k): v for k, v in slot.prefilled.items()}
+    slot.typed = {moved.get(k, k): v for k, v in slot.typed.items()}
 
 
 def _clamp(size) -> int:
@@ -822,6 +869,10 @@ class Run:
         note = None
         for _ in range(MAX_ASSISTS if hasattr(self._session(), "act_on_page") else 0):
             if outcome == "next" and filler.needs_sign_in(fields):
+                got = self._sign_in_again(job_id)  # signed out after a while (or a sign-in step): saved password
+                if got is not None:
+                    outcome, fields = got
+                    continue
                 outcome, fields = "unknown", []  # a step opened a sign-in form (e.g. "Sign in with email"): sign in
             if outcome != "unknown":
                 break
@@ -832,6 +883,21 @@ class Run:
             if not acted:
                 break  # handed to C (Claude's note says why), or no answer to act on
         return outcome, fields, note
+
+    def _sign_in_again(self, job_id):
+        """The tab shows a sign-in form: sign in with the account the app saved for the site (never a new one).
+        (outcome, fields) when that got past it, else None."""
+        host = self._page_host(job_id)
+        if not (filler.account_email() and filler.known_passwords(host)):
+            return None
+        try:
+            outcome, fields = self._session().act_on_page(job_id, "sign_in")
+        except Exception:
+            return None
+        trace.log("signin.again", job=job_id, outcome=outcome, fields=trace.fields(fields))
+        if outcome == "stuck" or (outcome == "next" and filler.needs_sign_in(fields)):
+            return None
+        return outcome, fields
 
     def _after(self, slot, outcome, fields, note, resume, new_page=True):
         """Act on where the application is now: prepare its questions, finish, or stop for C."""
@@ -870,6 +936,8 @@ class Run:
             return self._plan(slot, fields)
         if outcome == "final" and self._submit(slot):
             return
+        if outcome == "final":
+            self._watch_submit(slot)
         with self._cond:
             slot.note = FINAL_PAGE if outcome == "final" else None
             if outcome == "final" and slot.novel and self._submits():
@@ -895,12 +963,15 @@ class Run:
         if not hasattr(session, "submit") or not self._trusted(slot):
             return False
         pressed_at = time.time()  # an emailed code or link from before this press is never used
+        seen = self._submit_baseline(slot)
         try:
             result = session.submit(slot.job_id)
         except Exception:
             result = "unconfirmed"
         if result == "no_button":
             return False
+        if result == "unconfirmed":
+            self._watch_submit(slot, baseline=seen)
         note = SUBMITTED if result == "submitted" else SUBMIT_UNCONFIRMED
         if result in ("verify_code", "verify_link"):
             result, note = self._verify_after_submit(slot, result, pressed_at)
@@ -913,6 +984,61 @@ class Run:
         if result == "submitted":
             db.update_job(slot.job_id, status="applied", applied_at=db.now())
         return True
+
+    def _submit_baseline(self, slot):
+        """What the last page says before Submit, so a confirmation that shows up later can be told apart."""
+        look = getattr(self._session(), "submit_baseline", None)
+        try:
+            return look(slot.job_id) if look else None
+        except Exception:
+            return None
+
+    def _watch_submit(self, slot, baseline=None) -> None:
+        """The last page waits for Submit (C's, or the site's answer to the app's): look at the tab now and then and
+        mark the job Applied only once the site shows it went through."""
+        if not hasattr(self._session(), "submit_state"):
+            return
+        seen = baseline if baseline is not None else self._submit_baseline(slot)
+        if seen is None:
+            return
+        now = time.monotonic()
+        with self._cond:
+            slot.submit_seen = seen
+            self._captchas[slot.job_id] = [now + SUBMIT_WAIT_S, now + SUBMIT_POLL_S, "submit", time.time()]
+            self._cond.notify_all()
+        trace.log("submit.watch", job=slot.job_id)
+
+    def _check_submit(self, job_id, wait) -> None:
+        slot = self.slot(job_id)
+        if slot is None or slot.submitted or slot.state != "done":  # e.g. C pressed Continue, or the job restarted
+            with self._cond:
+                self._captchas.pop(job_id, None)
+            return
+        try:
+            state = self._session().submit_state(job_id, slot.submit_seen)
+        except Exception:  # the tab closed: nothing more to see
+            state = "gone"
+        now = time.monotonic()
+        if state == "waiting" and now < wait[0]:
+            with self._cond:
+                wait[1] = now + SUBMIT_POLL_S
+            return
+        with self._cond:
+            self._captchas.pop(job_id, None)
+        trace.log("submit.seen", job=job_id, state=state)
+        if state in ("verify_code", "verify_link"):  # C pressed Submit and the site wants the emailed code or link
+            result, note = self._verify_after_submit(slot, state, wait[3])  # only what was emailed since
+        elif state == "submitted":
+            result, note = "submitted", SUBMITTED_BY_YOU
+        else:
+            return
+        with self._cond:
+            slot.note = note
+            if result == "submitted":
+                slot.submitted = True
+            self._cond.notify_all()
+        if result == "submitted":
+            db.update_job(job_id, status="applied", applied_at=db.now())
 
     def _verify_after_submit(self, slot, asked, since):
         """Submit led to "verify your email": read the code or link from Gmail and finish with it.
@@ -995,6 +1121,8 @@ class Run:
             wait = self._captchas.get(job_id)
         if wait is not None and wait[2] == "you":
             return self._check_you(job_id, wait)
+        if wait is not None and wait[2] == "submit":
+            return self._check_submit(job_id, wait)
         with self._cond:
             wait = self._captchas.get(job_id)
             slot = self.slot(job_id)
@@ -1443,7 +1571,8 @@ class Run:
         profile = {k: v for k, v in (self._profile() or {}).items() if v and k in keys}
         try:
             saved = [(r["text"], r["answer"]) for r in answers.list_short()
-                     if r["answer"] and not _PRIVATE_Q.search(r["text"] or "")][:SAVED_FOR_CLAUDE]
+                     if r["answer"] and not _PRIVATE_Q.search(r["text"] or "")
+                     and not privacy.sensitive(r["text"])][:SAVED_FOR_CLAUDE]
         except Exception:
             saved = []
         job = dict(db.get_job(job_id) or {})
@@ -1708,7 +1837,7 @@ class Run:
             raise
 
     def _pick(self, question, answer, options):
-        if self._no_ai or self._picker is None:
+        if self._no_ai or self._picker is None or privacy.sensitive(question):  # demographic answers stay local
             return rules.saved_pick(question, answer, options)
         try:
             return self._picker(question, answer, options)
@@ -1862,11 +1991,26 @@ class Run:
             if slot is None or slot.state != "ready" or slot.plan is None:
                 raise NotReady("This form isn't waiting for review.")
             slot.state = "filling"
+        back = self._back_in(slot)  # C was away a while: the site may have signed them out
+        if back is not True:
+            return self._signed_out_elsewhere(slot, back)
         try:
             problems = self._save(slot, form, cover_path)
         except Exception as e:
-            self._fail(slot, str(e))
-            raise
+            problems, error = None, e
+        else:
+            error = None
+        if (error is not None or problems) and self._signed_out(slot):  # it signed out while the answers went in
+            back = self._back_in(slot)
+            if back is not True:
+                return self._signed_out_elsewhere(slot, back)
+            try:
+                problems, error = self._save(slot, form, cover_path), None
+            except Exception as e:
+                error = e
+        if error is not None:
+            self._fail(slot, str(error))
+            raise error
         if not problems:
             revealed = self._revealed_after_save(slot)
             if revealed:  # answering showed questions the rules can't answer: C answers them before the page moves on
@@ -1886,6 +2030,63 @@ class Run:
             self._to_next.append(job_id)
             self._cond.notify_all()
         self._carry_forward(exclude=job_id)
+
+    def _signed_out(self, slot) -> bool:
+        """Does the job's tab show the site's sign-in page (a password box) instead of the application?"""
+        check = getattr(self._session(), "signed_out", None)
+        try:
+            return bool(check and check(slot.job_id))
+        except Exception:
+            return False
+
+    def _back_in(self, slot):
+        """Signed out while the page waited (sites do that after a while without activity): sign back in with the
+        account the app knows for the site and get back to the application. True when the tab wasn't signed out, or
+        is back on the same page with what was prefilled typed in again; else the fields of the step the site came
+        back on, or None when signing in didn't work."""
+        if not self._signed_out(slot):
+            return True
+        session = self._session()
+        job = dict(db.get_job(slot.job_id))
+        try:
+            fields = session.sign_back_in(job)
+        except Exception as e:
+            trace.log("signin.again_failed", job=slot.job_id, error=str(e)[:200])
+            return None
+        fields = list(fields or [])
+        same = bool(fields) and not filler.needs_sign_in(fields) and _same_page(slot.fields, fields)
+        trace.log("signin.again", job=slot.job_id, fields=trace.fields(fields), same=same)
+        if not fields or filler.needs_sign_in(fields):
+            return None
+        if not same:
+            return fields
+        _adopt_selectors(slot, fields)
+        exps = db.active_experiences()
+        edu, work, _ = entries_for(exps, slot.extras)
+        sections = ((edu, work, skills_for(exps), websites_for(self._profile()))
+                    if any(f.section for f in slot.fields) else None)
+        try:
+            problems, _ = self._in_browser(slot, _call, session.prefill_job, slot.job_id, slot.plan,
+                                           dict(slot.prefilled), self._resume_path(), sections=sections)
+        except Exception as e:
+            trace.log("signin.refill_failed", job=slot.job_id, error=str(e)[:200])
+            return None
+        with self._cond:
+            slot.told = SIGNED_BACK_IN
+            slot.problems = list(problems)
+        return True
+
+    def _signed_out_elsewhere(self, slot, fields) -> None:
+        """Couldn't get back to the page C saved: ask C to sign in (None), or prepare the step the site showed."""
+        if fields is None:
+            self._fail(slot, SIGNED_OUT)
+            return
+        with self._cond:
+            slot.state = "next page"
+            slot.prefilled, slot.typed, slot.error_retry = {}, {}, False
+            self._cond.notify_all()
+        self._plan(slot, fields)
+        slot.told = SIGNED_BACK_IN_ELSEWHERE
 
     def _save(self, slot, form, cover_path):
         job_id, plan = slot.job_id, slot.plan
