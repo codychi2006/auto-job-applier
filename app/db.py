@@ -1,6 +1,7 @@
 """SQLite storage. The only state the app keeps."""
 import json
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
@@ -133,15 +134,47 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-@contextmanager
-def db():
+_shared = threading.local()
+
+
+def _connect():
     conn = sqlite3.connect(db_path(), timeout=30)
     conn.row_factory = sqlite3.Row
+    return conn
+
+
+@contextmanager
+def db():
+    conn = getattr(_shared, "conn", None)
+    if conn is not None:  # inside batch(): same connection, but each block still commits on its own
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        return
+    conn = _connect()
     try:
         yield conn
         conn.commit()
     finally:
         conn.close()
+
+
+@contextmanager
+def batch():
+    """Let this thread's db() calls share one connection, for loops that make thousands of small calls.
+    Writes are still committed block by block, so nothing is held locked for the whole loop."""
+    if getattr(_shared, "conn", None) is not None:
+        yield
+        return
+    _shared.conn = _connect()
+    try:
+        yield
+    finally:
+        _shared.conn.close()
+        _shared.conn = None
 
 
 MIGRATIONS = [("eval_writing", "target", "TEXT"), ("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jobs", "pre_score", "INTEGER"),
