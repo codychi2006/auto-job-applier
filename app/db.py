@@ -177,7 +177,7 @@ def batch():
         _shared.conn = None
 
 
-MIGRATIONS = [("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jobs", "pre_score", "INTEGER"),
+MIGRATIONS = [("eval_writing", "target", "TEXT"), ("jobs", "fingerprint", "TEXT"), ("jobs", "url_key", "TEXT"), ("jobs", "pre_score", "INTEGER"),
               ("jobs", "prep_error", "TEXT"), ("experiences", "resume_id", "INTEGER"),
               ("resumes", "replaced_at", "TEXT"), ("resumes", "replaced_from", "TEXT"),
               ("jobs", "term", "TEXT"), ("jobs", "category", "TEXT"), ("jobs", "job_type", "TEXT"),
@@ -769,6 +769,14 @@ def pick_eval_writing(n: int) -> int:
             c.execute("INSERT INTO eval_writing(kind, job_id, question, text, picked_at) VALUES(?,?,?,?,?)",
                       (p["kind"], p["job_id"], p["question"], p["text"], now()))
     return len(fresh)
+
+
+def add_eval_writing(kind: str, job_id: int, question: str, text: str, target: str | None = None) -> bool:
+    """A practice piece written on purpose at level target (kept hidden from the Rate writing page)."""
+    with db() as c:
+        cur = c.execute("INSERT OR IGNORE INTO eval_writing(kind, job_id, question, text, target, picked_at) "
+                        "VALUES(?,?,?,?,?,?)", (kind, job_id, question, text, target, now()))
+        return cur.rowcount == 1
 
 
 def set_writing_label(piece_id: int, grade: str) -> None:

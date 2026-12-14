@@ -22,7 +22,16 @@ def writing_metrics(rows: list[dict]) -> dict:
             "spearman": spearman([POINTS[r["label"]] for r in graded], [POINTS[r["grade"]] for r in graded]),
             "mean_gap": round(sum(gaps) / n, 2) if n else None,
             "stricter": sum(1 for g in gaps if g < 0), "same": sum(1 for g in gaps if g == 0),
-            "looser": sum(1 for g in gaps if g > 0), "grid": grid}
+            "looser": sum(1 for g in gaps if g > 0), "grid": grid,
+            **_target_metrics(graded)}
+
+
+def _target_metrics(graded: list[dict]) -> dict:
+    """For practice pieces written on purpose at a level: how often Claude and C land on that level."""
+    t = [r for r in graded if r.get("target")]
+    return {"with_target": len(t),
+            "claude_hits_target": sum(1 for r in t if r["grade"] == r["target"]) / len(t) if t else None,
+            "you_hit_target": sum(1 for r in t if r["label"] == r["target"]) / len(t) if t else None}
 
 
 def run_writing(client=None) -> dict:
@@ -42,7 +51,7 @@ def run_writing(client=None) -> dict:
         except ai.AIError as e:
             out, error = None, str(e) or type(e).__name__
         rows.append({"id": p["id"], "kind": p["kind"], "question": p["question"], "title": p["title"],
-                     "company": p["company"], "label": p["label"], "grade": out.grade if out else None,
+                     "company": p["company"], "label": p["label"], "target": p["target"], "grade": out.grade if out else None,
                      "fixes": out.fixes if out else [], "error": error})
     return {"model": ai.writing_model(), "backend": ai.backend_name() if client is None else "test",
             "prompt": record.fingerprint(ai.GRADE_INSTRUCTIONS), "commit": record.git_commit(),

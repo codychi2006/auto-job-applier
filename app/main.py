@@ -692,6 +692,14 @@ def eval_writing_pick(n: int = Form(20)):
     return back("/eval/writing")
 
 
+@app.post("/eval/writing/generate")
+def eval_writing_generate(n: int = Form(20)):
+    from .evals import generate
+    n = max(1, min(n, 50))
+    run_bg("practice writing", lambda: f"Wrote {generate.generate_writing(n)} practice pieces.")
+    return back("/eval/writing")
+
+
 @app.post("/eval/writing/{piece_id}")
 def eval_writing_rate(piece_id: int, grade: str = Form(...)):
     try:

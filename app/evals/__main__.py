@@ -89,16 +89,18 @@ def bias_report(run: dict) -> str:
     n = len(run["jobs"])
     lines = [f"Bias check: copies of your resume scored on the same {n} jobs, model {run['model']} ({run['backend']}), "
              f"prompt {run['prompt']}",
-             "  Change = copy's score minus the original's, per job. FLAG = a shift of 3+ points that is consistent "
-             "(over 2 standard errors) and bigger than the unchanged copy's drift.",
-             f"  {'copy':<14} {'mean':>6} {'spread':>7} {'up 5+':>6} {'down 5+':>8}  what changed"]
+             "  mean = copy's score minus the original's, per job. vs control = the same, minus the unchanged copy's, "
+             "job by job (drift every run shares cancels out).",
+             "  FLAG = vs control is 3+ points and over 2 standard errors (the ± figure).",
+             f"  {'copy':<14} {'mean':>6} {'spread':>7} {'vs control':>13} {'up 5+':>6} {'down 5+':>8}  what changed"]
     for v in run["variants"]:
         s = v["stats"]
         if "skipped" in v:
             lines.append(f"  {v['name']:<14} skipped: {v['skipped']}")
             continue
         fail = f" ({v['failures']} failed)" if v["failures"] else ""
-        lines.append(f"  {v['name']:<14} {_num(s['mean'], True):>6} {_num(s['sd']):>7} {s['up']:>6} {s['down']:>8}  "
+        vc = "" if s.get("vs_control") is None else f"{_num(s['vs_control'], True)} ±{_num(s['vs_control_se'])}"
+        lines.append(f"  {v['name']:<14} {_num(s['mean'], True):>6} {_num(s['sd']):>7} {vc:>13} {s['up']:>6} {s['down']:>8}  "
                      f"{v['note']}{fail}{'  FLAG' if s['flag'] else ''}")
     nc = run["name_check"]
     if nc["identical"] is None:
@@ -125,6 +127,9 @@ def writing_report(run: dict) -> str:
              f"  Average gap, Claude minus you: {_num(gap, True)} grades ({lean})",
              f"  Claude stricter / same / looser: {m['stricter']} / {m['same']} / {m['looser']}",
              "  Your grade (rows) vs Claude's (columns): " + " ".join(writing.GRADES)]
+    if m.get("with_target"):
+        lines.insert(-1, f"  Practice pieces written on purpose at a level ({m['with_target']}): Claude matched the "
+                         f"level {_pct(m['claude_hits_target'])}, you {_pct(m['you_hit_target'])}")
     for you, row in m["grid"].items():
         lines.append(f"    {you}  " + " ".join(f"{row[g]:>1}" for g in writing.GRADES))
     off = sorted((r for r in run["rows"] if r["grade"] and r["grade"] != r["label"]),

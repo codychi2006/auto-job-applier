@@ -7,7 +7,12 @@ often Claude's grade matches yours and whether it grades stricter or looser. A =
 C = generic or partly off the question; D = vague, wrong length or tone; F = doesn't answer it, or wrong company.</p>
 <p><b>{{ rated }} of {{ rows|length }} graded</b>
 <form method="post" action="/eval/writing/pick" style="display:inline"><input type="hidden" name="n" value="20">
-<button>{{ 'Pick 20 more pieces' if rows else 'Pick 20 pieces' }}</button></form></p>
+<button>{{ 'Pick 20 more pieces' if rows else 'Pick 20 pieces' }}</button></form>
+<form method="post" action="/eval/writing/generate" style="display:inline"><input type="hidden" name="n" value="20">
+<button>Generate 20 practice pieces</button></form></p>
+<p><small>Pick copies your saved cover letters and written answers. Generate has Claude write cover letters and answers
+for your jobs on purpose at levels from strong to weak, mixed so you can't tell which is which. It takes a few minutes
+(one Claude call per piece).</small></p>
 {% if current %}
 <div class="card">
 <h3>{{ current.question }} <small>for {{ current.title or 'a job' }} at {{ current.company or '' }}</small></h3>
@@ -17,7 +22,7 @@ C = generic or partly off the question; D = vague, wrong length or tone; F = doe
 </form></div>
 {% elif rows %}<p class="notice">All picked pieces are graded. Run <code>python -m app.evals writing</code>.</p>
 {% else %}<p class="notice">Pieces come from your saved cover letters and written answers to application questions.
-None are saved yet, so draft a few first, then pick again.</p>{% endif %}
+None are saved yet, so draft a few first or generate practice pieces.</p>{% endif %}
 {% if rated %}<h3>Graded</h3><table><tr><th>Piece</th><th>Your grade</th><th></th></tr>
 {% for r in rows if r.label %}<tr><td>{{ r.question }} · {{ r.title or '' }} at {{ r.company or '' }}</td><td>{{ r.label }}</td>
 <td><a href="/eval/writing?edit={{ r.id }}">Change</a></td></tr>{% endfor %}</table>{% endif %}
