@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     fit_score INTEGER, fit_summary TEXT, scored_resume_id INTEGER, pre_score INTEGER, prep_error TEXT,
     term TEXT, category TEXT, job_type TEXT, interest_score INTEGER, interest_summary TEXT, closed_at TEXT,
     apply_mode TEXT DEFAULT 'auto',
-    notes TEXT, applied_at TEXT,
+    notes TEXT, applied_at TEXT, signin_host TEXT,
     UNIQUE(source, external_id)
 );
 CREATE TABLE IF NOT EXISTS onsite_seen (
@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS onsite_seen (
 CREATE TABLE IF NOT EXISTS profile (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS site_accounts (
-    host TEXT PRIMARY KEY, email TEXT, password TEXT, created_at TEXT, job_id INTEGER
+    host TEXT PRIMARY KEY, email TEXT, password TEXT, created_at TEXT, job_id INTEGER, made_by TEXT DEFAULT 'app'
 );
 CREATE TABLE IF NOT EXISTS page_patterns (
     host TEXT NOT NULL, fingerprint TEXT NOT NULL, kind TEXT, action TEXT, button TEXT, note TEXT,
@@ -199,7 +199,8 @@ MIGRATIONS = [("eval_writing", "target", "TEXT"), ("jobs", "fingerprint", "TEXT"
               ("page_patterns", "fixed", "TEXT DEFAULT ''"), ("question_rules", "fixed", "TEXT DEFAULT ''"),
               ("question_aliases", "fixed", "TEXT DEFAULT ''"), ("question_matches", "fixed", "TEXT DEFAULT ''"),
               ("choice_matches", "fixed", "TEXT DEFAULT ''"), ("field_fixes", "fixed", "TEXT DEFAULT ''"),
-              ("choice_matches", "options", "TEXT DEFAULT '[]'")]
+              ("choice_matches", "options", "TEXT DEFAULT '[]'"),
+              ("jobs", "signin_host", "TEXT"), ("site_accounts", "made_by", "TEXT DEFAULT 'app'")]
 INDEXES = """
 CREATE INDEX IF NOT EXISTS jobs_fp ON jobs(fingerprint);
 CREATE INDEX IF NOT EXISTS jobs_urlkey ON jobs(url_key);
@@ -258,10 +259,16 @@ def save_profile(values: dict) -> None:
 
 
 # ---- job site accounts the app created (Workday etc.): shown to C on the Profile and Review pages ----
-def save_site_account(host: str, email: str, password: str, job_id=None) -> None:
+def save_site_account(host: str, email: str, password: str, job_id=None, made_by: str = "app") -> None:
+    """made_by: "app" (an account the app created) or "you" (a sign-in C typed in for the site)."""
     with db() as c:
-        c.execute("INSERT OR REPLACE INTO site_accounts (host, email, password, created_at, job_id) VALUES (?,?,?,?,?)",
-                  (host, email, password, now(), job_id))
+        c.execute("INSERT OR REPLACE INTO site_accounts (host, email, password, created_at, job_id, made_by) "
+                  "VALUES (?,?,?,?,?,?)", (host, email, password, now(), job_id, made_by))
+
+
+def delete_site_account(host: str) -> None:
+    with db() as c:
+        c.execute("DELETE FROM site_accounts WHERE host = ?", (host,))
 
 
 def site_account(host: str) -> dict | None:

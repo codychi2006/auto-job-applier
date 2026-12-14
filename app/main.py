@@ -450,6 +450,46 @@ def prepare(request: Request, job_id: int):
     return back(f"/review/{job_id}")
 
 
+@app.post("/jobs/{job_id}/sign-in", response_class=HTMLResponse)
+async def sign_in_job(request: Request, job_id: int):
+    """The job stopped at a site's sign-in: save the sign-in C typed for that site (replacing a password the app made
+    up there) and continue from the tab, where the app signs in with it. The password is never logged or shown here."""
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404)
+    form = await request.form()
+    email, password = str(form.get("email", "")).strip(), str(form.get("password", ""))
+    host = job["signin_host"]
+    if not host or job["prep_error"] not in runner.SIGN_IN_MSGS:
+        return _error(request, "This job isn't waiting for a sign-in.", 409)
+    if not (email and password):
+        return _error(request, "Enter both the email (or username) and the password for this site.", 400)
+    db.save_site_account(host, email, password, job_id, made_by="you")
+    return await run_in_threadpool(continue_job, request, job_id)
+
+
+@app.get("/sign-ins.txt")
+def sign_ins_export():
+    """Every saved sign-in as text, made on request and never written to disk: per site its name, email, password."""
+    return PlainTextResponse(sign_ins_text(), headers={
+        "Content-Disposition": 'attachment; filename="sign-ins.txt"', "Cache-Control": "no-store"})
+
+
+def sign_ins_text() -> str:
+    blocks = []
+    email, pw = db.get_setting("site_login_email", "") or db.get_profile().get("email", ""), \
+        db.get_setting("site_login_password", "")
+    if pw:
+        blocks.append(("Default sign-in (sites without their own)", email, pw))
+    for a in db.site_accounts():
+        job = db.get_job(a["job_id"]) if a.get("job_id") else None
+        name = f"{job['company']} ({a['host']})" if job and job["company"] else a["host"]
+        blocks.append((name, a["email"] or "", a["password"] or ""))
+    if not blocks:
+        return "No saved sign-ins.\n"
+    return "\n".join("\n".join(b) + "\n" for b in blocks)
+
+
 @app.post("/jobs/{job_id}/continue", response_class=HTMLResponse)
 def continue_job(request: Request, job_id: int):
     """After C fixed something in the tab (an error, email verification): pick up from the tab as it is now."""
@@ -489,7 +529,8 @@ def run_state():
 @app.get("/review", response_class=HTMLResponse)
 def review_page(request: Request):
     run = runner.current()
-    return page(request, "review.html", run=run.snapshot() if run else None, later=_later_jobs())
+    return page(request, "review.html", run=run.snapshot() if run else None, later=_later_jobs(),
+                sign_in_msgs=runner.SIGN_IN_MSGS, sign_in_email=filler.account_email())
 
 
 @app.post("/review/{job_id}/recheck")
