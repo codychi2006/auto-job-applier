@@ -59,15 +59,10 @@ def test_update_refuses_when_nothing_new():
     assert "up to date" in selfupdate.update(run=Git(behind=0), busy=False)
 
 
-def test_update_pulls_and_installs_when_requirements_change(tmp_path, monkeypatch):
-    req = tmp_path / "requirements.txt"
-    req.write_text("a\n")
-    monkeypatch.setattr(selfupdate, "ROOT", tmp_path)
-    git = Git(on_pull=lambda: req.write_text("a\nb\n"))
+def test_update_pulls_without_pip_in_the_running_app():
+    git = Git()
     assert selfupdate.update(run=git, busy=False) is None
-    assert git.ran("pull") and git.ran("pip")
-    git2 = Git()
-    assert selfupdate.update(run=git2, busy=False) is None and not git2.ran("pip")
+    assert git.ran("pull") and not git.ran("pip")  # Windows locks loaded packages: run.bat installs on restart
 
 
 def test_update_reports_failed_pull():

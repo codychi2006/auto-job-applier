@@ -2833,7 +2833,7 @@ class BrowserSession:
 
     def page_html(self, job_id: int) -> str:
         """The job's tab as HTML, kept with a failure for Diagnose and fix (redacted before Claude reads it)."""
-        return self.call(lambda ctx: self._page(job_id).content())
+        return self.call(lambda ctx: self._page(job_id).content(), timeout=10)
 
     def locate_question(self, job_id: int, question: str) -> str | None:
         """Whether a question Claude says the scan missed can be found on the tab by its wording: the site's host

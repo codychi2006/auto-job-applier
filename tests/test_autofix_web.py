@@ -136,3 +136,22 @@ def test_profile_saves_autofix_settings(client, tmp_db):
     client.post("/profile", data={"autofix_auto_shown": "1", "autofix_cap": "5"})
     assert tmp_db.get_setting("autofix_auto", "1") == "0" and tmp_db.get_setting("autofix_cap", "3") == "5"
     assert client.post("/profile", data={"autofix_cap": "21"}).status_code == 400
+
+
+def test_capture_hook_doesnt_wait_for_setup_check(started, monkeypatch):
+    def slow(run=None):
+        time.sleep(1.0)
+        return []
+    monkeypatch.setattr(autofix, "setup_problems_cached", slow)
+    t = time.time()
+    failures.capture(1, "Couldn't read the page: x", host="a.com", auto=True)
+    assert time.time() - t < 0.5
+
+
+def test_update_refused_while_diagnosing(started, client, monkeypatch):
+    from app import selfupdate
+    monkeypatch.setattr(autofix, "busy", lambda: True)
+    called = []
+    monkeypatch.setattr(selfupdate, "update", lambda run=None, busy=False: called.append(busy) or "Wait")
+    client.post("/app/update")
+    assert called == [True]

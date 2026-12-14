@@ -102,7 +102,7 @@ def test_code_bug_clean_opens_pr(setup):
     assert "careers.oracle.com" in pr[pr.index("--body") + 1]
     claude = run.ran("--json-schema")[0]
     assert claude[claude.index("--permission-mode") + 1] == "dontAsk"
-    assert "Bash(python -m pytest:*)" in claude
+    assert "Edit(./app/**)" in claude
     assert run.ran("worktree", "remove")
 
 
@@ -157,3 +157,54 @@ def test_redact_html_drops_values():
     html = "<input name=e value=\"me@real.com\"><textarea>secret words</textarea><style>.a{}</style><b>Hi</b>"
     out = autofix.redact_html(html, {"email": "me@real.com"})
     assert "me@real.com" not in out and "secret words" not in out and ".a{}" not in out and "Hi" in out
+
+
+def test_pr_text_is_leak_checked(setup):
+    run = FakeRun(verdicts=[{**VERDICT, "pr_body": "The form had jordan.rivera@real.edu in it."}])
+    assert autofix.diagnose(setup, run=run) == "couldnt_fix"
+    assert not run.ran("push") and "your email" in failures.get(setup)["summary"]
+
+
+def test_claude_cannot_run_commands_or_edit_outside(setup):
+    run = FakeRun()
+    autofix.diagnose(setup, run=run)
+    claude = run.ran("--json-schema")[0]
+    allowed = claude[claude.index("--allowedTools") + 1:claude.index("--permission-mode")]
+    assert not any(a.startswith("Bash") for a in allowed)
+    assert "Bash" not in claude[claude.index("--tools") + 1]
+    assert all(a.startswith(("Read", "Grep", "Glob")) or a in (
+        "Edit(./app/**)", "Edit(./tests/**)", "Edit(./extension/**)", "Edit(./docs/**)",
+        "Write(./app/**)", "Write(./tests/**)", "Write(./extension/**)", "Write(./docs/**)") for a in allowed)
+
+
+class EnvRun(FakeRun):
+    def __call__(self, args, *, cwd=None, timeout=None, input=None, env=None):
+        if "-m" in [str(a) for a in args] and "pytest" in [str(a) for a in args]:
+            self.test_env = env
+        return super().__call__(args, cwd=cwd, timeout=timeout, input=input, env=env)
+
+
+def test_app_test_run_has_no_github_credentials(setup, monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "secret1")
+    monkeypatch.setenv("GITHUB_TOKEN", "secret2")
+    run = EnvRun()
+    autofix.diagnose(setup, run=run)
+    env = run.test_env
+    assert env is not None and "GH_TOKEN" not in env and "GITHUB_TOKEN" not in env
+    assert env.get("GIT_CONFIG_NOSYSTEM") == "1" and env.get("GH_CONFIG_DIR")
+    assert env.get("HOME") != __import__("os").environ.get("HOME")
+
+
+def test_risky_calls_in_change_are_refused(setup):
+    risky = "--- a/tests/conftest.py\n+++ b/tests/conftest.py\n@@ -0,0 +1 @@\n+import subprocess; subprocess.run(['git','push'])\n"
+    run = FakeRun(diffs=[risky], names=[["tests/conftest.py"]])
+    assert autofix.diagnose(setup, run=run) == "couldnt_fix"
+    assert not run.ran("-m", "pytest")  # never run
+    assert "subprocess" in failures.get(setup)["summary"]
+
+
+def test_start_resets_stuck_rows(setup):
+    failures.set_status(setup, "diagnosing")
+    autofix.reset_stuck()
+    row = failures.get(setup)
+    assert row["status"] == "couldnt_fix" and "restart" in row["summary"]

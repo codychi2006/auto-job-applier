@@ -53,3 +53,14 @@ def test_private_texts_reads_resume_and_long_answers(tmp_db):
         c.execute("INSERT INTO questions(norm_text, text, kind, answer) VALUES('c','Color?','short','blue')")
     labels = [l for l, _ in leaks.private_texts()]
     assert labels == ["your resume", "one of your saved answers"]
+
+
+def test_common_word_last_name_only_flagged_in_strings():
+    p = {"first_name": "Sam", "last_name": "Field"}
+    assert leaks.find("field = page.locator(x)\nfor f in fields: pass", p, []) == []
+    assert leaks.find('name = "Field"', p, []) != []
+
+
+def test_full_name_needs_word_boundaries():
+    assert leaks.find("normal\n    lines = 1", {"first_name": "Al", "last_name": "Li"}, []) == []
+    assert leaks.find('x = "Al Li"', {"first_name": "Al", "last_name": "Li"}, []) != []

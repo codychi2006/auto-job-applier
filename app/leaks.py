@@ -36,10 +36,10 @@ def find(added_text: str, profile: dict, private_texts: list) -> list[str]:
     text = added_text or ""
     reasons = []
     first, last = (p.get("first_name") or "").strip(), (p.get("last_name") or "").strip()
-    if first and last and re.search(re.escape(first) + r"\s+" + re.escape(last), text, re.I):
+    if first and last and re.search(r"\b" + re.escape(first) + r"\s+" + re.escape(last) + r"\b", text, re.I):
         reasons.append("It contains your full name.")
-    elif len(last) >= 3 and re.search(r"\b" + re.escape(last) + r"\b", text, re.I):
-        reasons.append("It contains your last name.")
+    elif len(last) >= 3 and re.search(r"[\"'][^\"'\n]*\b" + re.escape(last) + r"\b[^\"'\n]*[\"']", text):
+        reasons.append("It contains your last name.")  # inside a string, as written: "Field" isn't `field =`
     email = (p.get("email") or "").strip()
     if email and email.lower() in text.lower():
         reasons.append("It contains your email address.")

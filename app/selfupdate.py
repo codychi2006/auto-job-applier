@@ -6,7 +6,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import threading
 import time
 
@@ -32,27 +31,20 @@ def status(run=_run) -> dict:
 
 
 def update(run=_run, busy: bool = False) -> str | None:
-    """Pull origin/main into this copy (and install packages when requirements.txt changed). Returns why it didn't,
-    or None when the app should restart."""
+    """Pull origin/main into this copy. Returns why it didn't, or None when the app should restart."""
     if busy:
-        return "Wait for the current run to finish (or stop it on Review), then press Update app."
+        return ("Wait for the current run and any diagnosis to finish (or stop the run on Review), then press "
+                "Update app.")
     st = status(run)
     if st["dirty"]:
         return ("Your copy of the app has local changes, so Update app won't pull over them. "
                 "Run `git status` in the app's folder to see them.")
     if not st["behind"]:
         return "The app is already up to date."
-    req = ROOT / "requirements.txt"
-    before = req.read_bytes() if req.exists() else b""
     r = run(["git", "-C", str(ROOT), "pull", "--ff-only", "origin", "main"], timeout=300)
     if r.returncode != 0:
         return "Couldn't pull the update: " + ((r.stderr or "") + (r.stdout or "")).strip()[-300:]
-    after = req.read_bytes() if req.exists() else b""
-    if after != before:
-        p = run([sys.executable, "-m", "pip", "install", "-q", "-r", str(req)], timeout=900)
-        if p.returncode != 0:
-            return "Pulled the update but couldn't install its packages: " + (p.stderr or p.stdout or "")[-300:]
-    return None
+    return None  # run.bat / run.sh install requirements.txt before starting again (Windows locks loaded packages)
 
 
 def restart_soon(exit=os._exit, delay: float = 1.0) -> threading.Thread:

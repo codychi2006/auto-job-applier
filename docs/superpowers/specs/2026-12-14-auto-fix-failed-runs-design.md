@@ -93,16 +93,24 @@ gets a one-line fix (for example "Run `gh auth login` in a terminal"). The butto
 2. Write the evidence into `data/fixes/<failure id>/evidence/`, outside the worktree, after running it through
    `privacy.redact` with the Profile. Page HTML also has input values and text inside form boxes removed.
 3. Run Claude Code non-interactively (`claude -p`) in the worktree, with the evidence folder added as a readable
-   folder. Tools allowed: read, search, edit and write files, and shell commands limited to running the tests with the
-   app's own Python (`.venv`). No network tools, no `git push`, no MCP servers, no user settings (as `claude_code.py`
-   already does). Model: the app's writing model. Time limit: 30 minutes.
+   folder. Tools: read and search anywhere in the worktree and evidence, edit and write only under `app/`, `tests/`,
+   `extension/` and `docs/` of the worktree (`--permission-mode dontAsk`). **No shell**: the page comes from a job
+   site and could carry instructions, so Claude can't run anything. No MCP servers, no user settings (as
+   `claude_code.py` already does). Model: the app's writing model. Time limit: 30 minutes.
+   *(Changed after the final code review: the first version let Claude run pytest, which let it run any code it
+   wrote with C's GitHub sign-in.)*
 4. The prompt tells it to follow systematic debugging and test-driven development as the threads do: decide whether
    this is a code bug at all; if so, find the root cause, write a failing test using a small made-up page (never the
    evidence page copied whole, never personal details), fix it, and run the full suite. It returns a structured
    verdict: `kind` (code bug / not a code bug / couldn't tell), `summary` (plain words, for C), `cause`, and the
    commit message and PR description it proposes.
 5. **The app checks, not Claude's word:**
-   - it runs the full test suite itself in the worktree, which must pass
+   - the added lines may not call code that runs programs, reaches the network, evaluates strings or deletes files
+     (`subprocess`, `os.system`, `socket`, `requests`, `httpx`, `urllib`, `eval`, `exec`, `importlib`, ...); such a
+     change is never run and ends as *couldn't fix*
+   - it runs the full test suite itself in the worktree, which must pass. The run has no GitHub or git sign-ins:
+     tokens are removed from its environment, and it gets an empty home folder and no system or global git config
+   - the commit message and the PR's title and body get the same personal-details check as the code
    - the diff's added lines must not contain C's name, email, phone or links (Profile), nor any run of 40+
      characters copied from C's resume, saved writing answers, or the evidence page. Made-up emails and phone numbers
      (`me@x.com`, `c@example.com`), which the tests already use, are fine. *(Builder's call: location and school
@@ -131,8 +139,9 @@ fix: reason*), and Claude's summary. The job page shows the same status for its 
 - The Fixes page shows *merged* (the app checks the PR's state through `gh` when the page opens), and *live* once
   the PR's merge commit is in the running copy (`git merge-base --is-ancestor`).
 - **Update app** (on the Fixes page, shown when `origin/main` is ahead): it refuses if the running copy has local
-  changes or a run is in progress, then runs `git pull --ff-only` and `pip install -r requirements.txt` when that
-  file changed, and restarts.
+  changes or a run or diagnosis is in progress, then runs `git pull --ff-only` and restarts. `run.bat` / `run.sh`
+  run `pip install -r requirements.txt` before starting again (Windows locks the packages a running app loaded).
+- Diagnoses cut off by a restart are marked *couldn't fix: stopped when the app restarted* at startup.
 - Restart: the app exits with a special code. `run.bat` and `run.sh` start it again when they see that code.
 - After the restart, the jobs with a failure of the same signature as a *live* fix are offered as **Try again** (one click re-queues
   them), not re-queued silently.

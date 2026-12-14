@@ -140,18 +140,41 @@ def _python(wt: Path, base: Path, run) -> str:
 
 
 def _claude_env(py: str) -> dict:
-    """Claude Code's environment: no API key (it bills C's plan), and the right Python first on PATH."""
-    env = claude_code._child_env()
-    env["PATH"] = str(Path(py).parent) + os.pathsep + env.get("PATH", "")
+    """Claude Code's environment: no API key (it bills C's plan)."""
+    return claude_code._child_env()
+
+
+_SECRET_ENV = re.compile(r"^(GH_|GITHUB_|GIT_ASKPASS|SSH_AUTH_SOCK|SSH_ASKPASS|ANTHROPIC_|AWS_|AZURE_)", re.I)
+
+
+def _test_env(base: Path) -> dict:
+    """The app's own test run executes code Claude wrote, so it runs without GitHub or git sign-ins: no tokens,
+    an empty home folder, and no system or global git config (where credential helpers live)."""
+    home = base / "home"
+    (home / "gh").mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if not _SECRET_ENV.match(k)}
+    env.update(HOME=str(home), USERPROFILE=str(home), GH_CONFIG_DIR=str(home / "gh"), GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
     return env
+
+
+# Code a fix may not add: it would run on this computer during the test run, before C has seen it.
+RISKY = re.compile(r"\b(subprocess|os\.system|os\.popen|os\.exec\w*|os\.spawn\w*|socket|urllib|requests|httpx|"
+                   r"ctypes|shutil\.rmtree|eval|exec|__import__|importlib|pty|webbrowser)\b")
+
+
+def _risky(added: str) -> list[str]:
+    hits = sorted({m.group(1) for m in RISKY.finditer(added)})
+    return [f"It adds code that runs programs, reaches the network or deletes files ({', '.join(hits)}), so the app "
+            "won't run it before you've seen it. Fix this one by hand."] if hits else []
 
 
 def _ask(exe: str, wt: Path, ev: Path, py: str, task: str, run) -> FixVerdict:
     schema = json.dumps(FixVerdict.model_json_schema())
     args = [*claude_code.command_prefix(exe), "-p", "--output-format", "json", "--json-schema", schema,
             "--model", ai.writing_model(), "--append-system-prompt-file", str(PROMPT), "--add-dir", str(ev),
-            "--tools", "Read,Edit,Write,Grep,Glob,Bash",
-            "--allowedTools", "Read", "Edit", "Write", "Grep", "Glob", "Bash(python -m pytest:*)",
+            "--tools", "Read,Edit,Write,Grep,Glob",
+            "--allowedTools", "Read", "Grep", "Glob", *(f"{t}(./{d}**)" for t in ("Edit", "Write") for d in ALLOWED),
             "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "project",
             "--no-session-persistence"]
     r = run(args, cwd=str(wt), timeout=CLAUDE_TIMEOUT, input=task, env=_claude_env(py))
@@ -173,6 +196,10 @@ def _task(f: dict, ev: Path) -> str:
             "Run the tests with: python -m pytest -q -p no:cacheprovider")
 
 
+def _private(fid: int) -> list:
+    return leaks.private_texts() + [("the failed page", _page_text(fid))]
+
+
 def _check(wt: Path, py: str, fid: int, profile: dict, run) -> list[str]:
     """The app's own checks of the change. Empty: it can be pushed."""
     _git(run, "-C", str(wt), "add", "-A")
@@ -184,9 +211,13 @@ def _check(wt: Path, py: str, fid: int, profile: dict, run) -> list[str]:
     if outside:
         problems.append(f"It changes files outside app/, tests/, extension/ and docs/: {', '.join(outside[:5])}.")
     diff = _git(run, "-C", str(wt), "diff", "--cached")
-    private = leaks.private_texts() + [("the failed page", _page_text(fid))]
-    problems += leaks.find(leaks.added_lines(diff), profile, private)
-    r = run([py, "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd=str(wt), timeout=TEST_TIMEOUT)
+    added = leaks.added_lines(diff)
+    problems += leaks.find(added, profile, _private(fid))
+    risky = _risky(added)
+    if risky:
+        return problems + risky
+    r = run([py, "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd=str(wt), timeout=TEST_TIMEOUT,
+            env=_test_env(wt.parent))
     if r.returncode != 0:
         tail = "\n".join(((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-60:])
         problems.append("The app's own run of the tests failed:\n" + tail)
@@ -240,16 +271,20 @@ def diagnose(fid: int, run=_run) -> str:
                            "keeping the fix, then answer again:\n- " + "\n- ".join(problems), run)
             problems = _check(wt, py, fid, profile, run) if verdict.kind == "code_bug" else \
                 ["On a second look Claude wasn't sure it is a code bug: " + verdict.summary]
+        message = (verdict.commit_message or verdict.pr_title or "Fix a failed run").strip()
+        title = (verdict.pr_title or message.splitlines()[0])[:120]
+        body = (verdict.pr_body or verdict.cause or verdict.summary) + FOOTER.format(host=f["host"] or "a site")
+        if not problems:  # the PR's words go public too
+            problems = [p.replace("It ", "The pull request text ", 1)
+                        for p in leaks.find("\n".join((message, title, body)), profile, _private(fid))]
         if problems:
             failures.set_status(fid, "couldnt_fix", summary="Nothing was pushed. " + " ".join(problems)[:2000])
             return "couldnt_fix"  # the copy stays for KEEP_FAILED_DAYS so C can look at it
-        message = (verdict.commit_message or verdict.pr_title or "Fix a failed run").strip()
         _git(run, "-C", str(wt), "commit", "-q", "-m",
              message + f"\n\nMade by Diagnose and fix from one failed run on {f['host'] or 'a site'}.")
         _git(run, "-C", str(wt), "push", "-u", "origin", branch)
-        body = (verdict.pr_body or verdict.cause or verdict.summary) + FOOTER.format(host=f["host"] or "a site")
         r = run(["gh", "pr", "create", "--repo", REPO, "--base", "main", "--head", branch,
-                 "--title", (verdict.pr_title or message.splitlines()[0])[:120], "--body", body,
+                 "--title", title, "--body", body,
                  "--assignee", "@me"], cwd=str(wt), timeout=120)
         if r.returncode != 0:
             raise _Stop(f"The branch {branch} was pushed but the PR couldn't be opened: "
@@ -349,7 +384,23 @@ def request(fid: int, auto: bool = False) -> str | None:
 
 
 def on_capture(fid: int) -> None:
-    request(fid, auto=True)
+    """From the runner's thread: decide on a thread of its own, so a failing run never waits on the setup check."""
+    threading.Thread(target=request, args=(fid, True), name="autofix-request", daemon=True).start()
+
+
+def busy() -> bool:
+    """A diagnosis is queued or running (Update app waits for it)."""
+    with db.db() as c:
+        return c.execute("SELECT 1 FROM failures WHERE status IN ('waiting','diagnosing') LIMIT 1").fetchone() \
+            is not None
+
+
+def reset_stuck() -> None:
+    """Diagnoses cut off by a restart or a crash are never picked up again: say so, so they can be started again."""
+    with db.db() as c:
+        ids = [r[0] for r in c.execute("SELECT id FROM failures WHERE status IN ('waiting','diagnosing')")]
+    for fid in ids:
+        failures.set_status(fid, "couldnt_fix", summary="Stopped when the app restarted. Press Try once more.")
 
 
 def _ensure_worker() -> None:
@@ -387,6 +438,7 @@ def fixes_waiting() -> int:
 def start() -> None:
     """At app start: automatic mode listens for failures, the setup check is warmed, old copies are cleaned up.
     (Not on import, so tests never start a real diagnosis.)"""
+    reset_stuck()
     if on_capture not in failures.ON_CAPTURE:
         failures.ON_CAPTURE.append(on_capture)
     threading.Thread(target=lambda: (setup_problems_cached(), cleanup_old()), daemon=True).start()

@@ -654,7 +654,8 @@ def fix_retry(request: Request, fid: int, job_id: int = Form(...)):
 @app.post("/app/update", response_class=HTMLResponse)
 def app_update(request: Request):
     run = runner.current()
-    busy = run is not None and any(sl["state"] not in ("done", "manual", "error") for sl in run.snapshot()["slots"])
+    busy = (run is not None and any(sl["state"] not in ("done", "manual", "error") for sl in run.snapshot()["slots"])) \
+        or autofix.busy()
     err = selfupdate.update(busy=busy)
     if err:
         return back("/fixes?" + urlencode({"msg": err}))
