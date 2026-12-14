@@ -475,11 +475,26 @@ def match_question(text: str, candidates, client=None) -> int | None:
     return out.match_id if out.match_id in ids else None
 
 
-def pick_choice(question: str, answer: str, options, client=None, strict: bool = False) -> str | None:
-    """The form choice that means the same as answer, or None. Never a choice that isn't in the list."""
+def pick_choice(question: str, answer: str, options, client=None, strict: bool = False,
+                closest: bool = False) -> str | None:
+    """The form choice that means the same as answer, or None. Never a choice that isn't in the list. closest: the
+    nearest choice instead ("How did you hear about us?" lists differ per company; the answer is the intent)."""
     options = [o for o in options if o and o.strip()]
     if not options or not (answer or "").strip():
         return None
+    if closest:
+        instr = ("A job application asks how the candidate heard about the job, with this company's own fixed choices. "
+                 "The candidate's usual answer is given, but this list may not have it. Return the one choice, copied "
+                 "exactly, that is closest to it: the same kind of source (a job board or job site -> another job "
+                 "board, a generic 'Job Board' or 'Online job posting'; the company's site -> 'Company website' or "
+                 "'Careers page'; a person -> 'Referral'). If no choice is close, return the list's 'Other' choice if "
+                 "it has one, else null. Never pick a choice that would be untrue, such as a named employee referral, "
+                 "an event, a recruiter contact or an advertisement the candidate did not mention.")
+        listing = "\n".join(f"- {o}" for o in options)
+        out = _call(ChoicePick, instr, wrap("field", f"Question: {question}\n\nChoices:\n{listing}") +
+                    f"\n\nUsual answer: {answer}", client=client, max_tokens=2000, model=score_model())
+        want = " ".join((out.choice or "").split()).lower()
+        return next((o for o in options if " ".join(o.split()).lower() == want), None) if want else None
     instr = ("A job application asks a question with fixed choices. Given the candidate's intended answer, return the "
              "one choice, copied exactly, that says the same thing (\"3.85\" -> a GPA range that contains it; \"Yes\" "
              "-> \"Yes, I understand\"; \"B.S.\" -> \"Bachelor's Degree\"). If no choice clearly means the same, "

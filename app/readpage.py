@@ -50,12 +50,12 @@ def refs_for(q) -> list:
         if row is not None and row["norm_text"] != answers.normalize(q.text):
             out.append(RuleRef("question_match", answers.normalize(q.text), "claude"))
     if q.fitted_from and q.field.options:
-        key = f"{rules._norm(q.fitted_from)}|{rules.options_sig(q.field.options)}|0"
-        with db.db() as c:
-            hit = c.execute("SELECT 1 FROM choice_matches WHERE norm_answer=? AND options_sig=? AND strict=0",
-                            tuple(key.split("|")[:2])).fetchone()
+        na, sig = rules._norm(q.fitted_from), rules.options_sig(q.field.options)
+        with db.db() as c:  # the same-meaning match, or the closest choice on a "How did you hear" list
+            hit = c.execute("SELECT strict FROM choice_matches WHERE norm_answer=? AND options_sig=? AND strict IN (0, ?) "
+                            "ORDER BY choice IS ? DESC, strict", (na, sig, rules.CLOSEST, lk.answer if lk else None)).fetchone()
         if hit:
-            out.append(RuleRef("choice_match", key, "claude"))
+            out.append(RuleRef("choice_match", f"{na}|{sig}|{hit['strict']}", "claude"))
     if q.from_profile:
         k = profile_key(q.field.label) or ""
         out += [RuleRef("profile", k, "you"), RuleRef("profile_map", k, "claude")]
