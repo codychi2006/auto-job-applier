@@ -208,3 +208,34 @@ def test_start_resets_stuck_rows(setup):
     autofix.reset_stuck()
     row = failures.get(setup)
     assert row["status"] == "couldnt_fix" and "restart" in row["summary"]
+
+
+BIG_PAGE = ("<html><head><meta name=x>" + "<link rel=preload href=/a.css>" * 2000 + "</head><body>"
+            + "<div class='hero'>" + "<svg><path d='M0 0 L10 10'/></svg>" * 6000
+            + "<img src='data:image/png;base64," + "A" * 200_000 + "'>"
+            + "<div style='" + "color:red;" * 20000 + "'>banner</div></div>"
+            + "<div role='dialog' aria-modal='true'><h2>Sign in</h2><button>Sign in with Microsoft</button></div>"
+            + "<iframe src='https://login.example.com/frame?token=abc'></iframe>"
+            + "<form id=apply><label for=fn>First name</label><input id=fn name=firstName value='Jordan'>"
+            + "<select name=country><option>US</option></select><button type=submit>Next</button></form>"
+            + "</body></html>")
+
+
+def test_big_page_keeps_the_form():
+    out = autofix.redact_html(BIG_PAGE, PROFILE)
+    assert len(out) <= autofix.PAGE_CAP
+    assert 'name="firstName"' in out or "name=firstName" in out
+    assert "Sign in with Microsoft" in out and "<svg" not in out and "base64" not in out
+
+
+def test_page_outline_lists_controls_and_overlays():
+    text = autofix.page_outline(BIG_PAGE, PROFILE)
+    for want in ("First name", "firstName", "country", "Next", "Sign in with Microsoft", "dialog",
+                 "login.example.com/frame"):
+        assert want in text, want
+    assert "token=abc" not in text and "Jordan" not in text
+
+
+def test_outline_written_with_evidence(setup):
+    autofix.diagnose(setup, run=FakeRun())
+    assert (autofix.fix_dir(setup) / "evidence" / "page-outline.txt").exists()

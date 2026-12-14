@@ -83,12 +83,85 @@ def setup_problems_cached(run=_run) -> list[str]:
 
 
 # ---- evidence ----
+PAGE_CAP = 300_000
+_DROP_TAGS = ("script", "style", "noscript", "svg", "template", "link", "meta", "picture", "video", "audio", "canvas")
+_DROP_ATTRS = ("style", "srcset", "nonce", "integrity")
+
+
+def _soup(html: str):
+    from bs4 import BeautifulSoup, Comment
+    soup = BeautifulSoup(html or "", "html.parser")
+    for t in soup.find_all(_DROP_TAGS):
+        t.decompose()
+    for c in soup.find_all(string=lambda x: isinstance(x, Comment)):
+        c.extract()
+    return soup
+
+
+def _clean_url(v: str) -> str:
+    return "" if str(v).startswith("data:") else trace.clean_url(v) if "://" in str(v) else str(v).split("?")[0]
+
+
 def redact_html(html: str, profile: dict) -> str:
-    """The page without scripts, styles, typed values or textarea text, and with C's details replaced."""
-    h = re.sub(r"(?is)<(script|style)\b[^>]*>.*?</\1\s*>", "", html or "")
-    h = re.sub(r"(?is)(<textarea\b[^>]*>).*?(</textarea\s*>)", r"\1\2", h)
-    h = re.sub(r"(?is)(<input\b[^>]*?)\svalue\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", r"\1", h)
-    return privacy.redact(h, profile)[:300_000]
+    """The page as Claude reads it: no scripts, styles, icons, images' data or typed values, links without their
+    query strings, C's details replaced. Bulk goes first so the form fits under PAGE_CAP; a page still too long keeps
+    its body's end (where apply forms and sign-in boxes usually are) as well as its start."""
+    soup = _soup(html)
+    for t in soup.find_all(True):
+        for a in list(t.attrs):
+            v = t.attrs[a]
+            if a in _DROP_ATTRS or (a == "value" and t.name in ("input", "option") and
+                                    t.get("type", "").lower() not in ("submit", "button")) or \
+                    (isinstance(v, str) and v.startswith("data:")):
+                del t.attrs[a]
+            elif a in ("href", "src", "action") and isinstance(v, str):
+                t.attrs[a] = _clean_url(v)
+        if t.name == "textarea":
+            t.clear()
+    body = soup.body or soup
+    out = privacy.redact(str(body), profile)
+    if len(out) > PAGE_CAP:
+        cut = len(out) - PAGE_CAP + 200
+        half = PAGE_CAP // 3
+        out = out[:half] + f"\n<!-- [{cut} characters of the page cut here] -->\n" + out[-(PAGE_CAP - half - 200):]
+    return out
+
+
+def page_outline(html: str, profile: dict) -> str:
+    """A short list of what's on the page that matters for applying: headings, dialogs, frames, forms and their
+    boxes and buttons, links that look like actions. Never cut, so Claude sees the form even on a huge page."""
+    soup = _soup(html)
+    lines = []
+
+    def label_for(t):
+        if t.get("id"):
+            lab = soup.find("label", attrs={"for": t["id"]})
+            if lab:
+                return " ".join(lab.get_text(" ").split())
+        return t.get("aria-label") or t.get("placeholder") or ""
+
+    for t in soup.find_all(True):
+        n = t.name
+        text = " ".join(t.get_text(" ").split())[:120]
+        if n in ("h1", "h2", "h3"):
+            lines.append(f"{n}: {text}")
+        elif t.get("role") in ("dialog", "alertdialog") or n == "dialog" or t.get("aria-modal") == "true":
+            lines.append(f"dialog (overlay): {text}")
+        elif n == "iframe":
+            lines.append(f"iframe: {_clean_url(t.get('src', ''))} title={t.get('title', '')!r}")
+        elif n == "form":
+            lines.append(f"form id={t.get('id', '')!r} action={_clean_url(t.get('action', ''))!r}")
+        elif n in ("input", "select", "textarea"):
+            kind = t.get("type", n) if n == "input" else n
+            if kind == "hidden":
+                continue
+            req = " required" if t.has_attr("required") or t.get("aria-required") == "true" else ""
+            lines.append(f"  {kind} name={t.get('name', '')!r} id={t.get('id', '')!r} label={label_for(t)!r}{req}")
+        elif n == "button" or (n == "a" and t.get("role") == "button") or (n == "input" and t.get("type") == "submit"):
+            lines.append(f"  button: {text}")
+        elif n == "a" and re.search(r"apply|sign|log ?in|continue|next|start", text, re.I):
+            lines.append(f"  link: {text} -> {_clean_url(t.get('href', ''))}")
+    return privacy.redact("\n".join(lines), profile)
 
 
 def _write_evidence(fid: int, dest: Path, profile: dict) -> None:
@@ -99,7 +172,9 @@ def _write_evidence(fid: int, dest: Path, profile: dict) -> None:
     (dest / "trace.jsonl").write_text("\n".join(privacy.redact(l, profile) for l in lines) + "\n", encoding="utf-8")
     p = src / "page.html"
     if p.exists():
-        (dest / "page.html").write_text(redact_html(p.read_text(encoding="utf-8"), profile), encoding="utf-8")
+        raw = p.read_text(encoding="utf-8")
+        (dest / "page.html").write_text(redact_html(raw, profile), encoding="utf-8")
+        (dest / "page-outline.txt").write_text(page_outline(raw, profile), encoding="utf-8")
     f = src / "failure.json"
     info = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
     info = {k: privacy.redact(v, profile) if isinstance(v, str) else v for k, v in info.items()}
