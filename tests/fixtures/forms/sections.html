@@ -22,7 +22,8 @@ function addWork(t, c) {
     ${date(nw, 'startDate', 'From *', true)}${date(nw, 'endDate', 'To *', true)}
     <label for="de-${nw}">Role Description</label><textarea id="de-${nw}" data-automation-id="description"></textarea>`;
   document.getElementById('wb').appendChild(d);
-  if (t) { document.getElementById('jt-' + nw).value = t; document.getElementById('co-' + nw).value = c; }
+  if (t) document.getElementById('jt-' + nw).value = t;
+  if (c) document.getElementById('co-' + nw).value = c;
   document.querySelector('[data-automation-id=workExperienceSection] > button').innerText = 'Add Another';
 }
 function addEdu() {
@@ -46,6 +47,8 @@ function degList(n) {
 document.addEventListener('keydown', e => { if (e.key === 'Escape') document.getElementById('pop').innerHTML = ''; });
 if (location.hash === '#prefilled') addWork('Software Eng. Intern', 'Acme');
 if (location.hash === '#barista') addWork('Barista', 'Cafe');
+if (location.hash === '#notitle') addWork('', 'Acme Corp');  // Workday's resume autofill: company read, title not
+if (location.hash === '#stranger') addWork('', 'Initech');
 // Workday's search-box School / Field of Study: the chosen value is a chip, the text box stays empty.
 function addChipEdu(school, degree, field) {
   addEdu();

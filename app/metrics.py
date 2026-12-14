@@ -146,6 +146,27 @@ def _on_state(slot, old, new):
                        run["row"]))
 
 
+def last_outcome(job_id):
+    """How the job's latest application run ended (None while it runs or when it never ran)."""
+    with db.db() as c:
+        r = c.execute("SELECT outcome FROM app_runs WHERE job_id=? ORDER BY id DESC LIMIT 1", (job_id,)).fetchone()
+    return r["outcome"] if r else None
+
+
+def mark_failed(job_id) -> bool:
+    """C says the job's latest run went wrong (e.g. it was marked done on the posting page): count it as stopped,
+    not as reaching Submit. The next try of the job is a new run. False when the job never ran."""
+    with _runs_lock, db.db() as c:
+        r = c.execute("SELECT id, finished_at FROM app_runs WHERE job_id=? ORDER BY id DESC LIMIT 1",
+                      (job_id,)).fetchone()
+        if r is None:
+            return False
+        c.execute("UPDATE app_runs SET outcome='failed', finished_at=? WHERE id=?",
+                  (r["finished_at"] or _iso(_now()), r["id"]))
+        _runs.pop((str(db.db_path()), job_id), None)
+    return True
+
+
 # ---- summary for the Stats page ----
 def _median(xs):
     xs = sorted(x for x in xs if x is not None)
