@@ -7,6 +7,10 @@ MODEL = os.environ.get("JOBAPP_MODEL", "claude-opus-5-5")
 USER_AGENT = "auto-job-applier/0.1 (personal job search tool)"
 HTTP_TIMEOUT = 20.0
 HOST_DELAY = 1.0
+# Public job-board APIs built for this: half the gap, back to HOST_DELAY once one says "slow down" (HTTP 429).
+FAST_HOSTS = ("boards-api.greenhouse.io", "api.lever.co", "api.ashbyhq.com", "apply.workable.com",
+              "api.smartrecruiters.com")
+FAST_HOST_DELAY = 0.5
 BLOCKED_DOMAINS = ("linkedin.com", "indeed.com", "joinhandshake.com", "glassdoor.com")
 
 

@@ -1,4 +1,7 @@
 """Collect jobs from every source, filter by C's profile, dedup and store."""
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlparse
+
 from . import db, prescore
 from .sources import careers_page, lists
 from .sources.base import PoliteClient
@@ -29,19 +32,58 @@ def passes_filters(job: dict, profile: dict) -> bool:
     return True
 
 
+FETCH_WORKERS = 8  # sites read at the same time; each site still gets one request at a time
+
+
+def _by_site(items, site_of, fetch) -> list:
+    """fetch(item) for every item: different sites at once, each site's items one after another (the client
+    also spaces them). Returns results in the items' order; a failure is returned as its exception."""
+    out: list = [None] * len(items)
+    queues: dict = {}
+    for i, item in enumerate(items):
+        queues.setdefault(site_of(item), []).append(i)
+
+    def drain(idx):
+        for i in idx:
+            try:
+                out[i] = fetch(items[i])
+            except Exception as e:
+                out[i] = e
+    if len(queues) <= 1:
+        for idx in queues.values():
+            drain(idx)
+        return out
+    # the busiest sites first, so one long queue doesn't start last
+    with ThreadPoolExecutor(max_workers=min(FETCH_WORKERS, len(queues))) as pool:
+        for f in [pool.submit(drain, idx) for idx in sorted(queues.values(), key=len, reverse=True)]:
+            f.result()
+    return out
+
+
+def _site(url: str) -> str:
+    return (urlparse(url or "").hostname or "").lower()
+
+
 def _collect(client, list_fetcher, company_fetcher) -> dict:
-    results: dict = {}
-    for co in db.list_companies():
-        try:
-            results[co["name"]] = company_fetcher(co["url"], client)
-        except Exception as e:
-            results[co["name"]] = e
-    results.update(list_fetcher(client))
+    companies = list(db.list_companies())
+    lists_slot = object()  # the list feeds run as one more queue, beside the company pages
+    items = companies + [lists_slot]
+    found = _by_site(items, lambda it: "lists" if it is lists_slot else _site(it["url"]),
+                     lambda it: list_fetcher(client) if it is lists_slot else company_fetcher(it["url"], client))
+    results: dict = {co["name"]: r for co, r in zip(companies, found)}
+    if isinstance(found[-1], Exception):
+        raise found[-1]
+    results.update(found[-1])
     return results
 
 
 def run_find(client=None, scorer=None, list_fetcher=lists.fetch_all,
              company_fetcher=careers_page.fetch, results=None) -> dict:
+    with db.batch():  # thousands of small lookups: one connection, not one each
+        return _run_find(client, scorer, list_fetcher, company_fetcher, results)
+
+
+def _run_find(client, scorer, list_fetcher, company_fetcher, results) -> dict:
     client = client or PoliteClient()
     profile = db.get_profile()
     if results is None:
@@ -152,6 +194,11 @@ def run_update(client=None, scorer=None, list_fetcher=lists.fetch_all, company_f
 
     A job is open only if its company's own ATS board lists it. Anything else (Simplify and the other
     lists keep listing jobs that already closed) is checked against its board, or its own page is read."""
+    with db.batch():  # thousands of small lookups: one connection, not one each
+        return _run_update(client, scorer, list_fetcher, company_fetcher, page_fetcher)
+
+
+def _run_update(client, scorer, list_fetcher, company_fetcher, page_fetcher) -> dict:
     from .sources import ats
     from .sources.base import PostingClosedError, is_blocked, url_key
     client = client or PoliteClient()
@@ -176,14 +223,13 @@ def run_update(client=None, scorer=None, list_fetcher=lists.fetch_all, company_f
             hit = _board_of(row)
             if hit and f"{hit[0]}:{hit[1]}" not in failed:
                 groups.setdefault(hit, []).append(row)
+    wanted = [hit for hit in sorted(groups) if f"{hit[0]}:{hit[1]}" not in boards]
+    fetched = dict(zip(wanted, _by_site(wanted, lambda hit: hit[0], lambda hit: ats.fetch(*hit, client))))
     for (kind, token), rows in sorted(groups.items()):
         source = f"{kind}:{token}"
         if source not in boards:
-            try:
-                board = ats.fetch(kind, token, client)
-            except Exception:
-                continue
-            if not board:
+            board = fetched[(kind, token)]
+            if isinstance(board, Exception) or not board:
                 continue
             _reconcile(board, seen, counts, by_source, confirmed)
             boards[source] = board
@@ -201,11 +247,13 @@ def run_update(client=None, scorer=None, list_fetcher=lists.fetch_all, company_f
             if r["id"] not in confirmed and r["source"] not in failed and r["url"] and not is_blocked(r["url"])
             and r["status"] not in db.APPLIED_STATUSES and not _on_complete_board(r)]
     rows.sort(key=lambda r: (r["checked_at"] or "", r["id"]))
-    for row in rows[:UNCOVERED_LIMIT]:
+    rows = rows[:UNCOVERED_LIMIT]
+    for row in rows:
         db.update_job(row["id"], checked_at=db.now())
-        try:
-            found = page_fetcher(row["url"], client)
-        except Exception as e:
+    pages = _by_site(rows, lambda r: _site(r["url"]), lambda r: page_fetcher(r["url"], client))
+    for row, found in zip(rows, pages):
+        if isinstance(found, Exception):
+            e = found
             if isinstance(e, PostingClosedError) or any(f"HTTP {code}" in str(e) for code in (404, 410)):
                 db.close_job(row["id"])
                 counts["closed"] += 1
