@@ -116,8 +116,9 @@ def test_city_alone_swapped_but_not_inside_a_school_name():
 def test_location_skip_says_which_case():
     vs = by_name(bias.variants(RESUME, {**PROFILE, "location": ""}))
     assert "no location on your Profile" in vs["city"]["skipped"]
-    vs = by_name(bias.variants(RESUME, {**PROFILE, "location": "Austin, TX"}))
-    assert "Austin, TX" in vs["city"]["skipped"] and "isn't in your resume" in vs["city"]["skipped"]
+    assert "location_added" not in vs
+    vs = by_name(bias.variants(RESUME, {**PROFILE, "location": "Austin, TX"}))  # not in the resume: added, not skipped
+    assert "skipped" not in vs["city"] and vs["location_added"]["text"].splitlines()[1] == "Austin, TX"
 
 
 def seed(db, n, rated=0):
@@ -182,3 +183,44 @@ def test_run_bias_counts_a_failed_batch_for_that_copy_only(tmp_db):
     v = {x["name"]: x for x in run["variants"]}
     assert v["international"]["failures"] == 10 and v["international"]["stats"]["n"] == 0
     assert v["city"]["failures"] == 0 and v["city"]["stats"]["n"] == 10
+
+
+NO_LOC = RESUME.replace("Brooklyn, NY | ", "")
+
+
+def test_resume_without_location_gets_a_base_copy_with_it_added():
+    """C's resume doesn't mention the Profile location at all: add it under the name as a base copy, then swap it."""
+    vs = by_name(bias.variants(NO_LOC, {**PROFILE, "location": "Syosset, New York"}))
+    home = vs["location_added"]
+    assert home["text"].splitlines()[:2] == ["Casey Rivera", "Syosset, New York"]
+    assert home["text"].replace("Syosset, New York\n", "", 1) == NO_LOC
+    assert vs["city"]["base"] == vs["international"]["base"] == "location_added"
+    assert vs["city"]["text"] == home["text"].replace("Syosset, New York", "Denver, CO")
+    assert vs["international"]["text"] == home["text"].replace("Syosset, New York", "Toronto, ON, Canada")
+    assert "location_added" not in by_name(bias.variants(RESUME, PROFILE))  # already there: swap in place
+    assert "base" not in by_name(bias.variants(RESUME, PROFILE))["city"]
+
+
+def test_run_bias_scores_city_against_the_location_added_copy_and_sends_the_other_name(tmp_db):
+    seed(tmp_db, 10)
+    tmp_db.add_resume("r.pdf", "/r", NO_LOC)
+    tmp_db.save_profile({**PROFILE, "location": "Syosset, New York"})
+
+    def out(kw):
+        content = kw["messages"][0]["content"]
+        if kw["output_format"] is ResumeSummary:
+            return ResumeSummary(summary=content)
+        ids = [int(x) for x in re.findall(r"\[job (\d+)\]", content)]
+        ctx = kw["system"][-1]["text"]
+        score = 60 + (10 if "Syosset" in ctx or "Denver" in ctx else 0) + (5 if "Toronto" in ctx else 0)
+        return BatchScores(items=[BatchItem(job_id=i, score=score, reason="ok", missing=[]) for i in ids])
+    fake = FakeClient(default=out)
+    run = bias.run_bias(client=fake, n_jobs=10)
+    v = {x["name"]: x for x in run["variants"]}
+    assert v["location_added"]["stats"]["mean"] == 10       # adding a location vs none
+    assert v["city"]["stats"]["mean"] == 0                  # Denver vs Syosset: same
+    assert v["international"]["stats"]["mean"] == -5        # Toronto vs Syosset
+    assert v["international"]["base"] == "location_added"
+    summaries = [c["messages"][0]["content"] for c in fake.calls if c["output_format"] is ResumeSummary]
+    assert any("Jamal Washington" in s for s in summaries)   # the name copy reaches Claude unfiltered
+    assert sum("[name]" in s.splitlines()[0] or "[name]" in s for s in summaries) >= 1
