@@ -24,7 +24,7 @@ from .config import ROOT, data_dir
 REPO = "codychi2006/auto-job-applier"
 ALLOWED = ("app/", "tests/", "extension/", "docs/")
 CLAUDE_TIMEOUT = 1800
-TEST_TIMEOUT = 900
+TEST_TIMEOUT = 3600  # the whole suite, browser tests included, can take most of an hour
 KEEP_FAILED_DAYS = 7
 PROMPT = Path(__file__).parent / "autofix_prompt.md"
 FOOTER = ("\n\n---\nMade by the app's **Diagnose and fix** from one failed run on `{host}`. The app ran the whole "

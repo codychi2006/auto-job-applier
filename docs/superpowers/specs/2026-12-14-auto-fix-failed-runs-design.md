@@ -121,7 +121,7 @@ gets a one-line fix (for example "Run `gh auth login` in a terminal"). The butto
    days so C can look at it.
    - Tests run with the app's own `.venv`. If `requirements.txt` on `origin/main` differs from the running copy's,
      the app makes a separate venv for that fix rather than changing the running app's packages. The whole suite
-     runs, including the browser tests (Chromium is already installed for the app), with a 15-minute limit apart
+     runs, including the browser tests (Chromium is already installed for the app), with a 60-minute limit apart
      from Claude's 30.
 6. The app commits, pushes the branch with C's git sign-in, and opens a PR with `gh`. The PR body is Claude's
    description plus a fixed footer that says it came from one failure on `<host>` and was checked by the app's
