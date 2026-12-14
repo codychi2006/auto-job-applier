@@ -1212,6 +1212,15 @@ def remember_account(host: str, email: str, password: str, job_id=None) -> None:
     db.save_site_account(host, email, password, job_id)
 
 
+def forget_account(host: str) -> None:
+    """The site said the email already has an account: the one the app just "made" never existed, so drop its
+    made-up password (a sign-in C typed in is never dropped)."""
+    from . import db
+    acct = db.site_account(host)
+    if acct and acct.get("made_by", "app") != "you":
+        db.delete_site_account(host)
+
+
 def generate_password(n: int = 16) -> str:
     """Meets the usual rules (Workday's included): upper, lower, digit and symbol, 16 characters."""
     import secrets
@@ -1224,6 +1233,15 @@ def generate_password(n: int = 16) -> str:
 
 SIGN_IN_TEXT = re.compile(r"^(sign in|log ?in|continue)$", re.I)
 CREATE_TEXT = re.compile(r"^(create account|create an account|sign up|register)$", re.I)
+ACCOUNT_EXISTS_TEXT = re.compile(r"already (exists?|in use|registered|taken|associated|been used)|already have an account"
+                                 r"|account (already )?exists|email is already", re.I)
+
+
+def _says_account_exists(page) -> bool:
+    try:
+        return bool(ACCOUNT_EXISTS_TEXT.search(page.inner_text("body", timeout=3000) or ""))
+    except Exception:
+        return False
 
 
 def _click_control(page, automation_id: str, text: re.Pattern) -> bool:
@@ -1263,10 +1281,11 @@ def _fill_account_form(page, email: str, pw: str, check_boxes: bool) -> None:
             continue
 
 
-def sign_in(page, email: str, passwords: list[str], on_create, wait_ms: int = 10000):
+def sign_in(page, email: str, passwords: list[str], on_create, wait_ms: int = 10000, on_exists=None):
     """On a sign-in / create-account page: try each password; if none gets past it, create the account with a
-    generated password (on_create(password) saves it first; None: never create one). Never touches the application.
-    Returns (page, fields) like reach_form."""
+    generated password (on_create(password) saves it first; None: never create one). When the site then says the
+    email already has an account, on_exists() is called (the made-up password is no use). Never touches the
+    application. Returns (page, fields) like reach_form."""
     for pw in passwords:
         if _password_count(page) >= 2:  # Workday opens on "Create Account": switch to "Sign In"
             _click_control(page, "signInLink", SIGN_IN_TEXT)
@@ -1290,6 +1309,10 @@ def sign_in(page, email: str, passwords: list[str], on_create, wait_ms: int = 10
         _fill_account_form(page, email, pw, check_boxes=True)
         _click_control(page, "createAccountSubmitButton", CREATE_TEXT)
         page.wait_for_timeout(2500)
+        page, fields = reach_form(page, wait_ms=wait_ms)
+        if needs_sign_in(fields) and on_exists is not None and _says_account_exists(page):
+            on_exists()
+        return page, fields
     return reach_form(page, wait_ms=wait_ms)
 
 
@@ -2673,7 +2696,7 @@ class BrowserSession:
             made = has_account(host)
             page, fields = sign_in(page, email, known_passwords(host),
                                    None if made else (lambda pw: remember_account(host, email, pw, job["id"])),
-                                   wait_ms=wait_ms)
+                                   wait_ms=wait_ms, on_exists=lambda: forget_account(host))
         if self._pages.get(job["id"]) is not page:  # Apply opened the form in a new tab: use that one
             old = self._pages.get(job["id"])
             self._pages[job["id"]] = page
@@ -2887,7 +2910,8 @@ class BrowserSession:
                 creating = action == "create_account" and on_create is not None
                 if not email or not (pws or creating):
                     return "stuck", []
-                page, fields = sign_in(page, email, pws, on_create if creating else None)
+                page, fields = sign_in(page, email, pws, on_create if creating else None,
+                                       on_exists=lambda: forget_account(host))
                 outcome = "next" if fields and not needs_sign_in(fields) else "stuck"
             else:
                 raise ValueError(f"Unknown action {action!r}")

@@ -243,3 +243,28 @@ def test_no_resume_keeps_apply_manually(session):
     fields = session.open_job(_job("workday_autofill.html"))
     assert [f.label for f in fields] == ["Given Name(s)"]
     assert session.call(lambda ctx: session._pages[1].evaluate("() => window.PATH")) == "manual"
+
+
+def test_existing_account_forgets_made_up_password(session, monkeypatch):
+    made = _account(monkeypatch, [])
+    forgot = []
+    monkeypatch.setattr(filler, "forget_account", lambda host: forgot.append((host, len(made))))
+    fields = session.open_job(_job_url("workday_account.html", "#exists"))
+    assert filler.needs_sign_in(fields)
+    assert len(made) == 1 and forgot == [("", 1)]  # saved before the click, forgotten once the site said it exists
+
+
+def test_new_account_is_kept(session, monkeypatch):
+    made = _account(monkeypatch, [])
+    forgot = []
+    monkeypatch.setattr(filler, "forget_account", lambda host: forgot.append(host))
+    fields = session.open_job(_job_url("workday_account.html"))
+    assert filler.looks_like_application(fields) and made and forgot == []
+
+
+def test_forget_account_drops_only_what_the_app_made(tmp_db):
+    tmp_db.save_site_account("a.example", "c@x.com", "Made-1!")
+    tmp_db.save_site_account("b.example", "c@x.com", "Mine-1!", made_by="you")
+    filler.forget_account("a.example")
+    filler.forget_account("b.example")
+    assert tmp_db.site_account("a.example") is None and tmp_db.site_account("b.example")

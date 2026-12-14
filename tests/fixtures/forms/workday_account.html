@@ -37,6 +37,10 @@ function doSignIn() {
 function doCreate() {
   const e = document.getElementById('e').value, p = document.getElementById('p').value;
   if (!e || p !== document.getElementById('p2').value || !document.getElementById('ok').checked) return;
+  if (/exists/.test(location.hash)) {  // C already has an account with this email
+    v.insertAdjacentHTML('beforeend', '<div role="alert">An account with this email address already exists.</div>');
+    return;
+  }
   window.CREATED = [e, p]; formView();
 }
 setTimeout(createView, 1000);
