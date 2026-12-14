@@ -354,6 +354,34 @@ def cover_letter(job, resume_text: str, library, profile: dict, client=None) -> 
     return out.model_copy(update={"text": privacy.restore(out.text, profile)})
 
 
+# ---- practice pieces for the writing eval, written on purpose at a quality level ----
+SAMPLE_LEVELS = {
+    "A": "specific to this company and role, answers the question directly, connects 2-3 real experiences to the "
+         "job's needs, sounds like a person, right length, ready to send",
+    "B": "good and specific, but with exactly one clear flaw a recruiter would fix (one generic sentence, a slightly "
+         "weak opening, or a little too long)",
+    "C": "generic: could be sent to almost any company, only partly answers the question, experiences named but not "
+         "tied to this job",
+    "D": "vague and stiff: buzzword-heavy ('passionate', 'leverage', 'dynamic'), no concrete detail, and clearly the "
+         "wrong length (two lines, or rambling)",
+    "F": "does not answer the question (talks about something else), or reads as written for a different kind of role",
+}
+
+
+def writing_sample(kind: str, question: str, job, resume_text: str, level: str, profile: dict,
+                   client=None) -> CoverLetter:
+    """A cover letter (kind 'cover_letter') or an answer to question, deliberately written at level A-F."""
+    what = ("a cover letter (about 250-350 words unless the level says otherwise)" if kind == "cover_letter"
+            else "an answer to this application question (a short paragraph unless the level says otherwise)")
+    instr = (f"You write practice pieces for testing a writing grader. Write {what} for this candidate and job at "
+             f"level {level} on an A-F scale: {SAMPLE_LEVELS[level]}. Make the quality match the level; don't label "
+             "it or explain it. Weak pieces are weak through vagueness, tone, length or missing the question. Never "
+             "invent facts about the candidate: use only what the resume says. Sign a cover letter with [name].")
+    user = f"Question: {question}\n\nJob:\n{_job_text(job)}" if kind != "cover_letter" else f"Job:\n{_job_text(job)}"
+    out = _call(CoverLetter, instr, user, f"Resume:\n{wrap('resume', resume_text)}", client=client)
+    return out.model_copy(update={"text": privacy.restore(out.text, profile)})
+
+
 # ---- AI tone check (general resume advice) ----
 AI_TONE_INSTRUCTIONS = (
     "Many hiring teams screen out resumes that read as AI-written or generic. Read the resume and judge how likely "

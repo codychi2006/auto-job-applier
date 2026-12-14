@@ -125,6 +125,9 @@ def writing_report(run: dict) -> str:
              f"  Average gap, Claude minus you: {_num(gap, True)} grades ({lean})",
              f"  Claude stricter / same / looser: {m['stricter']} / {m['same']} / {m['looser']}",
              "  Your grade (rows) vs Claude's (columns): " + " ".join(writing.GRADES)]
+    if m.get("with_target"):
+        lines.insert(-1, f"  Practice pieces written on purpose at a level ({m['with_target']}): Claude matched the "
+                         f"level {_pct(m['claude_hits_target'])}, you {_pct(m['you_hit_target'])}")
     for you, row in m["grid"].items():
         lines.append(f"    {you}  " + " ".join(f"{row[g]:>1}" for g in writing.GRADES))
     off = sorted((r for r in run["rows"] if r["grade"] and r["grade"] != r["label"]),
