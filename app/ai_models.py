@@ -223,3 +223,14 @@ class ChoiceFix(BaseModel):
     """Which of a form's choices an answer means, as C corrected it."""
     choice: str | None  # exactly one of the listed choices; None: none fits (C picks)
     note: str = ""
+
+
+# ---- Diagnose and fix: Claude Code's verdict on one failed run (autofix) ----
+class FixVerdict(BaseModel):
+    """What Claude Code found and did about one failure."""
+    kind: Literal["code_bug", "not_a_bug", "unsure"]
+    summary: str  # plain words for C, who isn't a programmer
+    cause: str = ""  # the root cause, for the PR
+    commit_message: str = ""  # code_bug: one-line subject, then a short body
+    pr_title: str = ""
+    pr_body: str = ""  # root cause, the fix, the test that proves it; nothing personal from the evidence

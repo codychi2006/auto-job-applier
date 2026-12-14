@@ -173,6 +173,22 @@ The **Stats** page (last 7 days, 30 days or all time) shows what Claude costs an
 - **Answers on Review:** the share of prefilled answers you changed rather than kept.
 - **Responses:** applied, interviewing, offer and rejected, from the status you set on each job, and the interview rate.
 
+## Diagnose and fix (optional)
+
+When an application run fails, the app can look into why and fix the cause as a GitHub pull request for you to review.
+
+- **What it does:** each failed job gets **Diagnose and fix** (job page, For later, and the **Fixes** page). Claude Code gets that run's page log and the page it stopped on, in a separate copy of the code (`data/fixes/`). It first decides whether this is a bug in the app at all (a blocked site, a closed posting, a CAPTCHA or a wrong learned rule isn't). For a bug it writes a test that fails, fixes the code, and runs the whole test suite.
+- **Claude Code can only read the code and the evidence, and edit `app/`, `tests/`, `extension/` and `docs/` in that copy.** It can't run commands. The app runs the tests itself, without your GitHub or git sign-ins, and refuses to run a change that adds code which runs programs, reaches the network or deletes files (fix those by hand). The page Claude reads comes from a job site, so Claude is told to treat it as data, not instructions.
+- **The app checks the fix itself** before anything leaves your computer: the whole test suite must pass, only `app/`, `tests/`, `extension/` and `docs/` may change, and nothing in it may contain your name, email, phone, links, or 40+ characters copied from your resume, saved answers or the failed page, and neither may the pull request's text. The repo is public. If a check fails, Claude gets one more try; then nothing is pushed and the copy is kept for 7 days so you can look at it.
+- **Then it opens a pull request** with your own GitHub sign-in, on a branch named `autofix/...`. It never pushes to `main`. You review and merge it like any other PR.
+- **Update app** on the Fixes page pulls the merged change and restarts the app (`run.bat` installs any new packages first). It won't while a run or a diagnosis is in progress, or if your copy has local edits. Once the fix is in your copy, the Fixes page offers **Try again** for the jobs that failed that way.
+- **Automatic mode** (Profile > Fixing failures, on by default): new failures are looked into by themselves, each kind of failure once, up to 3 a day. Stops the app already explains (blocked site, closed posting, CAPTCHA, sign-in, email step, usage limit) are skipped; you can still press the button. A usage limit pauses automatic mode until tomorrow. Diagnoses use your Claude plan through Claude Code, even when the Claude connection is set to API key.
+- **The page and log Claude reads** have your name, email, phone and links replaced and typed values removed. They stay on your computer (`data/failures/`, deleted after 30 days).
+
+**Setup (once):** install [Git](https://git-scm.com) and GitHub's [gh](https://cli.github.com), then run `gh auth login` in a terminal. The app's folder must be a git clone of this repo. The Fixes page lists anything missing.
+
+**The first time:** the restart loop in `run.bat` / `run.sh` comes with this feature. Get it with a manual `git pull` in the app's folder and start the app again. After that, Update app does it.
+
 ## Email verification codes (optional)
 
 Some sites (Workday, for example) email a code or a "verify your email" link during sign-in or an application. The app can read it from your Gmail and carry on by itself:

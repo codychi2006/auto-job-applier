@@ -7,6 +7,18 @@ def _own_data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBAPP_DATA_DIR", str(tmp_path / "data"))
 
 
+@pytest.fixture(autouse=True)
+def _no_real_git_gh_claude(monkeypatch):
+    """Diagnose and fix / Update app never run real git, gh or claude in tests (they'd reach GitHub)."""
+    import subprocess
+    from app import autofix
+
+    def refuse(args, **kw):
+        return subprocess.CompletedProcess(args, 127, "", "not run in tests")
+    monkeypatch.setattr(autofix, "_subprocess_run", refuse)
+    autofix._SETUP_CACHE.update(at=0.0, problems=None)
+
+
 @pytest.fixture
 def tmp_db(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBAPP_DATA_DIR", str(tmp_path))

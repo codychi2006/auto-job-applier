@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% block body %}
+<h2>Updating…</h2><p>The app pulled the new code and is restarting. This page reloads by itself when it's back.</p>
+<script>setTimeout(function wait(){ fetch('/status').then(r => { if (r.ok) location.href = '/fixes'; else setTimeout(wait, 1500); }).catch(() => setTimeout(wait, 1500)); }, 3000);</script>
+{% endblock %}

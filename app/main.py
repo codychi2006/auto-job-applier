@@ -13,7 +13,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, answers, bigco, metrics, classify, coverpdf, db, extbridge, fieldfix, filler, finder, limits, onsite, prescore, rulefix, rules, runner, trace
+from . import ai, answers, autofix, bigco, metrics, classify, coverpdf, db, extbridge, failures, fieldfix, filler, finder, limits, onsite, prescore, rulefix, rules, runner, trace
+from . import selfupdate
 from .resume import ResumeError, extract_text
 from .sources import ats, careers_page
 from .sources.base import PoliteClient, is_blocked, make_job
@@ -24,6 +25,7 @@ HERE = Path(__file__).parent
 @asynccontextmanager
 async def lifespan(_app):
     db.init_db()
+    autofix.start()
     yield
 
 
@@ -65,6 +67,16 @@ def _own_chrome(job) -> bool:
 
 
 templates.env.globals["own_chrome"] = _own_chrome
+
+
+def _fixes_waiting() -> int:
+    try:
+        return autofix.fixes_waiting()
+    except Exception:
+        return 0
+
+
+templates.env.globals["fixes_waiting"] = _fixes_waiting
 
 
 # ---- background work ----
@@ -265,7 +277,8 @@ def job_page(request: Request, job_id: int):
     return page(request, "job.html", job=job, statuses=db.STATUSES, manual=filler.is_manual(job),
                 feedback=db.latest_feedback("resume_feedback", job_id),
                 cover=db.latest_feedback("cover_letter", job_id), library={e["id"]: e for e in db.list_experiences()},
-                has_resume=db.get_resume() is not None, last_run=metrics.last_outcome(job_id))
+                has_resume=db.get_resume() is not None, last_run=metrics.last_outcome(job_id),
+                failure=failures.latest_for_job(job_id))
 
 
 @app.post("/jobs/{job_id}/status")
@@ -539,6 +552,7 @@ def review_check_again(request: Request, job_id: int):
         job = run.check_again(job_id)
     except runner.NotReady as e:
         return _error(request, str(e), 409)
+    failures.capture(job_id, SAID_NOT_DONE)
     if job is not None:
         err = _start_or_join(job)
         if err:
@@ -547,12 +561,106 @@ def review_check_again(request: Request, job_id: int):
 
 
 @app.post("/jobs/{job_id}/mark-failed")
-def mark_run_failed(request: Request, job_id: int):
-    """C says the job's last run went wrong: Stats counts it as stopped instead of reaching Submit."""
+def mark_run_failed(request: Request, job_id: int, note: str = Form("")):
+    """C says the job's last run went wrong: Stats counts it as stopped instead of reaching Submit, and the run is
+    kept as a failure C can send to Diagnose and fix."""
     if not db.get_job(job_id):
         raise HTTPException(404)
     metrics.mark_failed(job_id)
+    failures.capture(job_id, MARKED_FAILED, note=note.strip())
     return back(f"/jobs/{job_id}")
+
+
+MARKED_FAILED = "C marked this run as failed: it stopped early or was marked done by mistake."
+SAID_NOT_DONE = "C said this job wasn't really done (Check again): it wasn't at Submit."
+
+
+# ---- Diagnose and fix ----
+def _failure_rows():
+    rows = failures.list_all()
+    live = {r["signature"] for r in rows if r["status"] == "live"}
+    retry = {}
+    for r in rows:
+        if r["signature"] in live and r["job_status"] not in (
+                "applied", "interviewing", "offer", "rejected"):
+            retry.setdefault(r["signature"], {})[r["job_id"]] = r
+    return rows, retry
+
+
+@app.get("/fixes", response_class=HTMLResponse)
+def fixes_page(request: Request, msg: str = ""):
+    try:
+        selfupdate.refresh_merged()
+    except Exception:
+        pass
+    rows, retry = _failure_rows()
+    try:
+        upd = selfupdate.status()
+    except Exception:
+        upd = {"behind": 0, "dirty": False}
+    return page(request, "fixes.html", rows=rows, retry=retry, problems=autofix.setup_problems_cached(),
+                auto=autofix.auto_on(), cap=autofix.daily_cap(), paused=autofix.paused_today(), update=upd, msg=msg)
+
+
+@app.post("/failures/{fid}/diagnose")
+def failure_diagnose(request: Request, fid: int, next: str = Form("")):
+    if not failures.get(fid):
+        raise HTTPException(404)
+    err = autofix.request(fid)
+    if err:
+        return _error(request, err, 409)
+    return back(next if next.startswith("/") else "/fixes")
+
+
+@app.post("/jobs/{job_id}/diagnose")
+def job_diagnose(request: Request, job_id: int, note: str = Form("")):
+    """Diagnose and fix from the job page or For later: the job's latest failure, or one made from its stop."""
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404)
+    f = failures.latest_for_job(job_id)
+    note = note.strip()
+    if f is None or f["status"] not in ("new",) or (note and note != (f.get("note") or "")):
+        base = f or {}
+        fid = failures.capture(job_id, job["prep_error"] or base.get("message") or MARKED_FAILED,
+                               host=base.get("host", ""), fingerprint=base.get("fingerprint", ""), note=note)
+        if f is not None and fid is not None:  # keep the page the run stopped on
+            old, new = failures.evidence_dir(f["id"]) / "page.html", failures.evidence_dir(fid) / "page.html"
+            if old.exists() and not new.exists():
+                new.write_bytes(old.read_bytes())
+    else:
+        fid = f["id"]
+    if fid is None:
+        return _error(request, "Couldn't keep this failure.", 500)
+    err = autofix.request(fid)
+    if err:
+        return _error(request, err, 409)
+    return back(f"/jobs/{job_id}")
+
+
+@app.post("/fixes/{fid}/retry", response_class=HTMLResponse)
+def fix_retry(request: Request, fid: int, job_id: int = Form(...)):
+    """Try again once a fix is live: the job opens again from its link."""
+    if not db.get_job(job_id):
+        raise HTTPException(404)
+    runner.forget_failed_page(job_id)
+    db.update_job(job_id, prep_error=None)
+    err = _start_or_join(dict(db.get_job(job_id)))
+    if err:
+        return _error(request, err, 409)
+    return back(f"/review/{job_id}")
+
+
+@app.post("/app/update", response_class=HTMLResponse)
+def app_update(request: Request):
+    run = runner.current()
+    busy = (run is not None and any(sl["state"] not in ("done", "manual", "error") for sl in run.snapshot()["slots"])) \
+        or autofix.busy()
+    err = selfupdate.update(busy=busy)
+    if err:
+        return back("/fixes?" + urlencode({"msg": err}))
+    selfupdate.restart_soon()
+    return page(request, "restarting.html")
 
 
 @app.post("/run/stop")
@@ -752,6 +860,8 @@ def _profile(request: Request, **extra):
                 gmail_saved=bool(db.get_setting("gmail_app_password", "")),
                 page_patterns=db.page_patterns(), question_rules=db.question_rules(),
                 auto_submit=db.get_setting("auto_submit", "1") != "0",
+                autofix_auto=autofix.auto_on(), autofix_cap=autofix.daily_cap(),
+                autofix_problems=autofix.setup_problems_cached(),
                 fit_floor=limits.fit_floor(), daily_cap=limits.daily_cap(),
                 readings=answers.readings(), question_matches=answers.question_matches(),
                 choice_matches=rules.choice_matches(), read_pages=rules.read_pages(), exceptions=rules.exceptions(),
@@ -882,6 +992,13 @@ async def profile_save(request: Request):
             if not val.isdigit() or int(val) > top:
                 return _error(request, f"{what} must be a whole number from 0 to {top}.")
             db.set_setting(key, val)
+    if form.pop("autofix_auto_shown", ""):
+        db.set_setting("autofix_auto", "1" if form.pop("autofix_auto", "") else "0")
+    fcap = str(form.pop("autofix_cap", "")).strip()
+    if fcap:
+        if not fcap.isdigit() or int(fcap) > 20:
+            return _error(request, "Automatic diagnoses per day must be a whole number from 0 to 20.")
+        db.set_setting("autofix_cap", fcap)
     if form.pop("auto_submit_shown", ""):
         db.set_setting("auto_submit", "1" if form.pop("auto_submit", "") else "0")
     if form.pop("site_login_clear", ""):

@@ -108,6 +108,11 @@ CREATE TABLE IF NOT EXISTS ai_calls (
 CREATE TABLE IF NOT EXISTS prompt_versions (
     version TEXT PRIMARY KEY, purpose TEXT, text TEXT, first_seen TEXT
 );
+CREATE TABLE IF NOT EXISTS failures (
+    id INTEGER PRIMARY KEY, job_id INTEGER, at TEXT, host TEXT, fingerprint TEXT, message TEXT, note TEXT,
+    signature TEXT, auto INTEGER DEFAULT 0, status TEXT DEFAULT 'new', summary TEXT, branch TEXT, pr_url TEXT,
+    merge_sha TEXT, updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS app_runs (
     id INTEGER PRIMARY KEY, job_id INTEGER, started_at TEXT, ready_at TEXT, finished_at TEXT,
     review_s REAL DEFAULT 0, pages INTEGER, auto_pages INTEGER, outcome TEXT
