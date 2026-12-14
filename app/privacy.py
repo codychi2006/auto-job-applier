@@ -14,6 +14,11 @@ _SENSITIVE = re.compile(
     r"date of birth|birth ?date|age|religion|religious|marital|self[- ]identif\w*)\b", re.I)
 
 
+MARKERS_NOTE = ("[name], [email], [phone], [linkedin], [github] and [website] in the text are not a placeholder or "
+                "a blank: the candidate wrote their real details there, which this app hides before sending. Treat "
+                "them as filled in; never flag them or ask the candidate to replace them.")
+
+
 def sensitive(text: str) -> bool:
     """True for a demographic or voluntary self-identification question (gender, race, veteran, disability...)."""
     return bool(_SENSITIVE.search(text or ""))
