@@ -646,4 +646,42 @@ def read_page(outline: str, profile: dict, saved, resume: str, job: dict, client
             f"Profile (contact keys without values):\n{prof or '(none)'}\n\n"
             f"Candidate's saved answers:\n{answers}\n\nResume summary:\n{resume or '(none)'}\n\n"
             f"Page outline:\n{wrap('page', outline)}")
-    return _call(PageRead, READ_INSTRUCTIONS, user, client=client, max_tokens=16000, model=writing_model())
+    read = _call(PageRead, READ_INSTRUCTIONS, user, client=client, max_tokens=16000, model=writing_model())
+    return _fit_profile_to_choices(read, outline, profile, client)
+
+
+_CHOICE_LINE = re.compile(r'^\[(?P<id>[^\]]+)\] (?P<kind>\S+) "(?P<label>.*)" choices: (?P<opts>.*?)'
+                          r'(?: \(now: .*?\)| filled| empty)(?: \[required\])?(?: .*)?$')
+
+
+def _choices(outline: str) -> dict:
+    """control id -> (kind, label, choices) for every control the outline lists choices for."""
+    out = {}
+    for line in outline.splitlines():
+        m = _CHOICE_LINE.match(line.strip())
+        if m:
+            out[m["id"]] = (m["kind"], m["label"], [o.strip() for o in m["opts"].split(" | ")])
+    return out
+
+
+def _fit_profile_to_choices(read: PageRead, outline: str, profile: dict, client=None) -> PageRead:
+    """A Profile key answers a text box; on a question with fixed choices the app needs one of the choices. Claude
+    sometimes names the key anyway (a yes/no "GPA of 3.0 or higher?" answered with the GPA), so the detail is
+    matched to a choice here, or, when none means the same, the question is left for the candidate. Contact keys
+    stay as they are: their values never go to Claude."""
+    choices = _choices(outline)
+    items = []
+    for it in read.items:
+        c = choices.get(it.controls[0]) if it.controls else None
+        v = str((profile or {}).get(it.profile_key) or "").strip() if it.profile_key else ""
+        if c is None or not v or it.profile_key in CONTACT_KEYS or it.do in ("tick", "skip", "ask"):
+            items.append(it)
+            continue
+        kind, label, opts = c
+        picked = v if v in opts else pick_choice(label or it.question, f"{v} ({it.profile_key})", opts, client=client)
+        if picked:
+            items.append(it.model_copy(update={"value": picked, "profile_key": None,
+                                               "do": "press" if kind == "buttons" else "choose"}))
+        else:
+            items.append(it.model_copy(update={"do": "ask", "value": None, "profile_key": None}))
+    return read.model_copy(update={"items": items})
