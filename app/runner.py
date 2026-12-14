@@ -151,15 +151,18 @@ SITE_BLOCKED = ("This site refused the app's browser (it showed an \"Access Deni
                 "browser. The app doesn't try to get around that: apply in your own browser, then mark the job applied. "
                 "It's moved to the apply-yourself list so runs skip it.")
 POSTING_CLOSED = "This posting is no longer accepting applications, so the app marked it closed."
-SIGN_IN = ("This site needs an account before the application. Add your email on the Profile page and press "
-           "Continue: the app signs in, or creates the account and shows you its password.")
+SIGN_IN = ("This site needs an account before the application. Enter the sign-in you use there in the box below "
+           "and press Save and continue (or add your email on the Profile page and press Continue: the app signs in, "
+           "or creates the account and shows you its password).")
 SIGN_IN_FAILED = ("Couldn't get past this site's sign-in. If it asked you to verify your email, do that, then press "
                   "Continue: the app signs in with the account it made (passwords are on the Profile page). "
-                  "Otherwise finish signing in in the app's browser tab and press Continue.")
-NO_PASSWORD = ("This site wants you to sign in, and the app has no password for it (it didn't make an account here, "
-               "and it couldn't make one by itself). Sign in or sign up in the app's browser tab (press Show tab), "
-               "then press Continue. If you already have an account on job sites like this one, save its password "
-               "on the Profile page and the app signs in by itself next time.")
+                  "If you already have an account here, enter its sign-in in the box below and press Save and "
+                  "continue. Otherwise finish signing in in the app's browser tab and press Continue.")
+NO_PASSWORD = ("This site wants you to sign in, and the app has no password that works for it (you may already have "
+               "an account here). Enter the site's sign-in in the box below and press Save and continue: the app "
+               "saves it, signs in and carries on, and uses it next time. Or sign in in the app's browser tab "
+               "(press Show tab), then press Continue.")
+SIGN_IN_MSGS = (SIGN_IN, SIGN_IN_FAILED, NO_PASSWORD)  # stops that ask C for the site's sign-in
 NEXT_STUCK = ("The site didn't move to the next page, so it probably flagged something on this page. Fix it in the "
               "app's browser tab, click the site's Next / Save and Continue button yourself, then press Continue.")
 SIGNED_OUT = ("The site signed you out while this page waited, and the app couldn't sign back in. Sign in in the "
@@ -715,7 +718,8 @@ class Run:
             slot.state, slot.error = "error", msg
             text, slot.pending_tell = slot.pending_tell, ""
             self._cond.notify_all()
-        db.update_job(slot.job_id, prep_error=msg)
+        db.update_job(slot.job_id, prep_error=msg,
+                      signin_host=self._sign_in_host(slot.job_id) if msg in SIGN_IN_MSGS else None)
         if text:  # Try again with Claude came with a note: Claude does it here, as if C typed it on Review
             trace.log("retry.tell", job=slot.job_id)
             try:
@@ -1841,6 +1845,14 @@ class Run:
             trace.log("cover.draft_failed", job=slot.job_id, error=str(e)[:200])
         finally:
             slot.cover_drafting = False
+
+    def _sign_in_host(self, job_id) -> str:
+        """The site whose sign-in stopped the job: the tab's host, else the host of the job's link."""
+        host = self._page_host(job_id)
+        if host:
+            return host
+        job = db.get_job(job_id)
+        return filler.site_host((job["apply_url"] or job["url"] or "") if job else "")
 
     def _page_host(self, job_id) -> str:
         try:

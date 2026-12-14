@@ -189,6 +189,12 @@ When an application run fails, the app can look into why and fix the cause as a 
 
 **The first time:** the restart loop in `run.bat` / `run.sh` comes with this feature. Get it with a manual `git pull` in the app's folder and start the app again. After that, Update app does it.
 
+## Job site sign-ins
+
+When a site wants a sign-in, the app signs in with the password it has for that site (one it made, or one you gave it), or with the "accounts you already have" password on the Profile page. If none works, or the site says your email already has an account, the job stops on the Review page with a **Sign-in for <site>** box: type the email and password you use there and press **Save and continue**. The app saves it for that site, signs in on the open tab and carries on, and uses it next time. It never creates a second account on a site it has a sign-in for.
+
+**Profile > Saved sign-ins > Download my sign-ins (.txt)** gives every saved sign-in as text, one block per site: the site's name, the email, the password. The file is made when you click and the app never writes it to disk itself, but it holds every password in plain text: keep it somewhere private, never inside this repo's folder, and delete it when you're done.
+
 ## Email verification codes (optional)
 
 Some sites (Workday, for example) email a code or a "verify your email" link during sign-in or an application. The app can read it from your Gmail and carry on by itself:
