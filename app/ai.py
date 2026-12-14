@@ -425,13 +425,17 @@ GRADE_INSTRUCTIONS = (
     "most important first, each naming what to change (never just 'be more specific'). flags: lines that sound "
     "generic or AI-written (buzzword stacks, vague claims, 'I am passionate about', repeated sentence shapes), "
     "quoted exactly, with the tell and a rewrite that keeps the same facts; an empty list is fine. Detection of AI "
-    "writing is unreliable: judge tone, never claim certainty. " + HONESTY)
+    "writing is unreliable: judge tone, never claim certainty. " + privacy.MARKERS_NOTE + " " + HONESTY)
 
 
 def grade_answer(question: str, answer: str, job, client=None) -> AnswerGrade:
     user = f"{wrap('field', 'Question: ' + str(question))}\n\nAnswer:\n{wrap('answer', answer)}\n\nJob:\n{_job_text(job)}"
     out = _call(AnswerGrade, GRADE_INSTRUCTIONS, user, client=client)
-    return out.model_copy(update={"fixes": out.fixes[:3]})
+    p = _profile()  # show the candidate's real name where the feedback quotes [name]
+    flags = [f.model_copy(update={"line": privacy.restore(f.line, p), "tell": privacy.restore(f.tell, p),
+                                  "rewrite": privacy.restore(f.rewrite, p)}) for f in out.flags]
+    return out.model_copy(update={"works": privacy.restore(out.works, p),
+                                  "fixes": [privacy.restore(x, p) for x in out.fixes[:3]], "flags": flags})
 
 
 def extract_library(resume_text: str, client=None) -> ExtractedLibrary:

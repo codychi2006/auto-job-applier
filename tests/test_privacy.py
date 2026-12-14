@@ -132,3 +132,28 @@ def test_demographic_picks_never_go_to_claude(tmp_db):
         assert len(calls) == 1
     finally:
         filler.set_choice_picker(None)
+
+
+def test_grader_told_placeholders_are_the_candidates_details(tmp_db):
+    from app import ai
+    from app.ai_models import AnswerGrade
+    from tests.fakeai import FakeClient
+    tmp_db.save_profile(PROFILE)
+    fake = FakeClient([AnswerGrade(grade="A", works="ok", fixes=[], flags=[])])
+    ai.grade_answer("Cover letter", "Dear team,\n...\nSincerely,\nCody Chiwell", _JOB, client=fake)
+    call = fake.calls[0]
+    assert "Cody" not in _sent(call)  # the name still stays local
+    instr = call["system"][0]["text"]
+    assert "[name]" in instr and "not a placeholder" in instr.lower()
+
+
+def test_grade_feedback_shows_real_name(tmp_db):
+    from app import ai
+    from app.ai_models import AnswerGrade, ToneFlag
+    from tests.fakeai import FakeClient
+    tmp_db.save_profile(PROFILE)
+    fake = FakeClient([AnswerGrade(grade="B", works="Signed by [name].", fixes=["Cut the line before [name]."],
+                                   flags=[ToneFlag(line="Best, [name]", tell="stiff", rewrite="Thanks, [name]")])])
+    out = ai.grade_answer("Cover letter", "Best, Cody Chiwell", _JOB, client=fake)
+    assert "[name]" not in out.model_dump_json()
+    assert out.works == "Signed by Cody Chiwell." and out.flags[0].line == "Best, Cody Chiwell"
