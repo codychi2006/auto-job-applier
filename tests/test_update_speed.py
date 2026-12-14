@@ -112,3 +112,50 @@ def test_update_reuses_one_database_connection(tmp_db, monkeypatch):
     monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: calls.append(1) or real(*a, **k))
     run({"simplify_intern": jobs})
     assert len(calls) < 20
+
+
+def _clocked(handler, delay=1.0):
+    """A client with a fake clock: sleeps advance it, so spacing can be read off exactly."""
+    now = [0.0]
+    sleeps = []
+
+    def sleep(s):
+        sleeps.append(round(s, 3))
+        now[0] += s
+    c = base.PoliteClient(transport=httpx.MockTransport(handler), delay=delay, sleep=sleep, clock=lambda: now[0])
+    return c, sleeps
+
+
+def test_ats_apis_are_spaced_half_a_second():
+    c, sleeps = _clocked(lambda r: httpx.Response(200, json={}))
+    c.get_json("https://api.ashbyhq.com/posting-api/job-board/a")
+    c.get_json("https://api.ashbyhq.com/posting-api/job-board/b")
+    c.get_json("https://other.example.com/a")
+    c.get_json("https://other.example.com/b")
+    assert sleeps == [0.5, 1.0]
+
+
+def test_rate_limited_ats_api_slows_to_one_second_and_retries():
+    answers = iter([200, 429, 200, 200])
+    c, sleeps = _clocked(lambda r: httpx.Response(next(answers), json={}))
+    c.get_json("https://boards-api.greenhouse.io/v1/boards/a/jobs")
+    c.get_json("https://boards-api.greenhouse.io/v1/boards/b/jobs")  # 429, then retried once
+    c.get_json("https://boards-api.greenhouse.io/v1/boards/c/jobs")
+    assert sleeps == [0.5, 1.0, 1.0]
+
+
+def test_rate_limit_honours_retry_after():
+    answers = iter([httpx.Response(429, headers={"Retry-After": "5"}), httpx.Response(200, json={})])
+    c, sleeps = _clocked(lambda r: next(answers))
+    c.get_json("https://api.lever.co/v0/postings/a")
+    assert sleeps == [5.0]
+
+
+def test_rate_limited_twice_fails():
+    c, sleeps = _clocked(lambda r: httpx.Response(429))
+    try:
+        c.get_json("https://api.lever.co/v0/postings/a")
+        raised = False
+    except base.SourceError as e:
+        raised = "429" in str(e)
+    assert raised

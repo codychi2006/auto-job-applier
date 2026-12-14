@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 import httpx
 from bs4 import BeautifulSoup
 
-from ..config import BLOCKED_DOMAINS, HOST_DELAY, HTTP_TIMEOUT, USER_AGENT
+from ..config import BLOCKED_DOMAINS, FAST_HOST_DELAY, FAST_HOSTS, HOST_DELAY, HTTP_TIMEOUT, USER_AGENT
 
 # A Job is a plain dict with keys:
 # source, external_id, title, company, location, remote, url, apply_url, description, posted_at
@@ -107,8 +107,17 @@ def make_job(**kw) -> dict:
     return job
 
 
+def _retry_after(resp: httpx.Response) -> float:
+    """Seconds a 429 asks us to wait (Retry-After in seconds), capped at a minute."""
+    try:
+        return min(60.0, max(0.0, float(resp.headers.get("Retry-After", 0))))
+    except ValueError:
+        return 0.0
+
+
 class PoliteClient:
-    """httpx wrapper: one host at a time, spaced by `delay` seconds, never touches blocked domains.
+    """httpx wrapper: one host at a time, spaced by `delay` seconds (FAST_HOSTS: less, until they answer 429),
+    never touches blocked domains.
 
     Safe to share between threads: requests to one host wait their turn, other hosts go at once."""
 
@@ -119,6 +128,7 @@ class PoliteClient:
         self._delay, self._sleep, self._clock = delay, sleep, clock
         self._last: dict[str, float] = {}
         self._locks: dict[str, threading.Lock] = {}
+        self._slowed: set[str] = set()  # fast hosts that answered 429: back to the full gap
         self._locks_lock = threading.Lock()
 
     def _host_lock(self, host: str) -> threading.Lock:
@@ -136,19 +146,31 @@ class PoliteClient:
             raise BlockedDomainError(f"Not fetching {urlparse(url).hostname}: that site forbids automated access")
         host = urlparse(url).hostname or ""
         with self._host_lock(host):
-            if host in self._last:
-                wait = self._delay - (self._clock() - self._last[host])
-                if wait > 0:
-                    self._sleep(wait)
-            try:
-                resp = self._http.get(url)
-            except httpx.HTTPError as e:
-                raise SourceError(f"{host}: {e.__class__.__name__}") from e
-            finally:
-                self._last[host] = self._clock()
+            resp = self._fetch(url, host, self._gap(host))
+            if resp.status_code == 429:  # rate limited: slow this host down for good, and try once more
+                self._slowed.add(host)
+                resp = self._fetch(url, host, max(self._gap(host), _retry_after(resp)))
         if resp.status_code >= 400:
             raise SourceError(f"{host}: HTTP {resp.status_code}")
         return resp
+
+    def _gap(self, host: str) -> float:
+        if host in FAST_HOSTS and host not in self._slowed:
+            return min(self._delay, FAST_HOST_DELAY)
+        return self._delay
+
+    def _fetch(self, url: str, host: str, gap: float) -> httpx.Response:
+        """One request, at least `gap` seconds after the last one to this host. Caller holds the host's lock."""
+        if host in self._last:
+            wait = gap - (self._clock() - self._last[host])
+            if wait > 0:
+                self._sleep(wait)
+        try:
+            return self._http.get(url)
+        except httpx.HTTPError as e:
+            raise SourceError(f"{host}: {e.__class__.__name__}") from e
+        finally:
+            self._last[host] = self._clock()
 
     def get_text(self, url: str) -> str:
         return self._get(url).text
