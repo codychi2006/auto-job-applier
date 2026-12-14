@@ -28,10 +28,14 @@ def run_fit(client=None) -> dict:
             rows.append({"job_id": r["job_id"], "title": r["title"], "company": r["company"], "label": r["label"],
                          "score": item.score if item else None, "reason": item.reason if item else None,
                          "error": None if item else (error or "missing from Claude's answer")})
-    cal = record.load_calibration()
-    cuts = (int(cal["strong"]), int(cal["maybe"])) if cal else metrics.PROMPT_CUTS
     instructions = ai.BATCH_INSTRUCTIONS + (ai.INTEREST_INSTRUCTIONS if interest.strip() else "")
+    prompt = record.fingerprint(ai.SUMMARY_INSTRUCTIONS, instructions)
+    cal = record.load_calibration()
+    # Cutoffs fitted to another prompt's scores don't carry over: use the prompt's own bands until `calibrate`.
+    skipped = bool(cal) and bool(cal.get("prompt")) and cal["prompt"] != prompt
+    cuts = (int(cal["strong"]), int(cal["maybe"])) if cal and not skipped else metrics.PROMPT_CUTS
     return {"model": ai.score_model(), "backend": ai.backend_name() if client is None else "test",
-            "prompt": record.fingerprint(ai.SUMMARY_INSTRUCTIONS, instructions), "commit": record.git_commit(),
-            "cutoffs": f"{cuts[0]}/{cuts[1]}", "rows": rows, "metrics": metrics.fit_metrics(rows, cuts),
-            "held_out": calibrate.held_out(rows, cal), "usage": rec.usage()}
+            "prompt": prompt, "commit": record.git_commit(),
+            "cutoffs": f"{cuts[0]}/{cuts[1]}", "calibration_skipped": skipped, "rows": rows,
+            "metrics": metrics.fit_metrics(rows, cuts), "held_out": calibrate.held_out(rows, cal, cuts),
+            "usage": rec.usage()}

@@ -43,7 +43,7 @@ def test_cross_validate_is_held_out_and_deterministic():
 
 def test_calibrate_reports_before_and_after():
     out = calibrate.calibrate({"rows": LOW, "at": "20261213-200000"})
-    assert out["before"]["cutoffs"] == {"strong": 80, "maybe": 50}
+    assert out["before"]["cutoffs"] == {"strong": 75, "maybe": 40}
     assert out["cv_agreement"] > out["before"]["agreement"]
     assert sorted(out["job_ids"]) == [r["job_id"] for r in LOW]
     assert out["from_run"] == "20261213-200000"
@@ -69,7 +69,7 @@ def test_saved_calibration_round_trip(tmp_db):
 
 
 def test_prompt_bands_without_calibration(tmp_db):
-    assert record.cutoffs() == (80, 50)
+    assert record.cutoffs() == (75, 40)
 
 
 def test_held_out_metrics_only_count_new_jobs():
@@ -86,5 +86,10 @@ def test_cli_calibrate(tmp_db, capsys):
                             "prompt": "p", "commit": "c", "usage": {}}, at="20261213-200000")
     assert cli.main(["calibrate"]) == 0
     out = capsys.readouterr().out
-    assert "80 / 50" in out and "cross-validated" in out and "Saved" in out
+    assert "75 / 40" in out and "cross-validated" in out and "Saved" in out
     assert record.load_calibration()["from_run"] == "20261213-200000"
+
+
+def test_calibrate_keeps_the_runs_prompt():
+    out = calibrate.calibrate({"rows": LOW, "at": "x", "prompt": "abc"})
+    assert out["prompt"] == "abc"

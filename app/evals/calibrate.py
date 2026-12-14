@@ -1,6 +1,6 @@
 """Fit cutoffs fitted to C's own Strong / Maybe / Poor calls.
 
-Claude's fit scores rank jobs well but sit lower than the prompt's 80 / 50 bands, so jobs C calls strong often
+Claude's fit scores rank jobs well but sit away from the prompt's own bands, so jobs C calls strong often
 land in maybe. This picks the two cutoffs that agree best with C's calls, and says how well they would do on jobs
 they were not fitted on (k-fold cross-validation), so the number quoted is not the in-sample one. No AI here.
 """
@@ -57,16 +57,17 @@ def calibrate(run: dict) -> dict:
         raise EvalError(f"No jobs you called {' or '.join(missing)} in the last fit run: rate some, then run the fit "
                         "eval again.")
     strong, maybe = fit_cutoffs(rows)
-    return {"strong": strong, "maybe": maybe, "from_run": run.get("at"),
+    return {"strong": strong, "maybe": maybe, "from_run": run.get("at"), "prompt": run.get("prompt"),
             "job_ids": sorted(r["job_id"] for r in rows),
             "before": fit_metrics(rows, PROMPT_CUTS), "in_sample": fit_metrics(rows, (strong, maybe)),
             "cv_agreement": cross_validate(rows)}
 
 
-def held_out(rows: list[dict], cal: dict | None) -> dict | None:
-    """Metrics for jobs rated after calibration (not among the jobs the cutoffs were fitted on)."""
+def held_out(rows: list[dict], cal: dict | None, cuts: tuple[int, int] | None = None) -> dict | None:
+    """Metrics for jobs rated after calibration (not among the jobs the cutoffs were fitted on), under cuts
+    (default: the calibration's own)."""
     if not cal:
         return None
     seen = set(cal.get("job_ids") or [])
     new = [r for r in rows if r["job_id"] not in seen]
-    return fit_metrics(new, (int(cal["strong"]), int(cal["maybe"]))) if new else None
+    return fit_metrics(new, cuts or (int(cal["strong"]), int(cal["maybe"]))) if new else None

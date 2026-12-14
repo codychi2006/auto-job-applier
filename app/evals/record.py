@@ -85,7 +85,7 @@ def load_calibration() -> dict | None:
 
 
 def cutoffs() -> tuple[int, int]:
-    """(strong, maybe) from `python -m app.evals calibrate`, or the fit prompt's own 80 / 50."""
+    """(strong, maybe) from `python -m app.evals calibrate`, or the fit prompt's own bands."""
     from .metrics import PROMPT_CUTS
     cal = load_calibration()
     return (int(cal["strong"]), int(cal["maybe"])) if cal else PROMPT_CUTS

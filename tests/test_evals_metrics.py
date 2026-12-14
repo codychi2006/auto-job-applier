@@ -3,9 +3,11 @@ from app.evals import metrics as m
 
 
 def test_band_follows_the_prompt():
-    assert m.band(80) == "strong" and m.band(100) == "strong"
-    assert m.band(79) == "maybe" and m.band(50) == "maybe"
-    assert m.band(49) == "poor" and m.band(0) == "poor"
+    from app import ai
+    assert m.PROMPT_CUTS == ai.FIT_BANDS == (75, 40)
+    assert m.band(75) == "strong" and m.band(100) == "strong"
+    assert m.band(74) == "maybe" and m.band(40) == "maybe"
+    assert m.band(39) == "poor" and m.band(0) == "poor"
 
 
 def test_spearman():

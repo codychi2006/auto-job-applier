@@ -83,8 +83,30 @@ def test_uses_saved_cutoffs_and_reports_jobs_rated_after(tmp_db):
     from app.evals import record
     ids = seed(tmp_db, 6)
     tmp_db.add_resume("r.pdf", "/r", "resume text " * 30)
-    record.save_calibration({"strong": 60, "maybe": 30, "job_ids": ids[:3]})
+    from app.evals import record as rec
+    prompt = rec.fingerprint(ai.SUMMARY_INSTRUCTIONS, ai.BATCH_INSTRUCTIONS)
+    record.save_calibration({"strong": 60, "maybe": 30, "job_ids": ids[:3], "prompt": prompt})
     run = fit.run_fit(client=FakeClient(default=scorer(lambda i: 65)))
     assert run["metrics"]["cutoffs"] == {"strong": 60, "maybe": 30} and run["cutoffs"] == "60/30"
-    assert run["metrics"]["confusion"]["strong"]["strong"] == 2  # 65 is strong under 60 / 30, maybe under 80 / 50
+    assert run["metrics"]["confusion"]["strong"]["strong"] == 2  # 65 is strong under 60 / 30, maybe under 75 / 40
     assert run["held_out"]["n"] == 3
+
+
+def test_cutoffs_from_another_prompt_are_not_used(tmp_db):
+    """Cutoffs fitted to an older prompt's scores mean nothing for a new prompt: the prompt's own bands are used,
+    and jobs rated since that calibration are still reported apart."""
+    from app.evals import record
+    ids = seed(tmp_db, 6)
+    tmp_db.add_resume("r.pdf", "/r", "resume text " * 30)
+    record.save_calibration({"strong": 50, "maybe": 44, "job_ids": ids[:3], "prompt": "old"})
+    run = fit.run_fit(client=FakeClient(default=scorer(lambda i: 65)))
+    assert run["metrics"]["cutoffs"] == {"strong": 75, "maybe": 40} and run["cutoffs"] == "75/40"
+    assert run["calibration_skipped"] is True
+    assert run["held_out"]["n"] == 3
+
+
+def test_rubric_bands_judge_field_not_logistics():
+    t = ai.SCORE_INSTRUCTIONS
+    assert "75-100" in t and "40-74" in t and "0-39" in t
+    assert "adjacent" in t and "Eligibility:" in t
+    assert "decide the band first" in t.lower()

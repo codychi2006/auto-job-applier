@@ -5,7 +5,9 @@ LABELS = ("strong", "maybe", "poor")
 UNTICKED = {"no", "false", "unchecked", "off"}
 
 
-PROMPT_CUTS = (80, 50)  # the fit prompt's own bands: 80+ strong, 50-79 plausible with gaps, below 50 poor
+from ..ai import FIT_BANDS
+
+PROMPT_CUTS = FIT_BANDS  # the fit prompt's own bands
 
 
 def band(score: int, cuts: tuple[int, int] = PROMPT_CUTS) -> str:
