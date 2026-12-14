@@ -476,10 +476,19 @@ def _url(u: str) -> str:
     return re.sub(r"^(https?://)?(www\.)?", "", (u or "").strip().lower()).rstrip("/")
 
 
-def _score(kind, text, e) -> float:
+def _score(kind, text, e, fields=None) -> float:
+    """How well a block on the form matches a library entry. A block missing some of what it's matched by (Workday's
+    resume autofill can read the company but not the job title) is compared on what it has."""
     if kind == "websites":  # links are the same only when they point to the same page
         return 1.0 if _url(text) == _url(e.values.get("url", "")) else 0.0
+    if fields is not None:
+        have = [k for k in _IDENT[kind] if fields.get(k, {}).get("value")]
+        if have and len(have) < len([k for k in _IDENT[kind] if k in fields]):
+            return similarity(text, _ident(kind, lambda k: e.values.get(k, "") if k in have else ""))
     return similarity(text, _entry_text(e))
+
+
+_MUST = {"work": ("title", "Job Title"), "education": ("school", "School")}
 
 
 def websites_for(profile: dict) -> list:
@@ -529,17 +538,21 @@ def _fill_pass(page, education: list, work: list, skills: list | None = None,
             if not text:
                 empty.append(i)
                 continue
-            best = max(left, key=lambda e: _score(kind, text, e), default=None)
-            if best is not None and _score(kind, text, best) >= MATCH:
+            best = max(left, key=lambda e: _score(kind, text, e, fields), default=None)
+            if best is not None and _score(kind, text, best, fields) >= MATCH:
                 left.remove(best)
                 before = {k: v["value"] for k, v in fields.items()}
                 _fill_block(page, kind, i, fields, best, report.problems)
                 after = _find(page).get(kind, {"blocks": []})["blocks"]
                 if i < len(after) and {k: v["value"] for k, v in after[i].items()} != before:
                     report.fixed.append(best.label)
-            elif best is None or all(_score(kind, text, e) < MATCH for e in entries):
-                report.unmatched.append(", ".join(fields[k]["value"] for k in _IDENT[kind][:2]
-                                                  if fields.get(k, {}).get("value")))
+            elif best is None or all(_score(kind, text, e, fields) < MATCH for e in entries):
+                name = ", ".join(fields[k]["value"] for k in _IDENT[kind][:2] if fields.get(k, {}).get("value"))
+                report.unmatched.append(name)
+                key, label = _MUST.get(kind, (None, None))
+                if key in fields and not fields[key]["value"]:  # the site won't move on with it empty
+                    report.problems.append(f"The entry “{name}” on the form has no {label} and isn't in your "
+                                           f"library: fill it in or delete the entry in the tab yourself.")
         for e in left:
             if not empty:
                 if not sec["add"]:

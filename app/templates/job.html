@@ -12,6 +12,10 @@
  <form method="post" action="/jobs/{{job.id}}/cover-letter"><button {{ 'disabled' if not has_resume }}>Write cover letter</button></form>
  <form method="post" action="/jobs/{{job.id}}/status"><select name="status">{% for s in statuses %}<option {{'selected' if s==job.status}}>{{s}}</option>{% endfor %}</select><button>Set status</button></form>
 </div>
+{% if last_run in ('ready_for_you', 'submitted_by_app') %}<form method="post" action="/jobs/{{job.id}}/mark-failed" class="row">
+<small class="meta">Stats counts this job's last run as reaching Submit.</small>
+<button title="If the app stopped early or marked it done by mistake: Stats counts this run as stopped instead">Mark last run as failed</button></form>
+{% elif last_run == 'failed' %}<p><small class="meta">Stats counts this job's last run as stopped.</small></p>{% endif %}
 {% if feedback %}{% set fb = feedback %}{% include "_feedback.html" %}{% endif %}
 {% if cover %}<h3>Cover letter</h3><form method="post" action="/jobs/{{job.id}}/cover-letter/edit" class="stack">
 <textarea id="cover_text" name="text" rows="14">{{ cover.text }}</textarea>

@@ -6,7 +6,7 @@
 <p>{% if run.active and not run.stopped %}Keeping {{ run.size }} application{{ 's' if run.size != 1 }} in progress. New ones start as you finish reviews.{% elif run.stopped %}Stopped: nothing new will be prepared.{% else %}Done: nothing left in the queue.{% endif %}</p>
 <table><tr><th>Job</th><th>State</th><th></th></tr>
 {% for s in run.slots if s.state not in ('manual', 'error') %}<tr><td>{{ s.title }} · {{ s.company }}</td><td class="state {{ s.state|replace(' ', '-') }}">{{ s.state }}</td>
-<td>{% if s.state == 'ready' %}<a class="button primary" href="/review/{{ s.job_id }}">Review</a>{% elif s.state == 'done' and s.submitted %}Submitted{% elif s.state == 'done' %}<form method="post" action="/jobs/{{s.job_id}}/status"><input type="hidden" name="status" value="applied"><input type="hidden" name="next" value="/review"><button>I submitted it</button></form>{% endif %}</td></tr>{% endfor %}
+<td>{% if s.state == 'ready' %}<a class="button primary" href="/review/{{ s.job_id }}">Review</a>{% elif s.state == 'done' and s.submitted %}Submitted{% elif s.state == 'done' %}<div class="row"><form method="post" action="/jobs/{{s.job_id}}/status"><input type="hidden" name="status" value="applied"><input type="hidden" name="next" value="/review"><button>I submitted it</button></form><form method="post" action="/review/{{s.job_id}}/check-again"><button title="Not really at Submit (e.g. it stopped on the job posting): Stats counts this run as failed, and the app picks the job up again from its tab">Check again</button></form></div>{% endif %}</td></tr>{% endfor %}
 </table>
 {% if run.active and not run.stopped %}<form method="post" action="/run/stop"><button>Stop (prepare nothing new)</button></form>{% endif %}
 {% endif %}

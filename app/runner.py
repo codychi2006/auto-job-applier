@@ -156,6 +156,10 @@ SIGN_IN = ("This site needs an account before the application. Add your email on
 SIGN_IN_FAILED = ("Couldn't get past this site's sign-in. If it asked you to verify your email, do that, then press "
                   "Continue: the app signs in with the account it made (passwords are on the Profile page). "
                   "Otherwise finish signing in in the app's browser tab and press Continue.")
+NO_PASSWORD = ("This site wants you to sign in, and the app has no password for it (it didn't make an account here, "
+               "and it couldn't make one by itself). Sign in or sign up in the app's browser tab (press Show tab), "
+               "then press Continue. If you already have an account on job sites like this one, save its password "
+               "on the Profile page and the app signs in by itself next time.")
 NEXT_STUCK = ("The site didn't move to the next page, so it probably flagged something on this page. Fix it in the "
               "app's browser tab, click the site's Next / Save and Continue button yourself, then press Continue.")
 SIGNED_OUT = ("The site signed you out while this page waited, and the app couldn't sign back in. Sign in in the "
@@ -598,6 +602,21 @@ class Run:
             return new
         raise _Moved(outcome, new)  # e.g. a sign-in page: not this page's questions any more
 
+    def check_again(self, job_id) -> dict | None:
+        """C says a job marked done isn't really at Submit (e.g. it stopped on the posting page): count that run as
+        failed on the Stats page and let go of the job. Returns the job to start again from its tab, like Continue
+        (the caller adds it to this run, or starts one)."""
+        with self._cond:
+            s = next((s for s in self._slots if s.job_id == job_id), None)
+            if s is None or s.state != "done" or s.submitted:
+                raise NotReady("Only an application marked done (and not submitted) can be checked again.")
+            self._captchas.pop(job_id, None)
+            s.state, s.error = "error", None  # released like a failed job, so add_job takes it again
+        metrics.mark_failed(job_id)
+        job = db.get_job(job_id)
+        trace.log("check_again", job=job_id)
+        return None if job is None else {**dict(job), "_continue": True}
+
     def drop(self, job_id) -> None:
         """Let go of a ready form without recording anything; its tab stays open."""
         with self._cond:
@@ -766,7 +785,7 @@ class Run:
             got = self._verify_email(slot) if filler.account_email() else None
             if got is not None:
                 return self._after(slot, *got, None, resume="open", new_page=False)
-            return self._pause(slot, SIGN_IN_FAILED if filler.account_email() else SIGN_IN, "open")
+            return self._pause(slot, self._sign_in_msg(slot.job_id), "open")
         if filler.is_gate(fields):  # e.g. a sign-in choice page with a privacy box: not questions
             return self._after(slot, *self._resolve(slot.job_id, "unknown", []), resume="open", new_page=False)
         self._plan(slot, fields)
@@ -888,6 +907,16 @@ class Run:
                 break  # handed to C (Claude's note says why), or no answer to act on
         return outcome, fields, note
 
+    def _sign_in_msg(self, job_id) -> str:
+        """Why a sign-in page stopped the job: no email to sign in with, no password the app could use (an account
+        it didn't make), or a sign-in with the account it made that didn't get through (often an unverified email)."""
+        if not filler.account_email():
+            return SIGN_IN
+        host = self._page_host(job_id)
+        if not filler.known_passwords(host) and not filler.has_account(host):
+            return NO_PASSWORD
+        return SIGN_IN_FAILED
+
     def _sign_in_again(self, job_id):
         """The tab shows a sign-in form: sign in with the account the app saved for the site (never a new one).
         (outcome, fields) when that got past it, else None."""
@@ -914,7 +943,7 @@ class Run:
                 return self._after(slot, *self._resolve(job_id, *got), resume=resume, new_page=new_page)
             return self._pause(slot, got, resume)
         if outcome == "unknown":
-            msg = UNEXPECTED_PAGE + (f" Claude thinks this is: {note}" if note else "")
+            msg = note if note == NO_PASSWORD else UNEXPECTED_PAGE + (f" Claude thinks this is: {note}" if note else "")
             if slot.mail_note:
                 msg, slot.mail_note = slot.mail_note, None
             if self._pause(slot, msg, resume, fail=False):
@@ -932,7 +961,7 @@ class Run:
                 got = self._verify_email(slot)
                 if got is not None:
                     return self._after(slot, *got, None, resume=resume, new_page=new_page)
-                return self._fail(slot, SIGN_IN_FAILED)
+                return self._fail(slot, self._sign_in_msg(job_id))
             with self._cond:
                 if new_page:
                     slot.page += 1
@@ -1276,6 +1305,9 @@ class Run:
             trace.log("assist.unsafe", job=job_id, fp=fp, action=action, button=button, remembered=bool(known))
             if known:
                 db.forget_page_pattern(host, fp)
+            if (action == "sign_in" and "password" in types.values() and not filler.known_passwords(host)
+                    and not filler.has_account(host)):
+                return "unknown", [], NO_PASSWORD, False  # e.g. Amazon: an account C has, a password the app hasn't
             return "unknown", [], note, False
         if action in ("enter_code", "open_link"):
             since = slot_.seen_at.get(fp, time.time()) if slot_ is not None else time.time()
@@ -1939,6 +1971,10 @@ class Run:
                                                 self._resume_path(),
                                                 sections=(edu, work, skills_for(exps), websites_for(self._profile())))
             slot.sections = report if report is not None and report.any() else None
+            if slot.sections is not None:  # counts only (no values): which entries matched, were added or left
+                trace.log("sections", job=job_id, kinds=report.kinds, library=[len(edu), len(work)],
+                          filled=len(report.filled), fixed=len(report.fixed), unmatched=len(report.unmatched),
+                          problems=len(report.problems))
             slot.problems = problems + (report.problems if report is not None else [])
             self._forget_exceptions(slot, [q for q in slot.plan.questions
                                            if any(f"“{q.field.label}”" in p for p in slot.problems)])

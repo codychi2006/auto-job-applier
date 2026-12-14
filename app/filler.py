@@ -985,6 +985,13 @@ def looks_like_application(fields: list[Field]) -> bool:
     return any(f.field_type == "file" or name.search(f.label) for f in fields)
 
 
+def weak_application(fields: list[Field]) -> bool:
+    """Counts as a form only because of file boxes with no label. Some posting pages hide one there (Oracle's "apply
+    with resume" helper), so when the page also shows an Apply button, that button is the way in, not this box."""
+    return (looks_like_application(fields) and all(f.field_type != "file" or not (f.label or "").strip() for f in fields)
+            and not any(f.field_type != "file" and looks_like_application([f]) for f in fields))
+
+
 _CONSENT = re.compile(r"agree|consent|privacy|terms|confirm|acknowledg|certif|policy|read and understand", re.I)
 
 
@@ -1135,9 +1142,14 @@ def _settle(page, tried: set, wait_ms: int, prefer_autofill: bool = False):
     waited = 0
     while True:
         fields = scan_form_anywhere(page)
-        if looks_like_application(fields) or needs_sign_in(fields):
+        weak = weak_application(fields) and not needs_sign_in(fields)
+        if (looks_like_application(fields) and not weak) or needs_sign_in(fields):
             return wait_until_stable(page, fields), []
         cands = _apply_candidates(page, tried, prefer_autofill)
+        if weak:  # only a label-less file box: a labelled Apply button on the page wins (Oracle's posting)
+            if any(not c.get("hidden") for c in cands):
+                return fields, [c for c in cands if not c.get("hidden")]
+            return wait_until_stable(page, fields), []
         # a labelled Apply or an embedded job-site frame ends the wait; links hidden in attributes or image links
         # only once the page had its time to draw an Apply (Workday draws it late, and such a link may be another job)
         if waited >= wait_ms or any(c.get("hidden") != "attr" for c in cands):

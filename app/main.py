@@ -265,7 +265,7 @@ def job_page(request: Request, job_id: int):
     return page(request, "job.html", job=job, statuses=db.STATUSES, manual=filler.is_manual(job),
                 feedback=db.latest_feedback("resume_feedback", job_id),
                 cover=db.latest_feedback("cover_letter", job_id), library={e["id"]: e for e in db.list_experiences()},
-                has_resume=db.get_resume() is not None)
+                has_resume=db.get_resume() is not None, last_run=metrics.last_outcome(job_id))
 
 
 @app.post("/jobs/{job_id}/status")
@@ -527,6 +527,32 @@ def review_drop(request: Request, job_id: int):
     except runner.NotReady as e:
         return _error(request, str(e), 409)
     return back("/review")
+
+
+@app.post("/review/{job_id}/check-again")
+def review_check_again(request: Request, job_id: int):
+    """A job marked done that isn't really at Submit: count that run as failed on Stats and pick it up again."""
+    run = runner.current()
+    try:
+        if run is None:
+            raise runner.NotReady("This application isn't in the current run.")
+        job = run.check_again(job_id)
+    except runner.NotReady as e:
+        return _error(request, str(e), 409)
+    if job is not None:
+        err = _start_or_join(job)
+        if err:
+            return _error(request, err, 409)
+    return back("/review")
+
+
+@app.post("/jobs/{job_id}/mark-failed")
+def mark_run_failed(request: Request, job_id: int):
+    """C says the job's last run went wrong: Stats counts it as stopped instead of reaching Submit."""
+    if not db.get_job(job_id):
+        raise HTTPException(404)
+    metrics.mark_failed(job_id)
+    return back(f"/jobs/{job_id}")
 
 
 @app.post("/run/stop")
