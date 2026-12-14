@@ -2237,19 +2237,26 @@ class Run:
 
     def _revealed_after_save(self, slot) -> list:
         """Questions that showed up while C's answers were typed (Greenhouse asks "Please identify your race" once
-        "Are you Hispanic/Latino?" is answered). The ones the rules answer are filled, up to MAX_ROUNDS rounds; the
-        rest join the plan for Review. Returns what to tell C (empty: nothing new left unanswered)."""
+        "Are you Hispanic/Latino?" is answered; some sites open a whole Work Experience block). The rules go first;
+        what they leave, Claude reads and fills, up to MAX_ROUNDS rounds. Claude's answers are guesses, so they bring
+        the page back to Review like the questions nobody could answer. Returns what to tell C (empty: nothing new
+        that C needs to look at)."""
         before, slot.saved_map = slot.saved_map, None
         if before is None:
             return []
         session, plan, seen, waiting = self._session(), slot.plan, set(before), []
-        for _ in range(readpage.MAX_ROUNDS):
+        for rnd in range(1, readpage.MAX_ROUNDS + 2):
             try:
                 pm, _ = session.page_map(slot.job_id, [])
             except Exception:
                 return waiting
             new = set(pm.controls) - seen
             if not new:
+                break
+            if rnd > readpage.MAX_ROUNDS:  # still growing: C looks at the rest
+                slot.read_cut = True
+                trace.log("save.revealed", job=slot.job_id, round=rnd, new=len(new), stopped=True)
+                waiting.append("More questions kept appearing after your answers. Check the page, then Save again.")
                 break
             seen |= set(pm.controls)
             had = {q.field.selector for q in plan.questions} | set(plan.known)
@@ -2261,19 +2268,34 @@ class Run:
             plan.known.update(sub.known)
             plan.known_fields.extend(sub.known_fields)
             plan.questions.extend(sub.questions)
-            values = {**sub.known, **{q.field.selector: q.lookup.answer for q in sub.questions
-                                      if q.lookup is not None and q.lookup.answer}}
-            trace.log("save.revealed", job=slot.job_id, new=[f.label for f in fields][:10], filled=len(values))
-            if values:
-                try:
-                    problems = list(session.fill_more(slot.job_id, dataclasses.replace(plan, known={}), values) or [])
-                except Exception as e:
-                    problems = [f"Couldn't fill the questions that appeared after your answers: {e}"]
-                slot.prefilled.update(values)
-                slot.typed = {**slot.typed, **values}
-                waiting += problems
-            waiting += [f"“{q.field.label}” appeared after your answers. Answer it here, then Save again."
-                        for q in sub.questions if not (q.lookup is not None and q.lookup.answer)]
+            claude = (any(not (q.lookup is not None and q.lookup.answer) for q in sub.questions)
+                      and self._reads_page() and self._read_page(slot, force=True, new_only=new) is not None)
+            waiting += self._fill_revealed(slot, had, claude)
+        return waiting
+
+    def _fill_revealed(self, slot, had: set, claude: bool) -> list:
+        """Type the answers the plan now holds for the questions revealed after Save (those not in had). Returns
+        what to tell C: what didn't fill, each question nobody answered and, from Claude, each guess to check."""
+        session, plan = self._session(), slot.plan
+        fresh = [q for q in plan.questions if q.field.selector not in had and not q.not_question]
+        values = {**{k: v for k, v in plan.known.items() if k not in had},
+                  **{q.field.selector: q.lookup.answer for q in fresh if q.lookup is not None and q.lookup.answer}}
+        trace.log("save.revealed", job=slot.job_id, new=[q.field.label for q in fresh][:10], filled=len(values),
+                  claude=claude)
+        waiting = []
+        if values:
+            try:
+                waiting += list(session.fill_more(slot.job_id, dataclasses.replace(plan, known={}), values) or [])
+            except Exception as e:
+                waiting.append(f"Couldn't fill the questions that appeared after your answers: {e}")
+            slot.prefilled.update(values)
+            slot.typed = {**slot.typed, **values}
+        for q in fresh:
+            if q.field.selector not in values:
+                waiting.append(f"“{q.field.label}” appeared after your answers. Answer it here, then Save again.")
+            elif claude and not (q.lookup is not None and q.lookup.auto):
+                waiting.append(f"Claude filled “{q.field.label}”, which appeared after your answers. "
+                               "Check it, then Save again.")
         return waiting
 
     def _carry_forward(self, exclude: int) -> None:
