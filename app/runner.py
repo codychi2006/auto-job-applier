@@ -1519,7 +1519,7 @@ class Run:
                 return True
             q.lookup = no_ai_lookup(q.text, q.field.field_type)
             self._guard_essay(slot, q)
-            filler.fit_lookup(q, rules.saved_pick)
+            filler.fit_lookup(q, rules.saved_pick, closest=rules.saved_closest, other=False)  # Claude may find closer
             if q.lookup is not None and q.lookup.answer:
                 return True
         except Exception:
@@ -1783,7 +1783,7 @@ class Run:
                     continue
                 if q.ask and not (q.lookup and q.lookup.answer):
                     q.lookup = no_ai_lookup(q.text, q.field.field_type)
-                filler.fit_lookup(q, rules.saved_pick)
+                filler.fit_lookup(q, rules.saved_pick, closest=rules.saved_closest)
                 q.refs = readpage.refs_for(q)
             every = all(q.not_question or (q.lookup is not None and q.lookup.answer) for q in sub.questions)
             if not every and not (_covered(sub.questions) and slot.host and rules.read_page_known(slot.host, pm.sig)):
@@ -1911,6 +1911,18 @@ class Run:
             pass
         return None
 
+    def _closest(self, question, answer, options):
+        """The closest choice on this list to a "How did you hear about us?" answer (Claude, then a saved rule)."""
+        if self._no_ai or self._picker is None or privacy.sensitive(question):
+            return rules.saved_closest(question, answer, options)
+        try:
+            return self._picker(question, answer, options, closest=True)
+        except ai.AIStop as e:
+            self._stop_ai(e)
+        except Exception:
+            pass
+        return None
+
     @staticmethod
     def _guard_essay(slot, q) -> None:
         """A saved essay that names the company it was written for isn't reused for another company."""
@@ -1927,7 +1939,7 @@ class Run:
     def _fit(self, q) -> None:
         """Map the saved answer onto the form's choices (Claude when the words differ); with no saved answer, try
         the profile's value the same way. A profile pick waits for C's confirmation."""
-        filler.fit_lookup(q, self._pick)
+        filler.fit_lookup(q, self._pick, closest=self._closest)
         f, lk = q.field, q.lookup
         if lk is None or lk.answer or f.field_type not in filler.CHOICE_TYPES or not f.options:
             return
@@ -1970,7 +1982,7 @@ class Run:
                 fresh = no_ai_lookup(q.text, q.field.field_type)
                 if fresh.question_id:
                     q.lookup, changed = fresh, True
-            filler.fit_lookup(q)  # the form's own choices win over how the answer was saved
+            filler.fit_lookup(q, closest=rules.saved_closest)  # the form's own choices win over how the answer was saved
         return changed
 
     def _prefill(self, job_id):
@@ -2264,7 +2276,7 @@ class Run:
             fields = [f for f in fields if f.selector not in had and not f.value]
             sub = filler.plan_fill(fields, self._profile() or {}, no_ai_lookup)
             for q in sub.questions:
-                filler.fit_lookup(q, rules.saved_pick)
+                filler.fit_lookup(q, rules.saved_pick, closest=rules.saved_closest)
             plan.known.update(sub.known)
             plan.known_fields.extend(sub.known_fields)
             plan.questions.extend(sub.questions)
@@ -2312,7 +2324,7 @@ class Run:
                 if fresh.question_id and (q.lookup is None or fresh.answer != held
                                           or fresh.question_id != q.lookup.question_id):
                     q.lookup, q.fitted_from = fresh, None
-                    filler.fit_lookup(q, self._pick)
+                    filler.fit_lookup(q, self._pick, closest=self._closest)
                     changed = True
             if not changed:
                 continue

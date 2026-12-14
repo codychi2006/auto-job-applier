@@ -1,6 +1,7 @@
 """Claude's decisions kept as rules, so the same question is never asked of Claude twice.
 
-choice_matches: an answer mapped onto a form's choices ("3.85" -> "3.75 - 4.00"), per exact choice list.
+choice_matches: an answer mapped onto a form's choices ("3.85" -> "3.75 - 4.00"), per exact choice list. The strict
+column says how: 0 the same meaning, 1 strictly the same thing, 2 the closest choice ("How did you hear about us?").
 Other rules live beside what they serve: page_patterns and question_rules (db), question_aliases and
 question_matches (answers).
 """
@@ -19,29 +20,42 @@ def options_sig(options) -> str:
     return hashlib.sha1("\n".join(keys).encode()).hexdigest()[:16]
 
 
-def _row(answer, options, strict):
+CLOSEST = 2
+
+
+def _mode(strict, closest=False) -> int:
+    return CLOSEST if closest else int(bool(strict))
+
+
+def _row(answer, options, mode):
     with db.db() as c:
         return c.execute("SELECT * FROM choice_matches WHERE norm_answer=? AND options_sig=? AND strict=?",
-                         (_norm(answer), options_sig(options), int(bool(strict)))).fetchone()
+                         (_norm(answer), options_sig(options), int(mode))).fetchone()
 
 
-def saved_pick(question: str, answer: str, options, strict: bool = False) -> str | None:
+def saved_pick(question: str, answer: str, options, strict: bool = False, closest: bool = False) -> str | None:
     """The choice remembered for this answer and this exact choice list, or None. Never asks Claude."""
     opts = [o for o in options if o]
     if not opts or not (answer or "").strip():
         return None
-    row = _row(answer, opts, strict)
+    row = _row(answer, opts, _mode(strict, closest))
     return row["choice"] if row and row["choice"] in opts else None
 
 
+def saved_closest(question: str, answer: str, options) -> str | None:
+    """The closest choice Claude picked before for this answer and this exact choice list, or None."""
+    return saved_pick(question, answer, options, closest=True)
+
+
 def remembering(picker, on_ask=None):
-    """picker(question, answer, options[, strict]) asked once per answer and choice list; its answer, including
-    "none fits", is saved and reused. A failure (no credit, network) raises and saves nothing."""
-    def pick(question, answer, options, strict: bool = False):
+    """picker(question, answer, options[, strict | closest]) asked once per answer, choice list and mode; its
+    answer, including "none fits", is saved and reused. A failure (no credit, network) raises and saves nothing."""
+    def pick(question, answer, options, strict: bool = False, closest: bool = False):
         opts = [o for o in options if o]
         if not opts or not (answer or "").strip():
             return None
-        row = _row(answer, opts, strict)
+        mode = _mode(strict, closest)
+        row = _row(answer, opts, mode)
         if row is not None:
             with db.db() as c:
                 c.execute("UPDATE choice_matches SET uses = uses + 1 WHERE norm_answer=? AND options_sig=? AND strict=?",
@@ -49,12 +63,15 @@ def remembering(picker, on_ask=None):
             return row["choice"] if row["choice"] in opts else None
         if on_ask is not None:
             on_ask()
-        got = picker(question, answer, opts, strict=True) if strict else picker(question, answer, opts)
+        if mode == CLOSEST:
+            got = picker(question, answer, opts, closest=True)
+        else:
+            got = picker(question, answer, opts, strict=True) if strict else picker(question, answer, opts)
         got = got if got in opts else None
         with db.db() as c:
             c.execute("INSERT OR REPLACE INTO choice_matches (norm_answer, options_sig, strict, choice, question, uses, "
                       "created_at, options) VALUES (?,?,?,?,?,0,?,?)",
-                      (_norm(answer), options_sig(opts), int(bool(strict)), got, question, db.now(), json.dumps(opts)))
+                      (_norm(answer), options_sig(opts), mode, got, question, db.now(), json.dumps(opts)))
         return got
     return pick
 

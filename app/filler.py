@@ -2077,11 +2077,35 @@ def degree_candidates(v: str) -> list[str]:
     return [v]
 
 
-def fit_lookup(q, picker=None) -> None:
+_SOURCE_Q = re.compile(
+    r"\b(hear|heard|learn|learned|find|found|discover|discovered)\b.{0,30}\b(about|of|this|the|us|our|role|job|"
+    r"position|opportunity|posting|opening|company)\b|^\W*(referral\s+)?source\W*$|\breferral\s+source\b|"
+    r"\bsource\s+of\s+(application|referral|applicant)\b|\bhow\s+did\s+you\s+(hear|learn|find)\b", re.I)
+
+
+def is_source_question(text: str) -> bool:
+    """'How did you hear about us?' and its kin: each company lists its own choices, so a saved answer is only the
+    intent ("LinkedIn") and the closest choice on this list stands in for it."""
+    return bool(_SOURCE_Q.search(" ".join((text or "").split())))
+
+
+def _other_option(options) -> str | None:
+    """This list's "Other" choice ("Other", "Other (please specify)", "Other > Other"), or None."""
+    for o in options:
+        parts = [p.strip().lower() for p in o.split(SEP)]
+        if parts and re.match(r"^other\b", parts[-1]) and all(re.match(r"^other\b", p) for p in parts):
+            return o
+    return None
+
+
+def fit_lookup(q, picker=None, closest=None, other: bool = True) -> None:
     """The form wins: a saved answer for a choice question is mapped onto this form's own choices ("LinkedIn" ->
     "Job Board > LinkedIn", "Yes" -> "Yes, I am authorized"); when the words don't match, picker(question, answer,
     choices) (Claude) may find the choice that means the same ("3.85" -> "3.75 - 4.00"); when none fits, it is
-    dropped so C picks one. fitted_from keeps the saved answer, so accepting the fit confirms it."""
+    dropped so C picks one. fitted_from keeps the saved answer, so accepting the fit confirms it.
+    A "How did you hear about us?" question is different: the saved answer is the intent, so when nothing means the
+    same, closest(question, answer, choices) (Claude) picks the nearest choice on this list, else (other) this
+    list's "Other"; only when neither exists is it left for C. A choice not on this list is never kept."""
     import dataclasses
     lk, f = q.lookup, q.field
     if lk is None or not lk.answer or f.field_type not in CHOICE_TYPES or not f.options:
@@ -2119,10 +2143,24 @@ def fit_lookup(q, picker=None) -> None:
             except Exception:
                 fitted = None
             fitted = fitted if fitted in f.options else None
+    if fitted is None and is_source_question(q.text):
+        fitted = _closest_or_other(q, lk.answer, f.options, closest, other)
     if fitted != lk.answer:
         if fitted and q.fitted_from is None:
             q.fitted_from = lk.answer
         q.lookup = dataclasses.replace(lk, answer=fitted, auto=bool(lk.auto and fitted))
+
+
+def _closest_or_other(q, answer, options, closest, other: bool) -> str | None:
+    got = None
+    if closest is not None:
+        try:
+            got = closest(q.text, answer, options)
+        except Exception:
+            got = None
+    if got not in options:
+        got = _other_option(options) if other else None
+    return got
 
 
 def _profile_value(label: str, profile: dict) -> str | None:
