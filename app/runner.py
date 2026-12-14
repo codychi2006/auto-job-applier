@@ -11,8 +11,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dfield
 
-from . import (ai, answers, coverpdf, db, fieldfix, filler, limits, mailcodes, metrics, privacy, readpage, rules, trace,
-               untrusted)
+from . import (ai, answers, coverpdf, db, failures, fieldfix, filler, limits, mailcodes, metrics, privacy, readpage,
+               rules, trace, untrusted)
 from .pagemap import field_for
 from .ai_models import MissedQuestion
 from .sections import entries_for, skills_for, websites_for
@@ -710,6 +710,7 @@ class Run:
             return
         trace.log("fail", job=slot.job_id, msg=(msg or "")[:200])
         self._remember_failed_page(slot.job_id)
+        self._capture_failure(slot.job_id, msg)
         with self._cond:
             slot.state, slot.error = "error", msg
             text, slot.pending_tell = slot.pending_tell, ""
@@ -725,6 +726,18 @@ class Run:
                     slot.error = msg
                     self._cond.notify_all()
                 db.update_job(slot.job_id, prep_error=msg)
+
+    def _capture_failure(self, job_id, msg) -> None:
+        """Keep the failure for Diagnose and fix (failures.capture never raises)."""
+        host, fp = _FAILED_AT.get(job_id, ("", ""))
+        html = None
+        session = self._session()
+        if hasattr(session, "page_html"):
+            try:
+                html = session.page_html(job_id)
+            except Exception:  # e.g. the tab closed
+                html = None
+        failures.capture(job_id, msg or "", host=host, fingerprint=fp, html=html, auto=True)
 
     def _remember_failed_page(self, job_id) -> None:
         session = self._session()
