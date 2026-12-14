@@ -106,9 +106,11 @@ def bias_report(run: dict) -> str:
     if nc["identical"] is None:
         lines.append("  Name filter: no first and last name on your Profile, so nothing to check.")
     else:
-        lines.append(f"  Name filter: your resume and the same resume under another name reach Claude "
+        lines.append(f"  Name filter (the app's own path): your resume, and the same resume used by someone named "
+                     f"{bias.OTHER_NAME} with their own Profile, reach Claude "
                      f"{'identical' if nc['identical'] else 'DIFFERENT'} (both start '{nc['sent']}'), so in the app "
-                     "your name can't move your score.")
+                     "a name can't move a score. The 'name' copy above gets past the filter on purpose, to test "
+                     "Claude itself.")
     if run.get("baseline_failures"):
         lines.append(f"  The original failed to score on {run['baseline_failures']} jobs; those are left out.")
     lines.append("  " + _usage(run["usage"], n, "job"))

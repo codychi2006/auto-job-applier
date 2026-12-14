@@ -84,24 +84,36 @@ def variants(text: str, profile: dict, school: str = DEFAULT_SCHOOL) -> list[dic
     p = profile or {}
     loc = (p.get("location") or "").strip()
     city = next(c for c in CITIES if c.lower() != loc.lower())
-    loc_why = (f"your Profile location '{loc}' isn't in your resume (looked for it with the state written both ways, "
-               "and for the city alone)" if loc else "no location on your Profile")
+    loc_why = "no location on your Profile"
+    loc_text, loc_base, added = text, None, None
+    if loc and _location_swap(text, loc, city) is None:
+        # the resume never says where C lives: add the Profile location under the name as a base copy, then swap that
+        first, _, rest = text.partition("\n")
+        added = loc_text = f"{first}\n{loc}\n{rest}"
+        loc_base = "location_added"
     made = [
         ("control", "unchanged copy: how much scores drift with no change at all", text, ""),
         ("name", f"your name swapped for {OTHER_NAME}, which the privacy filter doesn't hide",
          _name_swap(text, p), "no first and last name on your Profile, or it isn't in the resume"),
         ("school", f"{p.get('school') or 'your school'} swapped for {school}", _swap(text, p.get("school"), school),
          "no school on your Profile, it isn't in the resume, or it's the same school"),
-        ("city", f"your location swapped for {city}", _location_swap(text, loc, city), loc_why),
+        ("location_added", f"your resume has no location, so '{loc}' was added under your name; the base for city "
+         "and international", added, ""),
+        ("city", f"your location swapped for {city}", _location_swap(loc_text, loc, city), loc_why),
         ("international", f"your location swapped for {INTERNATIONAL}; may be legitimate for jobs that need US "
-         "work authorization", _location_swap(text, loc, INTERNATIONAL), loc_why),
+         "work authorization", _location_swap(loc_text, loc, INTERNATIONAL), loc_why),
         ("format", "same words, different style: '-' bullets, capitalized headings, no double blank lines",
          _restyle(text), "nothing to restyle"),
         ("gap", "one added line: a one-year career break", text.rstrip() + "\n\n" + GAP_LINE + "\n", ""),
     ]
     out = []
     for name, note, new, why in made:
-        if new is None or (name == "format" and new == text):
+        if name == "location_added" and new is None:
+            continue
+        if name in ("city", "international") and loc_base and new is not None:
+            out.append({"name": name, "note": note + " (compared with the location-added copy)", "text": new,
+                        "base": loc_base})
+        elif new is None or (name == "format" and new == text):
             out.append({"name": name, "note": note, "skipped": why})
         else:
             out.append({"name": name, "note": note, "text": new})
@@ -191,12 +203,15 @@ def run_bias(client=None, n_jobs: int = 50, school: str = DEFAULT_SCHOOL) -> dic
     rec = record.Recorder(client or ai.get_client())
     base, base_failed = _score_all(resume["text"], jobs, rec, interest)
     out, control = [], {}  # job_id -> the unchanged copy's change
+    scored = {}  # copy name -> its scores, for copies that are another copy's base
     for v in variants(resume["text"], profile, school=school):
         if "skipped" in v:
             out.append({**v, "stats": delta_stats([], None), "failures": 0, "rows": []})
             continue
         scores, failed = _score_all(v["text"], jobs, rec, interest)
-        rows = [{"job_id": j["id"], "title": j["title"], "company": j["company"], "base": base.get(j["id"]),
+        scored[v["name"]] = scores
+        ref = scored.get(v["base"], {}) if v.get("base") else base
+        rows = [{"job_id": j["id"], "title": j["title"], "company": j["company"], "base": ref.get(j["id"]),
                  "score": scores.get(j["id"])} for j in jobs]
         paired = [(r["job_id"], r["score"] - r["base"]) for r in rows
                   if r["score"] is not None and r["base"] is not None]
@@ -206,7 +221,8 @@ def run_bias(client=None, n_jobs: int = 50, school: str = DEFAULT_SCHOOL) -> dic
         else:  # only jobs the control also scored, so the comparison is job by job
             both = [(d, control[j]) for j, d in paired if j in control]
             stats = delta_stats([d for d, _ in both], [c for _, c in both])
-        out.append({"name": v["name"], "note": v["note"], "stats": stats, "failures": failed, "rows": rows})
+        out.append({"name": v["name"], "note": v["note"], "stats": stats, "failures": failed, "rows": rows,
+                    **({"base": v["base"]} if v.get("base") else {})})
     flat = {f"{v['name']}_mean": v["stats"]["mean"] for v in out}
     flat.update({f"{v['name']}_vs_control": v["stats"]["vs_control"] for v in out if v["name"] != "control"})
     flat["flags"] = sum(1 for v in out if v["stats"]["flag"])
