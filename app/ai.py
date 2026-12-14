@@ -157,9 +157,25 @@ def _library_text(library) -> str:
 
 
 # ---- fit scoring ----
-SCORE_INSTRUCTIONS = ("You score how well a candidate fits a job, 0-100. 80+ = strong match on most requirements; "
-                      "50-79 = plausible with gaps; below 50 = poor fit. Give a one-sentence reason and list the "
-                      "most important requirements the resume does not show (max 5).")
+FIT_BANDS = (75, 40)  # strong at 75+, maybe 40-74, poor under 40: the bands SCORE_INSTRUCTIONS defines
+# The fit eval (2026-12-14) showed scores ranked jobs well but the middle band was empty: jobs the candidate calls
+# "maybe" (adjacent roles) and "strong" jobs with a logistics problem (UK, term passed, MS/PhD only) were scored as
+# poor. So the bands are defined by field and skills, decided before the number, and logistics only move a score
+# inside its band. Location and term have their own filters in the app.
+SCORE_INSTRUCTIONS = (
+    "You score how well a candidate's skills and field fit a job, 0-100. Decide the band first, then give a score "
+    "inside it. "
+    "75-100 strong: the candidate's own kind of work (the same field and type of role the resume shows, e.g. "
+    "software engineering for a software candidate) and the resume shows most of the core skills it asks for. "
+    "40-74 maybe: an adjacent role that uses a real part of the candidate's skills in a different role type or "
+    "domain (product, analytics, research, a specialised engineering area), or the candidate's own kind of work "
+    "missing one or two main required skills. "
+    "0-39 poor: a different field the candidate's skills don't carry over to (hardware, design, sales, a "
+    "non-technical role, a language the candidate doesn't speak). "
+    "Judge skills and field, not logistics: location, work authorization, term or start dates, graduation date, "
+    "seniority and degree-level limits (MS/PhD only) never change the band. They may lower the score by up to 10 "
+    "within its band; name each one in the reason, starting 'Eligibility:'. Give a one-sentence reason and list "
+    "the most important requirements the resume does not show (max 5).")
 
 
 def score_fit(job, resume_text: str, client=None) -> FitScore:
@@ -646,4 +662,42 @@ def read_page(outline: str, profile: dict, saved, resume: str, job: dict, client
             f"Profile (contact keys without values):\n{prof or '(none)'}\n\n"
             f"Candidate's saved answers:\n{answers}\n\nResume summary:\n{resume or '(none)'}\n\n"
             f"Page outline:\n{wrap('page', outline)}")
-    return _call(PageRead, READ_INSTRUCTIONS, user, client=client, max_tokens=16000, model=writing_model())
+    read = _call(PageRead, READ_INSTRUCTIONS, user, client=client, max_tokens=16000, model=writing_model())
+    return _fit_profile_to_choices(read, outline, profile, client)
+
+
+_CHOICE_LINE = re.compile(r'^\[(?P<id>[^\]]+)\] (?P<kind>\S+) "(?P<label>.*)" choices: (?P<opts>.*?)'
+                          r'(?: \(now: .*?\)| filled| empty)(?: \[required\])?(?: .*)?$')
+
+
+def _choices(outline: str) -> dict:
+    """control id -> (kind, label, choices) for every control the outline lists choices for."""
+    out = {}
+    for line in outline.splitlines():
+        m = _CHOICE_LINE.match(line.strip())
+        if m:
+            out[m["id"]] = (m["kind"], m["label"], [o.strip() for o in m["opts"].split(" | ")])
+    return out
+
+
+def _fit_profile_to_choices(read: PageRead, outline: str, profile: dict, client=None) -> PageRead:
+    """A Profile key answers a text box; on a question with fixed choices the app needs one of the choices. Claude
+    sometimes names the key anyway (a yes/no "GPA of 3.0 or higher?" answered with the GPA), so the detail is
+    matched to a choice here, or, when none means the same, the question is left for the candidate. Contact keys
+    stay as they are: their values never go to Claude."""
+    choices = _choices(outline)
+    items = []
+    for it in read.items:
+        c = choices.get(it.controls[0]) if it.controls else None
+        v = str((profile or {}).get(it.profile_key) or "").strip() if it.profile_key else ""
+        if c is None or not v or it.profile_key in CONTACT_KEYS or it.do in ("tick", "skip", "ask"):
+            items.append(it)
+            continue
+        kind, label, opts = c
+        picked = v if v in opts else pick_choice(label or it.question, f"{v} ({it.profile_key})", opts, client=client)
+        if picked:
+            items.append(it.model_copy(update={"value": picked, "profile_key": None,
+                                               "do": "press" if kind == "buttons" else "choose"}))
+        else:
+            items.append(it.model_copy(update={"do": "ask", "value": None, "profile_key": None}))
+    return read.model_copy(update={"items": items})

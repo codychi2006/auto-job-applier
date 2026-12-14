@@ -31,7 +31,10 @@ def fit_report(run: dict) -> str:
              "  Mean score by your call:   " + ", ".join(f"{k} {v if v is not None else '-'}"
                                                        for k, v in m["mean_score"].items()),
              f"  Bands: strong {cuts[0]}+, maybe {cuts[1]}-{cuts[0] - 1}"
-             + ("" if cuts == fit.metrics.PROMPT_CUTS else " (calibrated; the prompt's own are 80 / 50)"),
+             + ("" if cuts == fit.metrics.PROMPT_CUTS else
+                f" (calibrated; the prompt's own are {fit.metrics.PROMPT_CUTS[0]} / {fit.metrics.PROMPT_CUTS[1]})")
+             + (" (saved calibration is for another prompt: run calibrate again)" if run.get("calibration_skipped")
+                else ""),
              "  Your call (rows) vs Claude's band (columns): strong / maybe / poor"]
     for lab, row in m["confusion"].items():
         lines.append(f"    {lab:<7} {row['strong']:>4} {row['maybe']:>6} {row['poor']:>5}")
@@ -71,7 +74,7 @@ def calibrate_report(cal: dict) -> str:
     b, i = cal["before"], cal["in_sample"]
     return "\n".join([
         f"Calibrated fit bands from {len(cal['job_ids'])} jobs you rated (run {cal['from_run']}):",
-        f"  Prompt bands 80 / 50:            agreement {_pct(b['agreement'])}, far misses {b['far_misses']}",
+        f"  Prompt bands {b['cutoffs']['strong']} / {b['cutoffs']['maybe']}:            agreement {_pct(b['agreement'])}, far misses {b['far_misses']}",
         f"  New bands {cal['strong']} / {cal['maybe']}, on these jobs:  agreement {_pct(i['agreement'])}, "
         f"far misses {i['far_misses']}",
         f"  New bands, cross-validated (5 folds, each fold scored with bands fitted on the rest): "
