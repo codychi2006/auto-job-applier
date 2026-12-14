@@ -18,6 +18,10 @@
 <small>When a site emails a verification code or link, the app reads it from this Gmail and carries on. Turn on 2-Step Verification, then make an app password at <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a>. Saved only on this computer; the app only reads mail (never marks, moves or deletes it).{% if gmail_saved %} <label><input type="checkbox" name="gmail_forget" value="1"> Forget my app password</label>{% endif %}</small>
 <div>{% if gmail_address and gmail_saved %}<button formaction="/profile/test-email" formnovalidate>Test connection</button>{% endif %}
 {% if email_msg %}<p class="notice">{{ email_msg }}</p>{% endif %}{% if email_error %}<p class="error">{{ email_error }}</p>{% endif %}</div>
+<h3 id="fixing">Fixing failures</h3><span></span>
+<label><input type="hidden" name="autofix_auto_shown" value="1"><input type="checkbox" name="autofix_auto" value="1" {{ 'checked' if autofix_auto }}> Diagnose new failures by themselves</label>
+<small>When a run fails, Claude Code looks into why and, for a bug in the app, opens a GitHub pull request with the fix for you to review (see <a href="/fixes">Fixes</a>). Each kind of failure is looked at once. It runs on your Claude plan.{% if autofix_problems %} <b>Not set up yet:</b> {{ autofix_problems|join(' ') }}{% endif %}</small>
+<label>Automatic diagnoses per day <input name="autofix_cap" type="number" min="0" max="20" value="{{ autofix_cap }}"></label><span></span>
 <h3>Submitting</h3><span></span>
 <label><input type="hidden" name="auto_submit_shown" value="1"><input type="checkbox" name="auto_submit" value="1" {{ 'checked' if auto_submit }}> Submit trusted applications by myself</label>
 <small>Only when every page went on by itself and nothing was new this time (no new page, question, match or fix). Anything new stops before Submit for you to look. The app presses Submit once and marks the job Applied when the site confirms it.</small>

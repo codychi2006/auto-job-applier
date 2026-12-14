@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% block title %}Fixes{% endblock %}{% block body %}
+<h2>Diagnose and fix</h2>
+<p><small>When an application run fails, Claude Code looks into why in a separate copy of the app's code. For a bug in the app it writes a test, fixes the code, and the app checks the change (the whole test suite, and nothing personal in it) before opening a GitHub pull request for you to review. Nothing changes in the running app until you merge the PR and press Update app.</small></p>
+{% if msg %}<p class="card bad">{{ msg }}</p>{% endif %}
+{% if problems %}<div class="card bad"><b>Not set up yet:</b><ul>{% for p in problems %}<li>{{ p }}</li>{% endfor %}</ul></div>{% endif %}
+<p>Automatic: <b>{{ 'on' if auto else 'off' }}</b>{% if auto %}, up to {{ cap }} a day{% endif %}{% if paused %} <b>(paused until tomorrow: Claude usage limit)</b>{% endif %}. <a href="/profile#fixing">Change</a></p>
+{% if update.behind %}<form method="post" action="/app/update" class="row"><span>{{ update.behind }} new change{{ 's' if update.behind != 1 }} on GitHub.</span><button class="primary" {{ 'disabled title="Your copy of the app has local changes"' if update.dirty }}>Update app</button></form>{% endif %}
+{% if not rows %}<p><small>No failed runs yet.</small></p>{% else %}
+<table><tr><th>When</th><th>Job</th><th>What happened</th><th>Status</th><th></th></tr>
+{% for r in rows %}<tr><td>{{ r.at|when }}</td><td><a href="/jobs/{{ r.job_id }}">{{ r.title or 'Job' }}{% if r.company %} · {{ r.company }}{% endif %}</a><br><small>{{ r.host }}</small></td>
+<td><small>{{ r.message }}</small>{% if r.note %}<br><small>Your note: {{ r.note }}</small>{% endif %}</td>
+<td class="state {{ r.status }}">{% include "_fix_status.html" %}</td>
+<td>{% if r.status in ('new', 'not_a_bug', 'unsure', 'couldnt_fix') and not problems %}<form method="post" action="/failures/{{ r.id }}/diagnose"><button>{{ 'Diagnose and fix' if r.status == 'new' else 'Try once more' }}</button></form>{% endif %}
+{% if r.status == 'live' and retry.get(r.signature) %}<small>Failed the same way:</small>{% for jid, j in retry[r.signature].items() %}<form method="post" action="/fixes/{{ r.id }}/retry" class="row"><input type="hidden" name="job_id" value="{{ jid }}"><small>{{ j.title }} · {{ j.company }}</small><button>Try again</button></form>{% endfor %}{% endif %}</td></tr>{% endfor %}
+</table>{% endif %}
+{% endblock %}

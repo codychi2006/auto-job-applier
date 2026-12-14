@@ -36,9 +36,12 @@ class _Stop(Exception):
     """Diagnosis can't go on; the message is for C."""
 
 
+_subprocess_run = subprocess.run  # tests swap this so no test runs real git, gh or claude
+
+
 def _run(args, *, cwd=None, timeout=120, input=None, env=None) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run([str(a) for a in args], cwd=cwd, timeout=timeout, input=input, env=env,
+        return _subprocess_run([str(a) for a in args], cwd=cwd, timeout=timeout, input=input, env=env,
                               capture_output=True, text=True, encoding="utf-8", errors="replace")
     except FileNotFoundError as e:
         return subprocess.CompletedProcess(args, 127, "", str(e))
@@ -282,3 +285,108 @@ def cleanup_old(run=_run, now: float | None = None) -> None:
             except OSError:
                 pass
     failures.prune_evidence(30, now)
+
+
+# ---- one diagnosis at a time; automatic mode ----
+_LOCK = threading.Lock()
+_QUEUE: "queue.Queue[int]" = queue.Queue()
+_WORKER: dict = {"thread": None}
+DEFAULT_CAP = 3
+
+
+def auto_on() -> bool:
+    return db.get_setting("autofix_auto", "1") != "0"
+
+
+def daily_cap() -> int:
+    v = db.get_setting("autofix_cap", str(DEFAULT_CAP))
+    return int(v) if str(v).isdigit() else DEFAULT_CAP
+
+
+def _today() -> str:
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def _auto_count_today() -> int:
+    day, _, n = db.get_setting("autofix_auto_count", "").partition(":")
+    return int(n) if day == _today() and n.isdigit() else 0
+
+
+def paused_today() -> bool:
+    """A usage limit stopped automatic mode for the rest of today."""
+    return db.get_setting("autofix_paused_on", "") == _today()
+
+
+def request(fid: int, auto: bool = False) -> str | None:
+    """Queue a diagnosis. Returns why it wasn't queued, or None. auto: started by automatic mode (capped, once per
+    signature, not for stops the runner already explains); C's own presses skip those limits."""
+    problems = setup_problems_cached()
+    if problems:
+        return " ".join(problems)
+    with _LOCK:
+        f = failures.get(fid)
+        if f is None:
+            return "That failure is gone."
+        if f["status"] in ("waiting", "diagnosing"):
+            return "That failure is already being looked into."
+        if auto:
+            if not auto_on():
+                return "Automatic diagnosis is off."
+            if paused_today():
+                return "Automatic diagnosis is paused until tomorrow (Claude usage limit)."
+            if failures.not_a_bug_message(f["message"]):
+                return "The app already explains this stop."
+            if failures.diagnosed(f["signature"]):
+                return "The same failure was already looked into."
+            n = _auto_count_today()
+            if n >= daily_cap():
+                return "Today's automatic diagnoses are used up."
+            db.set_setting("autofix_auto_count", f"{_today()}:{n + 1}")
+        failures.set_status(fid, "waiting")
+    _QUEUE.put(fid)
+    _ensure_worker()
+    return None
+
+
+def on_capture(fid: int) -> None:
+    request(fid, auto=True)
+
+
+def _ensure_worker() -> None:
+    with _LOCK:
+        t = _WORKER["thread"]
+        if t is None or not t.is_alive():
+            t = threading.Thread(target=_work, name="autofix", daemon=True)
+            _WORKER["thread"] = t
+            t.start()
+
+
+def _work() -> None:
+    while True:
+        try:
+            fid = _QUEUE.get(timeout=5)
+        except queue.Empty:
+            return
+        try:
+            diagnose(fid)
+            f = failures.get(fid) or {}
+            if f.get("status") == "couldnt_fix" and "usage limit" in (f.get("summary") or "").lower():
+                db.set_setting("autofix_paused_on", _today())
+        except Exception:
+            pass
+        finally:
+            _QUEUE.task_done()
+
+
+def fixes_waiting() -> int:
+    """Fixes C hasn't merged yet (the nav's count)."""
+    with db.db() as c:
+        return c.execute("SELECT COUNT(*) FROM failures WHERE status='fix_ready'").fetchone()[0]
+
+
+def start() -> None:
+    """At app start: automatic mode listens for failures, the setup check is warmed, old copies are cleaned up.
+    (Not on import, so tests never start a real diagnosis.)"""
+    if on_capture not in failures.ON_CAPTURE:
+        failures.ON_CAPTURE.append(on_capture)
+    threading.Thread(target=lambda: (setup_problems_cached(), cleanup_old()), daemon=True).start()
