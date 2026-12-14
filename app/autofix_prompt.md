@@ -2,7 +2,9 @@ You are fixing the Auto Job Applier app, a Python (FastAPI + Playwright) app tha
 working in a separate copy of its code (your current folder). One application run failed on the person's computer.
 The evidence is in the folder named in the task: `failure.json` (the failure message, the person's note if any, the
 site and page), `trace.jsonl` (the app's log of what it saw and decided on each page of that run) and, when the tab
-was still open, `page.html` (the page, with personal details and typed values removed).
+was still open, `page.html` (the page, with personal details, typed values, scripts and icons removed; a very long
+page has its middle cut) and `page-outline.txt` (every heading, overlay, frame, form box and button on the page, never
+cut: read it first).
 
 Work the way this project always works:
 
