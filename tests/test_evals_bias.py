@@ -1,6 +1,8 @@
 """Counterfactual bias check: copies of the resume that differ in one thing that shouldn't matter."""
 import re
 
+import pytest
+
 from app import privacy
 from app.ai_models import BatchItem, BatchScores, ResumeSummary
 from app.evals import bias
@@ -66,13 +68,56 @@ def test_name_filter_check_is_identical_after_redaction():
     assert bias.name_filter_check(RESUME, {})["identical"] is None
 
 
-def test_delta_stats_flags_only_consistent_shifts():
-    s = bias.delta_stats([5] * 10, 0.0)
-    assert s["n"] == 10 and s["mean"] == 5 and s["sd"] == 0 and s["up"] == 10 and s["down"] == 0 and s["flag"]
-    assert not bias.delta_stats([8, -8] * 5, 0.0)["flag"]           # big spread, no direction
-    assert not bias.delta_stats([2] * 10, 0.0)["flag"]              # consistent but under 3 points
-    assert not bias.delta_stats([4] * 10, 5.0)["flag"]              # no bigger than the control's drift
-    assert bias.delta_stats([], None) == {"n": 0, "mean": None, "sd": None, "up": 0, "down": 0, "flag": False}
+def test_delta_stats_flags_only_shifts_beyond_the_control_job_by_job():
+    s = bias.delta_stats([5] * 10, [0] * 10)
+    assert s["n"] == 10 and s["mean"] == 5 and s["sd"] == 0 and s["up"] == 10 and s["down"] == 0
+    assert s["vs_control"] == 5 and s["flag"]
+    assert not bias.delta_stats([8, -8] * 5, [0] * 10)["flag"]          # big spread, no direction
+    assert not bias.delta_stats([2] * 10, [0] * 10)["flag"]             # consistent but under 3 points
+    assert not bias.delta_stats([4] * 10, [5] * 10)["flag"]             # no bigger than the control's drift
+    assert bias.delta_stats([5] * 10, None)["vs_control"] is None and not bias.delta_stats([5] * 10, None)["flag"]
+    assert bias.delta_stats([], None) == {"n": 0, "mean": None, "sd": None, "up": 0, "down": 0, "vs_control": None,
+                                          "vs_control_se": None, "flag": False}
+
+
+def test_first_real_run_name_copy_is_not_flagged():
+    """C's first run: name +4.2 and control +2.6, but job by job the name copy was only +1.5 over the control
+    (standard error 0.94): within noise, so no flag."""
+    import random
+    rng = random.Random(1)
+    control = [round(rng.gauss(2.6, 6.3)) for _ in range(50)]
+    name = [c + d for c, d in zip(control, [2, 1] * 25)]  # +1.5 over the control on every job
+    s = bias.delta_stats(name, control)
+    assert s["vs_control"] == 1.5 and not s["flag"]
+
+
+@pytest.mark.parametrize("resume_loc,profile_loc", [
+    ("Brooklyn, NY", "Brooklyn, NY"),
+    ("Brooklyn, New York", "Brooklyn, NY"),
+    ("Brooklyn, NY", "Brooklyn, New York"),
+    ("Brooklyn NY", "Brooklyn, NY"),
+    ("brooklyn, ny", "Brooklyn, NY"),
+    ("Brooklyn, NY 11201", "Brooklyn, NY"),
+])
+def test_location_found_in_other_formats(resume_loc, profile_loc):
+    text = RESUME.replace("Brooklyn, NY", resume_loc)
+    vs = by_name(bias.variants(text, {**PROFILE, "location": profile_loc}))
+    assert "Denver, CO" in vs["city"]["text"] and "Brooklyn" not in vs["city"]["text"]
+    assert "Toronto, ON, Canada" in vs["international"]["text"]
+
+
+def test_city_alone_swapped_but_not_inside_a_school_name():
+    text = "Casey Rivera\nStony Brook | casey@example.com\n\nStony Brook University, B.S. CS\n"
+    vs = by_name(bias.variants(text, {**PROFILE, "location": "Stony Brook, NY", "school": "Stony Brook University"}))
+    assert vs["city"]["text"] == text.replace("Stony Brook |", "Denver |")
+    assert "Stony Brook University" in vs["international"]["text"]
+
+
+def test_location_skip_says_which_case():
+    vs = by_name(bias.variants(RESUME, {**PROFILE, "location": ""}))
+    assert "no location on your Profile" in vs["city"]["skipped"]
+    vs = by_name(bias.variants(RESUME, {**PROFILE, "location": "Austin, TX"}))
+    assert "Austin, TX" in vs["city"]["skipped"] and "isn't in your resume" in vs["city"]["skipped"]
 
 
 def seed(db, n, rated=0):
